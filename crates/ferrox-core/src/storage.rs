@@ -629,7 +629,17 @@ impl LogicalSwitch {
 
     #[inline(always)]
     pub const fn is_boolean_func(&self) -> bool {
-        matches!(self.func, 5..=7)
+        matches!(self.func, 5..=7 | 11)
+    }
+
+    #[inline(always)]
+    pub const fn is_sticky_func(&self) -> bool {
+        self.func == 11
+    }
+
+    #[inline(always)]
+    pub const fn is_edge_func(&self) -> bool {
+        self.func == 12
     }
 
     #[inline(always)]
@@ -1404,70 +1414,86 @@ impl RadioStorage {
                         AdcInputMode::TwoPos | AdcInputMode::ThreePos
                     )
             } // SWM
-            50..=57 => true, // L1..L8 Logical Switches
+            50..=58 => true, // L1..L8 Logical Switches + ThC
             _ => false,
         }
     }
 
-    /// Cycle to next available AUX source in a given slice of source IDs.
+    /// Cycle to next available AUX source in `sources`, followed by Logical Switches `L1..L8` (`50..=57`).
     pub fn next_available_aux_source(&self, cur: u8, sources: &[u8]) -> u8 {
-        let cur_pos = sources.iter().position(|&s| s == cur).unwrap_or(0);
-        let len = sources.len();
-        let mut idx = (cur_pos + 1) % len;
+        const LS_SRCS: [u8; 8] = [50, 51, 52, 53, 54, 55, 56, 57];
+        let total = sources.len() + LS_SRCS.len();
+        let get = |i: usize| {
+            if i < sources.len() {
+                sources[i]
+            } else {
+                LS_SRCS[i - sources.len()]
+            }
+        };
+        let cur_pos = (0..total).find(|&i| get(i) == cur).unwrap_or(0);
+        let mut idx = (cur_pos + 1) % total;
         while idx != cur_pos {
-            let cand = sources[idx];
+            let cand = get(idx);
             if self.is_aux_source_available(cand) {
                 return cand;
             }
-            idx = (idx + 1) % len;
+            idx = (idx + 1) % total;
         }
         cur
     }
 
-    /// Cycle to previous available AUX source in a given slice of source IDs.
+    /// Cycle to previous available AUX source in `sources`, including Logical Switches `L1..L8` (`50..=57`).
     pub fn prev_available_aux_source(&self, cur: u8, sources: &[u8]) -> u8 {
-        let cur_pos = sources.iter().position(|&s| s == cur).unwrap_or(0);
-        let len = sources.len();
-        let mut idx = if cur_pos == 0 { len - 1 } else { cur_pos - 1 };
+        const LS_SRCS: [u8; 8] = [50, 51, 52, 53, 54, 55, 56, 57];
+        let total = sources.len() + LS_SRCS.len();
+        let get = |i: usize| {
+            if i < sources.len() {
+                sources[i]
+            } else {
+                LS_SRCS[i - sources.len()]
+            }
+        };
+        let cur_pos = (0..total).find(|&i| get(i) == cur).unwrap_or(0);
+        let mut idx = if cur_pos == 0 { total - 1 } else { cur_pos - 1 };
         while idx != cur_pos {
-            let cand = sources[idx];
+            let cand = get(idx);
             if self.is_aux_source_available(cand) {
                 return cand;
             }
-            idx = if idx == 0 { len - 1 } else { idx - 1 };
+            idx = if idx == 0 { total - 1 } else { idx - 1 };
         }
         cur
     }
 
-    /// Check if an Arm Switch condition (0..=28: 0: None, 1..=28: SA^..SWMv) is available.
+    /// Check if an Arm Switch condition (0..=44: 0: None, 1..=28: SA^..SWMv, 29..=44: L1..!L8) is available.
     pub fn is_arm_switch_available(&self, sw: u8) -> bool {
         match sw {
             0 => true, // None
-            1..=28 => self.is_switch_cond_available(sw),
+            1..=44 => self.is_switch_cond_available(sw),
             _ => false,
         }
     }
 
-    /// Cycle to next available Arm Switch (0..=28).
+    /// Cycle to next available Arm Switch (0..=44).
     pub fn next_available_arm_switch(&self, cur: u8) -> u8 {
-        let mut candidate = (cur + 1) % 29;
+        let mut candidate = (cur + 1) % 45;
         while candidate != cur {
             if self.is_arm_switch_available(candidate) {
                 return candidate;
             }
-            candidate = (candidate + 1) % 29;
+            candidate = (candidate + 1) % 45;
         }
         cur
     }
 
-    /// Cycle to previous available Arm Switch (0..=28).
+    /// Cycle to previous available Arm Switch (0..=44).
     pub fn prev_available_arm_switch(&self, cur: u8) -> u8 {
-        let mut candidate = if cur == 0 { 28 } else { cur - 1 };
+        let mut candidate = if cur == 0 { 44 } else { cur - 1 };
         while candidate != cur {
             if self.is_arm_switch_available(candidate) {
                 return candidate;
             }
-            candidate = if candidate == 0 { 28 } else { candidate - 1 };
+            candidate = if candidate == 0 { 44 } else { candidate - 1 };
         }
         cur
     }
@@ -1754,7 +1780,7 @@ impl RadioStorage {
         }
         m.soaring.sanitize();
         for ls in m.logical_switches.iter_mut() {
-            if ls.func > 10 {
+            if ls.func > 12 {
                 *ls = LogicalSwitch::disabled();
                 continue;
             }
@@ -1765,12 +1791,17 @@ impl RadioStorage {
                 if ls.v2 < 0 || ls.v2 > 44 {
                     ls.v2 = 0;
                 }
+            } else if ls.is_edge_func() {
+                if ls.v1 > 44 {
+                    ls.v1 = 0;
+                }
+                ls.v2 = ls.v2.clamp(0, 100);
             } else {
-                if ls.v1 > 57 {
+                if ls.v1 > 58 {
                     ls.v1 = 0;
                 }
                 if ls.is_dual_source_func() {
-                    if ls.v2 < 0 || ls.v2 > 57 {
+                    if ls.v2 < 0 || ls.v2 > 58 {
                         ls.v2 = 0;
                     }
                 } else {

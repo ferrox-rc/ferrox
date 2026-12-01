@@ -154,23 +154,23 @@ fn edit_switch_mode(
         }
     } else if keys.up {
         let cur = *val;
-        let mut cand = (cur + 1) % 30;
+        let mut cand = (cur + 1) % 46;
         while cand != cur {
             if cand <= 1 || storage.is_switch_cond_available(cand - 1) {
                 break;
             }
-            cand = (cand + 1) % 30;
+            cand = (cand + 1) % 46;
         }
         *val = cand;
         buzzer.play_tone(2200, 20);
     } else if keys.down {
         let cur = *val;
-        let mut cand = if cur == 0 { 29 } else { cur - 1 };
+        let mut cand = if cur == 0 { 45 } else { cur - 1 };
         while cand != cur {
             if cand <= 1 || storage.is_switch_cond_available(cand - 1) {
                 break;
             }
-            cand = if cand == 0 { 29 } else { cand - 1 };
+            cand = if cand == 0 { 45 } else { cand - 1 };
         }
         *val = cand;
         buzzer.play_tone(2200, 20);
@@ -182,7 +182,7 @@ fn switch_mode_label(val: u8, one_label: &'static str) -> &'static str {
     match val {
         0 => "OFF",
         1 => one_label,
-        s if s <= 29 => crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize],
+        s if s <= 45 => crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize],
         _ => "OFF",
     }
 }
@@ -797,22 +797,35 @@ pub fn update_timer_setup(
                 }
             }
             3 => {
-                // Start switch selection with switch flick detection
+                // Start switch selection with switch flick detection (0..=3: Off/THs/THt/Always, 4..=47: SA^..!L8)
                 if let Some(sw) = keys.sw_change {
-                    let ts = sw + 3; // 1..28 maps to 4..31
-                    cfg.start_src = ts;
-                    storage.active_model.set_timer_config(timer_idx, cfg);
-                    buzzer.play_tone(2400, 40);
+                    if storage.is_switch_cond_available(sw) {
+                        cfg.start_src = sw + 3;
+                        storage.active_model.set_timer_config(timer_idx, cfg);
+                        buzzer.play_tone(2400, 40);
+                    }
                 } else if keys.up {
-                    cfg.start_src = (cfg.start_src + 1) % 32;
+                    let cur = cfg.start_src;
+                    let mut cand = (cur + 1) % 48;
+                    while cand != cur {
+                        if cand <= 3 || storage.is_switch_cond_available(cand - 3) {
+                            break;
+                        }
+                        cand = (cand + 1) % 48;
+                    }
+                    cfg.start_src = cand;
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 } else if keys.down {
-                    cfg.start_src = if cfg.start_src == 0 {
-                        31
-                    } else {
-                        cfg.start_src - 1
-                    };
+                    let cur = cfg.start_src;
+                    let mut cand = if cur == 0 { 47 } else { cur - 1 };
+                    while cand != cur {
+                        if cand <= 3 || storage.is_switch_cond_available(cand - 3) {
+                            break;
+                        }
+                        cand = if cand == 0 { 47 } else { cand - 1 };
+                    }
+                    cfg.start_src = cand;
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 }
@@ -823,21 +836,25 @@ pub fn update_timer_setup(
                 }
             }
             4 => {
-                // Stop switch selection with switch flick detection
+                // Stop switch selection with switch flick detection (0: None, 1..=44: SA^..!L8)
                 if let Some(sw) = keys.sw_change {
-                    cfg.stop_src = sw;
-                    storage.active_model.set_timer_config(timer_idx, cfg);
-                    buzzer.play_tone(2400, 40);
+                    if storage.is_switch_cond_available(sw) {
+                        cfg.stop_src = sw;
+                        storage.active_model.set_timer_config(timer_idx, cfg);
+                        buzzer.play_tone(2400, 40);
+                    }
                 } else if keys.up {
-                    cfg.stop_src = (cfg.stop_src + 1) % 29;
+                    cfg.stop_src = storage.next_available_switch_cond(
+                        cfg.stop_src,
+                        crate::ui::format::SWITCH_COND_NAMES.len(),
+                    );
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 } else if keys.down {
-                    cfg.stop_src = if cfg.stop_src == 0 {
-                        28
-                    } else {
-                        cfg.stop_src - 1
-                    };
+                    cfg.stop_src = storage.prev_available_switch_cond(
+                        cfg.stop_src,
+                        crate::ui::format::SWITCH_COND_NAMES.len(),
+                    );
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 }
@@ -848,21 +865,25 @@ pub fn update_timer_setup(
                 }
             }
             5 => {
-                // Reset switch selection with switch flick detection
+                // Reset switch selection with switch flick detection (0: None, 1..=44: SA^..!L8)
                 if let Some(sw) = keys.sw_change {
-                    cfg.reset_src = sw;
-                    storage.active_model.set_timer_config(timer_idx, cfg);
-                    buzzer.play_tone(2400, 40);
+                    if storage.is_switch_cond_available(sw) {
+                        cfg.reset_src = sw;
+                        storage.active_model.set_timer_config(timer_idx, cfg);
+                        buzzer.play_tone(2400, 40);
+                    }
                 } else if keys.up {
-                    cfg.reset_src = (cfg.reset_src + 1) % 29;
+                    cfg.reset_src = storage.next_available_switch_cond(
+                        cfg.reset_src,
+                        crate::ui::format::SWITCH_COND_NAMES.len(),
+                    );
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 } else if keys.down {
-                    cfg.reset_src = if cfg.reset_src == 0 {
-                        28
-                    } else {
-                        cfg.reset_src - 1
-                    };
+                    cfg.reset_src = storage.prev_available_switch_cond(
+                        cfg.reset_src,
+                        crate::ui::format::SWITCH_COND_NAMES.len(),
+                    );
                     storage.active_model.set_timer_config(timer_idx, cfg);
                     buzzer.play_tone(2200, 20);
                 }

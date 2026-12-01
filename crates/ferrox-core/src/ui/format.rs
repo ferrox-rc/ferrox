@@ -235,8 +235,8 @@ pub const SWITCH_COND_NAMES: [&str; 45] = [
     "!L3", "!L4", "!L5", "!L6", "!L7", "!L8",
 ];
 
-pub const LOGICAL_FUNC_NAMES: [&str; 11] = [
-    "OFF", "a>x", "a<x", "|a|>x", "|a|<x", "AND", "OR", "XOR", "a=b", "a>b", "a<b",
+pub const LOGICAL_FUNC_NAMES: [&str; 13] = [
+    "OFF", "a>x", "a<x", "|a|>x", "|a|<x", "AND", "OR", "XOR", "a=b", "a>b", "a<b", "STKY", "EDGE",
 ];
 
 pub const MODE_NAMES: [&str; 3] = ["ADD (+)", "MULT (*)", "REPL (:=)"];

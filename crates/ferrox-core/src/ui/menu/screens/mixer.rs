@@ -1026,10 +1026,11 @@ pub fn update_logical_switches(
                 }
             }
             2 => {
-                // V1: Source or Switch Condition
-                let is_bool = storage.active_model.logical_switches[ls_idx].is_boolean_func();
-                let cur = storage.active_model.logical_switches[ls_idx].v1;
-                if is_bool {
+                // V1: Source or Switch Condition (boolean & EDGE functions take a switch condition)
+                let ls_copy = storage.active_model.logical_switches[ls_idx];
+                let uses_switch = ls_copy.is_boolean_func() || ls_copy.is_edge_func();
+                let cur = ls_copy.v1;
+                if uses_switch {
                     if let Some(sw) = keys.sw_change {
                         if storage.is_switch_cond_available(sw) {
                             storage.active_model.logical_switches[ls_idx].v1 = sw;
@@ -1055,7 +1056,7 @@ pub fn update_logical_switches(
                 }
             }
             3 => {
-                // V2: Threshold (-100..+100%) or secondary Source/Switch
+                // V2: Threshold (-100..+100%), EDGE min hold (0.0..10.0s), or secondary Source/Switch
                 let ls_copy = storage.active_model.logical_switches[ls_idx];
                 if ls_copy.is_boolean_func() {
                     let cur = ls_copy.v2.max(0) as u8;
@@ -1073,6 +1074,16 @@ pub fn update_logical_switches(
                             storage.prev_available_switch_cond(cur, SWITCH_COND_NAMES.len()) as i8;
                         buzzer.play_tone(2200, 20);
                     }
+                } else if ls_copy.is_edge_func() {
+                    adjust_clamped_i8(
+                        &mut storage.active_model.logical_switches[ls_idx].v2,
+                        0,
+                        100,
+                        1,
+                        keys.up,
+                        keys.down,
+                        buzzer,
+                    );
                 } else if ls_copy.is_dual_source_func() {
                     let cur = ls_copy.v2.max(0) as u8;
                     if keys.up {
@@ -1115,7 +1126,7 @@ pub fn update_logical_switches(
                 }
             }
             5 => {
-                // Delay (0.0s .. 10.0s in 0.1s steps)
+                // Delay / EDGE Max Window (0.0s .. 10.0s in 0.1s steps)
                 adjust_clamped_u8(
                     &mut storage.active_model.logical_switches[ls_idx].delay_tenths,
                     0,
@@ -1127,7 +1138,7 @@ pub fn update_logical_switches(
                 );
             }
             6 => {
-                // Duration (0 = Cont., 0.1s .. 10.0s in 0.1s steps)
+                // Duration (0 = Cont. / 0.2s for EDGE, 0.1s .. 10.0s in 0.1s steps)
                 adjust_clamped_u8(
                     &mut storage.active_model.logical_switches[ls_idx].duration_tenths,
                     0,
@@ -1183,7 +1194,7 @@ pub fn update_logical_switches(
                 );
             }
             2 => {
-                let v1_str = if ls.is_boolean_func() {
+                let v1_str = if ls.is_boolean_func() || ls.is_edge_func() {
                     let s_idx = (ls.v1 as usize).min(SWITCH_COND_NAMES.len() - 1);
                     SWITCH_COND_NAMES[s_idx]
                 } else {
@@ -1193,16 +1204,35 @@ pub fn update_logical_switches(
                 widgets::draw_list_row(lcd, slot, is_sel, "V1:", Some(v1_str), 56);
             }
             3 => {
-                let v2_str = if ls.is_boolean_func() {
+                let v2_label = if ls.is_edge_func() {
+                    "Min:"
+                } else if ls.is_sticky_func() {
+                    "Reset:"
+                } else {
+                    "V2:"
+                };
+                let v2_str = if ls.is_sticky_func() && ls.v2 <= 0 {
+                    "TOGL"
+                } else if ls.is_boolean_func() {
                     let s_idx = (ls.v2.max(0) as usize).min(SWITCH_COND_NAMES.len() - 1);
                     SWITCH_COND_NAMES[s_idx]
+                } else if ls.is_edge_func() {
+                    crate::ui::format::format_fixed(
+                        ls.v2.max(0) as i32,
+                        1,
+                        0,
+                        false,
+                        crate::ui::format::SignMode::None,
+                        "s",
+                        &mut t_buf,
+                    )
                 } else if ls.is_dual_source_func() {
                     let s_idx = (ls.v2.max(0) as usize).min(SOURCE_NAMES.len() - 1);
                     SOURCE_NAMES[s_idx]
                 } else {
                     i8_to_dec(ls.v2, &mut b6)
                 };
-                widgets::draw_list_row(lcd, slot, is_sel, "V2:", Some(v2_str), 56);
+                widgets::draw_list_row(lcd, slot, is_sel, v2_label, Some(v2_str), 56);
             }
             4 => {
                 let and_idx = (ls.and_sw as usize).min(SWITCH_COND_NAMES.len() - 1);
@@ -1214,20 +1244,46 @@ pub fn update_logical_switches(
                 widgets::draw_list_row(lcd, slot, is_sel, "AND Sw:", Some(and_str), 56);
             }
             5 => {
-                let d_str = crate::ui::format::format_fixed(
-                    ls.delay_tenths as i32,
-                    1,
-                    0,
-                    false,
-                    crate::ui::format::SignMode::None,
-                    "s",
-                    &mut t_buf,
-                );
-                widgets::draw_list_row(lcd, slot, is_sel, "Delay:", Some(d_str), 56);
+                let (d_lbl, d_str) = if ls.is_edge_func() {
+                    if ls.delay_tenths == 0 {
+                        ("Max:", "HOLD")
+                    } else {
+                        (
+                            "Max:",
+                            crate::ui::format::format_fixed(
+                                ls.delay_tenths as i32,
+                                1,
+                                0,
+                                false,
+                                crate::ui::format::SignMode::None,
+                                "s",
+                                &mut t_buf,
+                            ),
+                        )
+                    }
+                } else {
+                    (
+                        "Delay:",
+                        crate::ui::format::format_fixed(
+                            ls.delay_tenths as i32,
+                            1,
+                            0,
+                            false,
+                            crate::ui::format::SignMode::None,
+                            "s",
+                            &mut t_buf,
+                        ),
+                    )
+                };
+                widgets::draw_list_row(lcd, slot, is_sel, d_lbl, Some(d_str), 56);
             }
             6 => {
                 let dur_str = if ls.duration_tenths == 0 {
-                    "Cont."
+                    if ls.is_edge_func() {
+                        "0.2s"
+                    } else {
+                        "Cont."
+                    }
                 } else {
                     crate::ui::format::format_fixed(
                         ls.duration_tenths as i32,
@@ -1239,7 +1295,7 @@ pub fn update_logical_switches(
                         &mut t_buf,
                     )
                 };
-                widgets::draw_list_row(lcd, slot, is_sel, "Duration:", Some(dur_str), 56);
+                widgets::draw_list_row(lcd, slot, is_sel, "Durat:", Some(dur_str), 56);
             }
             _ => {}
         }
