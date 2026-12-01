@@ -140,7 +140,7 @@ impl MainMenuItem {
             Self::ThrottleCurve => "Throttle Curve",
             Self::WingMixer => "Mixer",
             Self::AuxChannels => "Channels",
-            Self::ChannelReverse => "Channel Reverse",
+            Self::ChannelReverse => "Outputs",
             Self::RadioSetup => "Radio Setup",
             Self::ChannelMonitor => "Channel Monitor",
             Self::Calibration => "Calibration",

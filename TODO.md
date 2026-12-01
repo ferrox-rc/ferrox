@@ -154,5 +154,3 @@ These issues directly affect flight safety or hardware operation and were resolv
 
 - [ ] **Battery Voltage Calibration Menu**
   - *Issue:* Allow users to fine-tune the displayed battery voltage against a multimeter reading via a calibration offset/multiplier in Radio Setup (or Diag -> Analog), persisted in radio storage.
-
-

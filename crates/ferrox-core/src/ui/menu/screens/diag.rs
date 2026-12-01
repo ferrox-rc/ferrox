@@ -266,9 +266,19 @@ pub fn update_diag_anas(
             u16_to_dec_4(rxb, &mut rx_buf);
             u16_to_dec_4(txe, &mut tx_buf);
             lcd.draw_str_4x6(2, 41, "RXB:", false);
-            lcd.draw_str_4x6(22, 41, core::str::from_utf8(&rx_buf).unwrap_or("0000"), false);
+            lcd.draw_str_4x6(
+                22,
+                41,
+                core::str::from_utf8(&rx_buf).unwrap_or("0000"),
+                false,
+            );
             lcd.draw_str_4x6(54, 41, "TXE:", false);
-            lcd.draw_str_4x6(74, 41, core::str::from_utf8(&tx_buf).unwrap_or("0000"), false);
+            lcd.draw_str_4x6(
+                74,
+                41,
+                core::str::from_utf8(&tx_buf).unwrap_or("0000"),
+                false,
+            );
         }
     }
 
@@ -354,7 +364,7 @@ pub fn update_system_info(
     lcd.draw_str_4x6(
         48,
         21,
-        concat!(env!("FIRMWARE_VERSION"), " (", env!("GIT_HASH"), ")"),
+        concat!(env!("FIRMWARE_VERSION"), "|", env!("GIT_HASH")),
         false,
     );
 

@@ -622,7 +622,7 @@ pub fn update_telem_setup(
         }
     }
 
-    const ITEM_COUNT: usize = 6;
+    const ITEM_COUNT: usize = 8;
 
     if !ctrl.editing {
         widgets::navigate_4slot_list(
@@ -642,7 +642,7 @@ pub fn update_telem_setup(
                 storage.active_model.telem_slots[idx] =
                     (current + 1) % (TELEM_SENSOR_NAMES.len() as u8);
                 storage::save_active_model(storage);
-            } else if idx == 4 {
+            } else if idx == 4 || idx == 6 || idx == 7 {
                 ctrl.editing = true;
                 buzzer.click();
             } else if idx == 5 {
@@ -669,11 +669,32 @@ pub fn update_telem_setup(
             storage::save_active_model(storage);
             buzzer.click();
         }
+    } else if ctrl.selected_item == 6 || ctrl.selected_item == 7 {
+        let val = if ctrl.selected_item == 6 {
+            &mut storage.active_model.rssi_warn_low
+        } else {
+            &mut storage.active_model.rssi_warn_crit
+        };
+        if keys.up {
+            *val = (*val + 1).min(99);
+            buzzer.play_tone(2200, 20);
+        } else if keys.down {
+            *val = val.saturating_sub(1);
+            buzzer.play_tone(2200, 20);
+        }
+        if keys.ok {
+            ctrl.editing = false;
+            storage::save_active_model(storage);
+            buzzer.click();
+        }
     } else {
         ctrl.editing = false;
     }
 
     widgets::draw_header(lcd, "TELEM DASH SETUP");
+
+    let is_crsf = storage.active_model.rf_protocol == RfProtocol::Crsf as u8;
+    let (eff_low, eff_crit) = storage.active_model.effective_rssi_thresholds();
 
     for slot in 0..4 {
         let idx = ctrl.scroll_offset + slot;
@@ -681,6 +702,7 @@ pub fn update_telem_setup(
             break;
         }
         let is_sel = idx == ctrl.selected_item;
+        let is_ed = ctrl.editing && is_sel;
         match idx {
             0..=3 => {
                 let sensor_idx = (storage.active_model.telem_slots[idx] as usize)
@@ -704,6 +726,43 @@ pub fn update_telem_setup(
             }
             5 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Action:", Some("[Reset]"));
+            }
+            6 | 7 => {
+                let (label, raw, eff) = if idx == 6 {
+                    (
+                        if is_crsf { "LQ Low:" } else { "RSSI Low:" },
+                        storage.active_model.rssi_warn_low,
+                        eff_low,
+                    )
+                } else {
+                    (
+                        if is_crsf { "LQ Crit:" } else { "RSSI Crit:" },
+                        storage.active_model.rssi_warn_crit,
+                        eff_crit,
+                    )
+                };
+                let mut buf = [0u8; 11];
+                let mut pos = 0;
+                if is_ed {
+                    buf[pos] = b'[';
+                    pos += 1;
+                }
+                if raw == 0 {
+                    buf[pos..pos + 5].copy_from_slice(b"AUTO ");
+                    pos += 5;
+                }
+                if eff >= 10 {
+                    buf[pos] = b'0' + (eff / 10);
+                    pos += 1;
+                }
+                buf[pos] = b'0' + (eff % 10);
+                pos += 1;
+                if is_ed {
+                    buf[pos] = b']';
+                    pos += 1;
+                }
+                let val_str = core::str::from_utf8(&buf[..pos]).unwrap_or("AUTO");
+                widgets::draw_list_row_right(lcd, slot, is_sel, label, Some(val_str));
             }
             _ => {}
         }

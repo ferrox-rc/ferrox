@@ -57,11 +57,17 @@ pub enum TelemetryCallout {
     LinkQuality,
     RxBat,
     TxBat,
+    TelemetryConnected,
     TelemetryLost,
+    TelemetryRestored,
+    RssiLow,
+    RssiCritical,
     LowBattery,
 }
 
 impl TelemetryCallout {
+    /// Primary filename under `/SOUNDS/<lang>/SYSTEM/` (EdgeTX voice pack convention)
+    /// or `/SOUNDS/<lang>/`.
     const fn filename(self) -> &'static str {
         match self {
             Self::Altitude => "altitude.wav",
@@ -69,8 +75,20 @@ impl TelemetryCallout {
             Self::Rssi | Self::LinkQuality => "rssi.wav",
             Self::RxBat => "rxbat.wav",
             Self::TxBat => "txbat.wav",
-            Self::TelemetryLost => "telem_lost.wav",
+            Self::TelemetryConnected => "telemco.wav",
+            Self::TelemetryLost => "telemko.wav",
+            Self::TelemetryRestored => "telemok.wav",
+            Self::RssiLow => "rssi_org.wav",
+            Self::RssiCritical => "rssi_red.wav",
             Self::LowBattery => "lowbatt.wav",
+        }
+    }
+
+    /// Optional legacy filename fallback under `/SOUNDS/<lang>/`.
+    const fn fallback_filename(self) -> Option<&'static str> {
+        match self {
+            Self::TelemetryLost => Some("telem_lost.wav"),
+            _ => None,
         }
     }
 }
@@ -232,7 +250,12 @@ impl AudioPlayer {
             TelemetryCallout::Rssi => Some(VoiceUnit::Decibels),
             TelemetryCallout::LinkQuality => Some(VoiceUnit::Percent),
             TelemetryCallout::RxBat | TelemetryCallout::TxBat => Some(VoiceUnit::Volts),
-            TelemetryCallout::TelemetryLost | TelemetryCallout::LowBattery => None,
+            TelemetryCallout::TelemetryConnected
+            | TelemetryCallout::TelemetryLost
+            | TelemetryCallout::TelemetryRestored
+            | TelemetryCallout::RssiLow
+            | TelemetryCallout::RssiCritical
+            | TelemetryCallout::LowBattery => None,
         };
         self.speak_number(value, unit);
     }
@@ -398,10 +421,24 @@ impl AudioPlayer {
             }
             QueuedClip::Label(kind) => {
                 let mut p = [0u8; 32];
-                let s = format_label_path(&mut p, self.lang, kind.filename());
-                match vol.open_file(dev, s) {
-                    Ok(c) => c,
-                    Err(_) => return false,
+                let sys_path = format_label_path(&mut p, self.lang, true, kind.filename());
+                if let Ok(c) = vol.open_file(dev, sys_path) {
+                    c
+                } else {
+                    let mut p2 = [0u8; 32];
+                    let root_path = format_label_path(&mut p2, self.lang, false, kind.filename());
+                    if let Ok(c) = vol.open_file(dev, root_path) {
+                        c
+                    } else if let Some(fb) = kind.fallback_filename() {
+                        let mut p3 = [0u8; 32];
+                        let fb_path = format_label_path(&mut p3, self.lang, false, fb);
+                        match vol.open_file(dev, fb_path) {
+                            Ok(c) => c,
+                            Err(_) => return false,
+                        }
+                    } else {
+                        return false;
+                    }
                 }
             }
             QueuedClip::SystemId(id) => {
@@ -455,8 +492,17 @@ fn write_lang_prefix(buf: &mut [u8; 32], lang: [u8; 2]) -> usize {
     11
 }
 
-fn format_label_path<'a>(buf: &'a mut [u8; 32], lang: [u8; 2], filename: &str) -> &'a str {
+fn format_label_path<'a>(
+    buf: &'a mut [u8; 32],
+    lang: [u8; 2],
+    with_system_dir: bool,
+    filename: &str,
+) -> &'a str {
     let mut n = write_lang_prefix(buf, lang);
+    if with_system_dir {
+        buf[n..n + 7].copy_from_slice(b"SYSTEM/");
+        n += 7;
+    }
     let fb = filename.as_bytes();
     let take = fb.len().min(buf.len() - n);
     buf[n..n + take].copy_from_slice(&fb[..take]);
@@ -694,8 +740,18 @@ mod tests {
         );
         let mut b3 = [0u8; 32];
         assert_eq!(
-            format_label_path(&mut b3, *b"nl", TelemetryCallout::Altitude.filename()),
+            format_label_path(&mut b3, *b"nl", false, TelemetryCallout::Altitude.filename()),
             "/SOUNDS/nl/altitude.wav"
+        );
+        let mut b4 = [0u8; 32];
+        assert_eq!(
+            format_label_path(&mut b4, *b"en", true, TelemetryCallout::TelemetryLost.filename()),
+            "/SOUNDS/en/SYSTEM/telemko.wav"
+        );
+        let mut b5 = [0u8; 32];
+        assert_eq!(
+            format_label_path(&mut b5, *b"en", true, TelemetryCallout::RssiLow.filename()),
+            "/SOUNDS/en/SYSTEM/rssi_org.wav"
         );
     }
 

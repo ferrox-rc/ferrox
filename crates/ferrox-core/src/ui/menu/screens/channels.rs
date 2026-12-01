@@ -3,32 +3,11 @@
 use crate::board::BoardProfile;
 use crate::buzzer::Buzzer;
 use crate::display::St7567;
-use crate::menu::format::{ascii_as_str, SOURCE_NAMES};
+use crate::menu::format::{ascii_as_str, i8_to_dec, SOURCE_NAMES};
 use crate::menu::widgets;
-use crate::menu::{MenuController, NavKeys};
+use crate::menu::{MenuController, MenuState, NavKeys};
 use crate::mixer::{CHANNEL_MAX_US, CHANNEL_MIN_US, CHANNEL_SPAN_US, NUM_CHANNELS};
 use crate::storage::{self, RadioStorage};
-
-const CH_NAMES: [&str; 18] = [
-    "CH1 (AIL)",
-    "CH2 (ELE)",
-    "CH3 (THR)",
-    "CH4 (RUD)",
-    "CH5 (SA) ",
-    "CH6 (SB) ",
-    "CH7 (VR1)",
-    "CH8 (VR2)",
-    "CH9 (SC) ",
-    "CH10(SD) ",
-    "CH11     ",
-    "CH12     ",
-    "CH13     ",
-    "CH14     ",
-    "CH15     ",
-    "CH16     ",
-    "CH17     ",
-    "CH18     ",
-];
 
 #[inline(never)]
 pub fn update_aux_channels(
@@ -123,6 +102,56 @@ pub fn update_aux_channels(
     widgets::draw_footer(lcd, footer);
 }
 
+fn append_bytes(buf: &mut [u8], pos: &mut usize, src: &[u8]) {
+    let take = src.len().min(buf.len().saturating_sub(*pos));
+    buf[*pos..*pos + take].copy_from_slice(&src[..take]);
+    *pos += take;
+}
+
+fn append_i8_plain(buf: &mut [u8], pos: &mut usize, val: i8, force_plus: bool) {
+    let mut tmp = [0u8; 6];
+    let s = i8_to_dec(val, &mut tmp);
+    let mut bytes = s.as_bytes();
+    // Strip trailing '%' emitted by i8_to_dec
+    if bytes.last() == Some(&b'%') {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    // Strip leading '+' when not requested or for zero
+    if (!force_plus || val == 0) && bytes.first() == Some(&b'+') {
+        bytes = &bytes[1..];
+    }
+    append_bytes(buf, pos, bytes);
+}
+
+fn format_signed_pct(val: i8, editing: bool, buf: &mut [u8; 9]) -> &str {
+    let mut tmp = [0u8; 6];
+    let num = i8_to_dec(val, &mut tmp);
+    let mut pos = 0;
+    if editing {
+        append_bytes(buf, &mut pos, b"[");
+    }
+    append_bytes(buf, &mut pos, num.as_bytes());
+    if editing {
+        append_bytes(buf, &mut pos, b"]");
+    }
+    ascii_as_str(&buf[..pos])
+}
+
+fn format_output_summary<'a>(
+    is_rev: bool,
+    cfg: &crate::mixer::ChannelCfg,
+    buf: &'a mut [u8; 16],
+) -> &'a str {
+    let mut pos = 0;
+    append_bytes(buf, &mut pos, if is_rev { b"R " } else { b"N " });
+    append_i8_plain(buf, &mut pos, cfg.subtrim, true);
+    append_bytes(buf, &mut pos, b" ");
+    append_i8_plain(buf, &mut pos, cfg.min, false);
+    append_bytes(buf, &mut pos, b"/");
+    append_i8_plain(buf, &mut pos, cfg.max, false);
+    ascii_as_str(&buf[..pos])
+}
+
 #[inline(never)]
 pub fn update_channel_reverse(
     ctrl: &mut MenuController,
@@ -131,7 +160,7 @@ pub fn update_channel_reverse(
     storage: &mut RadioStorage,
     buzzer: &mut Buzzer,
 ) {
-    const CH_COUNT: usize = 18;
+    const CH_COUNT: usize = NUM_CHANNELS;
 
     if keys.cancel {
         ctrl.return_to_main_menu();
@@ -149,13 +178,20 @@ pub fn update_channel_reverse(
     );
 
     if keys.ok {
-        storage.active_model.channel_reverse ^= 1 << ctrl.selected_item;
-        storage::save_active_model(storage);
+        ctrl.page_idx = ctrl.selected_item.min(CH_COUNT - 1);
+        ctrl.selected_item = 0;
+        ctrl.scroll_offset = 0;
+        ctrl.editing = false;
+        ctrl.state = MenuState::OutputEdit;
+        ctrl.waiting_release = true;
         buzzer.click();
+        return;
     }
 
-    widgets::draw_header(lcd, "CHANNEL REVERSE");
+    widgets::draw_header(lcd, "OUTPUTS");
 
+    let disp_w = crate::board::ActiveBoard::DISPLAY_WIDTH as i32;
+    let total_chars = ((disp_w - 8) / 6).max(1) as usize;
     for slot in 0..4 {
         let ch = ctrl.scroll_offset + slot;
         if ch >= CH_COUNT {
@@ -163,12 +199,146 @@ pub fn update_channel_reverse(
         }
         let is_sel = ch == ctrl.selected_item;
         let is_rev = (storage.active_model.channel_reverse & (1 << ch)) != 0;
-        let status_str = if is_rev { "REVERSE" } else { "NORMAL " };
+        let mut lbl_buf = [0u8; 10];
+        let full_lbl = format_channel_label(ch, &storage.active_model, &mut lbl_buf);
+        let mut sum_buf = [0u8; 16];
+        let sum = format_output_summary(is_rev, &storage.active_model.channels[ch], &mut sum_buf);
+        let max_lbl = total_chars.saturating_sub(sum.len() + 1);
+        let lbl = &full_lbl[..full_lbl.len().min(max_lbl)];
 
-        widgets::draw_list_row(lcd, slot, is_sel, CH_NAMES[ch], Some(status_str), 76);
+        widgets::draw_list_row_right(lcd, slot, is_sel, lbl, Some(sum));
     }
 
-    widgets::draw_footer(lcd, "[OK] Toggle   [ESC] Back");
+    widgets::draw_footer(lcd, "[OK] Edit Ch   [ESC] Back");
+}
+
+#[inline(never)]
+pub fn update_output_edit(
+    ctrl: &mut MenuController,
+    lcd: &mut St7567,
+    keys: &NavKeys,
+    storage: &mut RadioStorage,
+    buzzer: &mut Buzzer,
+) {
+    const ITEM_COUNT: usize = 4;
+    let ch = ctrl.page_idx.min(NUM_CHANNELS - 1);
+
+    if keys.cancel {
+        if ctrl.editing {
+            ctrl.editing = false;
+            storage::save_active_model(storage);
+            buzzer.click();
+        } else {
+            ctrl.state = MenuState::ChannelReverse;
+            ctrl.selected_item = ch;
+            ctrl.scroll_offset = ch.saturating_sub(3).min(NUM_CHANNELS - 4);
+            ctrl.editing = false;
+            ctrl.waiting_release = true;
+            buzzer.click();
+            return;
+        }
+    } else if !ctrl.editing {
+        widgets::navigate_4slot_list(
+            &mut ctrl.selected_item,
+            &mut ctrl.scroll_offset,
+            ITEM_COUNT,
+            keys.up,
+            keys.down,
+            buzzer,
+        );
+
+        if keys.ok {
+            if ctrl.selected_item == 0 {
+                storage.active_model.channel_reverse ^= 1 << ch;
+                storage::save_active_model(storage);
+                buzzer.click();
+            } else {
+                ctrl.editing = true;
+                buzzer.click();
+            }
+        }
+    } else if keys.ok {
+        ctrl.editing = false;
+        storage::save_active_model(storage);
+        buzzer.click();
+    } else {
+        let dir: i8 = if keys.up {
+            1
+        } else if keys.down {
+            -1
+        } else {
+            0
+        };
+        if dir != 0 {
+            let cfg = &mut storage.active_model.channels[ch];
+            match ctrl.selected_item {
+                1 => {
+                    cfg.subtrim = (cfg.subtrim as i16 + dir as i16).clamp(-25, 25) as i8;
+                }
+                2 => {
+                    cfg.min = (cfg.min as i16 + dir as i16).clamp(-100, 0) as i8;
+                }
+                3 => {
+                    cfg.max = (cfg.max as i16 + dir as i16).clamp(0, 100) as i8;
+                }
+                _ => {}
+            }
+            buzzer.play_tone(2200, 20);
+        }
+    }
+
+    let mut hdr_buf = [0u8; 16];
+    let mut hpos = 0;
+    append_bytes(&mut hdr_buf, &mut hpos, b"OUTPUT CH");
+    let ch_num = (ch + 1) as u8;
+    if ch_num >= 10 {
+        hdr_buf[hpos] = b'0' + (ch_num / 10);
+        hpos += 1;
+    }
+    hdr_buf[hpos] = b'0' + (ch_num % 10);
+    hpos += 1;
+    widgets::draw_header(lcd, ascii_as_str(&hdr_buf[..hpos]));
+
+    let is_rev = (storage.active_model.channel_reverse & (1 << ch)) != 0;
+    let cfg = storage.active_model.channels[ch];
+    let mut val_buf = [0u8; 9];
+
+    for slot in 0..4 {
+        let idx = ctrl.scroll_offset + slot;
+        if idx >= ITEM_COUNT {
+            break;
+        }
+        let is_sel = idx == ctrl.selected_item;
+        let is_ed = ctrl.editing && is_sel;
+        match idx {
+            0 => {
+                let dir_str = if is_rev { "REVERSE" } else { "NORMAL" };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Direction:", Some(dir_str));
+            }
+            1 => {
+                let s = format_signed_pct(cfg.subtrim, is_ed, &mut val_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Subtrim:", Some(s));
+            }
+            2 => {
+                let s = format_signed_pct(cfg.min, is_ed, &mut val_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Min Limit:", Some(s));
+            }
+            3 => {
+                let s = format_signed_pct(cfg.max, is_ed, &mut val_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Max Limit:", Some(s));
+            }
+            _ => {}
+        }
+    }
+
+    let footer = if ctrl.editing {
+        "[OK] Save   [UP/DN] Adjust"
+    } else if ctrl.selected_item == 0 {
+        "[OK] Toggle   [ESC] Back"
+    } else {
+        "[OK] Edit   [ESC] Back"
+    };
+    widgets::draw_footer(lcd, footer);
 }
 
 /// Format dynamic channel label into a fixed buffer, e.g. "1:AIL", "2:L.ELV", "6:R.AIL", "10:VR1", "18:None".

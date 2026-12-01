@@ -36,6 +36,7 @@ pub enum MenuState {
     LogicalSwitches,
     AuxChannels,
     ChannelReverse,
+    OutputEdit,
     RadioSetup,
     HardwareSetup,
     InputSetup,
@@ -489,6 +490,9 @@ impl MenuController {
             }
             MenuState::ChannelReverse => {
                 screens::channels::update_channel_reverse(self, lcd, &nav_keys, storage, buzzer);
+            }
+            MenuState::OutputEdit => {
+                screens::channels::update_output_edit(self, lcd, &nav_keys, storage, buzzer);
             }
             MenuState::RadioSetup => {
                 screens::setup::update_radio_setup(self, lcd, &nav_keys, storage, trims, buzzer);

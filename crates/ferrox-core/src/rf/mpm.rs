@@ -559,6 +559,37 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.packets_received = telem.packets_received.wrapping_add(1);
             }
         }
+        // 0x04: Spektrum DSM Flight Log telemetry via MPM (16-byte or 2+16-byte payload)
+        0x04 if payload.len() >= 16 => {
+            let off = if payload.len() >= 18 && (payload[2] == 0x7F || payload[2] == 0xFE) {
+                2
+            } else {
+                0
+            };
+            let frame = &payload[off..off + 16];
+            if frame[0] == 0x7F || frame[0] == 0xFE {
+                let frame_losses = u16::from_be_bytes([frame[8], frame[9]]);
+                let holds = u16::from_be_bytes([frame[10], frame[11]]);
+                let volts_raw = u16::from_be_bytes([frame[12], frame[13]]);
+                let rssi = if holds > 0 {
+                    0
+                } else if frame_losses > 50 {
+                    20
+                } else if frame_losses > 10 {
+                    50
+                } else {
+                    100u8.saturating_sub((frame_losses as u8) * 2).max(60)
+                };
+                telem.connected = true;
+                telem.rssi = rssi;
+                telem.lq = rssi;
+                if volts_raw != 0xFFFF {
+                    telem.rx_batt_mv = volts_raw.saturating_mul(10);
+                    telem.last_rx_batt_ms = now_ms;
+                }
+                telem.packets_received = telem.packets_received.wrapping_add(1);
+            }
+        }
         // 0x06 / 0x0C: FlySky AFHDS 2A telemetry via MPM
         0x06 | 0x0C => {
             if payload.len() >= 9 {

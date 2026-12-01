@@ -681,19 +681,39 @@ impl BackgroundIdleManager {
             }
         }
 
-        // 4b. Telemetry Lost Edge Detection & RSSI Range Alarms (checked on all screens)
+        // 4b. Telemetry Lost/Restored Edge Detection & RSSI Range Alarms (checked on all screens)
         if flight.telem.connected {
+            #[cfg(feature = "voice-audio")]
+            let first_connect = !self.telem_was_seen;
             self.telem_was_seen = true;
-            if !self.prev_telem_connected && self.telem_was_seen && !flight.is_binding && rf_ok {
+            if !self.prev_telem_connected && !flight.is_binding && rf_ok {
                 buzzer.chime_telemetry_reconnected();
+                #[cfg(feature = "voice-audio")]
+                if storage.radio.audio_enabled != 0 {
+                    let clip = if first_connect {
+                        crate::audio::TelemetryCallout::TelemetryConnected
+                    } else {
+                        crate::audio::TelemetryCallout::TelemetryRestored
+                    };
+                    crate::audio::play_alert(clip);
+                }
             }
-            if flight.telem.rssi < 20 {
+            let (warn_low, warn_crit) = storage.active_model().effective_rssi_thresholds();
+            if flight.telem.rssi < warn_crit {
                 if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 3000, dt_ms) {
                     buzzer.warn_rssi_critical();
+                    #[cfg(feature = "voice-audio")]
+                    if storage.radio.audio_enabled != 0 {
+                        crate::audio::play_alert(crate::audio::TelemetryCallout::RssiCritical);
+                    }
                 }
-            } else if flight.telem.rssi < 40 {
+            } else if flight.telem.rssi < warn_low {
                 if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 6000, dt_ms) {
                     buzzer.warn_rssi_low();
+                    #[cfg(feature = "voice-audio")]
+                    if storage.radio.audio_enabled != 0 {
+                        crate::audio::play_alert(crate::audio::TelemetryCallout::RssiLow);
+                    }
                 }
             } else {
                 self.rssi_alarm_timer_ms = 0;

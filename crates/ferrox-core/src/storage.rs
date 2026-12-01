@@ -719,9 +719,11 @@ pub struct ModelConfig {
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
     pub multiswitch_labels: [[[u8; MULTISWITCH_LABEL_LEN]; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 128 B
 
-    // --- Reserved v1.x extension tail (10 B -> 9 B) ---
+    // --- Reserved v1.x extension tail (10 B -> 7 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
-    pub _reserved: [u8; 9],
+    pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
+    pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
+    pub _reserved: [u8; 7],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -821,8 +823,29 @@ impl ModelConfig {
             multiswitch_momentary: [0; NUM_MULTISWITCH_SLOTS],
             multiswitch_labels: default_multiswitch_labels(),
             telem_reset_src: 0,
-            _reserved: [0; 9],
+            rssi_warn_low: 0,
+            rssi_warn_crit: 0,
+            _reserved: [0; 7],
         }
+    }
+
+    /// Effective `(low, critical)` RF link warning thresholds for the active protocol.
+    /// When `0` (Auto), uses protocol defaults: CRSF/ELRS = `35 / 30` (LQ), others = `45 / 38` (RSSI).
+    pub const fn effective_rssi_thresholds(&self) -> (u8, u8) {
+        let is_crsf = self.rf_protocol == crate::board::RfProtocol::Crsf as u8;
+        let def_low = if is_crsf { 35 } else { 45 };
+        let def_crit = if is_crsf { 30 } else { 38 };
+        let low = if self.rssi_warn_low == 0 {
+            def_low
+        } else {
+            self.rssi_warn_low
+        };
+        let crit = if self.rssi_warn_crit == 0 {
+            def_crit
+        } else {
+            self.rssi_warn_crit
+        };
+        (low, crit)
     }
 
     /// Get MPM/CC2500 Receiver Number (`0..15`).
@@ -1578,6 +1601,12 @@ impl RadioStorage {
         }
         if m.telem_reset_src > 44 {
             m.telem_reset_src = 0;
+        }
+        if m.rssi_warn_low > 99 {
+            m.rssi_warn_low = 0;
+        }
+        if m.rssi_warn_crit > 99 {
+            m.rssi_warn_crit = 0;
         }
         #[cfg(feature = "baitboat")]
         let max_model_type = 5;
