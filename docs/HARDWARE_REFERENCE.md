@@ -254,6 +254,18 @@ The FlySky FS-i6S uses a precision 10 kΩ (upper) and 5.1 kΩ (lower) resistive 
 - Validated across operating battery levels:
   - 4× NiMH Rechargeable (~4.8V): ~2011 counts -> `4800 mV`
   - 4× Alkaline Fresh (~6.0V): ~2514 counts -> `6000 mV`
+  - 1S LiPo (Turnigy Evolution, ~3.7V..4.2V): ~1550..1760 counts -> `3700..4200 mV`
+
+### Unified Image: Turnigy i6S & Turnigy Evolution
+
+The single `ferrox-i6s` firmware binary supports **FlySky FS-i6S**, **Turnigy i6S**, and **Turnigy Evolution** without separate builds:
+
+- **Turnigy i6S**: Hardware-identical to the FlySky FS-i6S (same STM32F072VB, ST7567 LCD, FT6236 touch, A7105 RF, and ADC/button pinouts). Stock units often ship with STM32 Readout Protection (RDP) enabled; unlock once via STM32CubeProgrammer (*Read Unprotect (MCU)*) or `dfu-util` before flashing via WebUSB DFU.
+- **Turnigy Evolution**: Shares the same STM32F072VB, ST7567 LCD, FT6236 touch, A7105 RF, power latch (`PB15`/`PB14`), and 10 kΩ / 5.1 kΩ `PC0` battery divider, and is **auto-detected at boot** via the hardware pulldown resistor on `PE10` (`RF0`) before RF initialization:
+  - **Gimbal ADC Remapping (`Stm32f0AdcDriver`)**: `PA3` (`CH3`) → RH, `PA2` (`CH2`) → RV, `PA1` (`CH1`) → LV, `PA0` (`CH0`) → LH, all inverted (`4095 - raw`) to match FS-i6S polarity.
+  - **Switches & Center Trim**: Already aligned with FS-i6S (`PA4` = 2-pos SA, `PA5` = 3-pos SB, `PA6` = center trim VRA, `PB0` = 3-pos SC); unpopulated `PA7`/`PB1` are clamped cleanly.
+  - **1S LiPo Battery Defaults**: Automatically defaults low-battery warning to `3.5 V` (adjustable down to `3.2 V`) and scales the status-bar battery gauge to `4.2 V` max.
+  - **DFU Bootloader Entry**: Pull `BOOT0` / `R59` high while connecting USB.
 
 ---
 

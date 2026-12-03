@@ -98,7 +98,48 @@ pub fn create_i6x_context() -> ferrox_core::hal::PlatformContext {
     }
 }
 
-/// Create PlatformContext for FlySky FS-i6S.
+static IS_EVOLUTION: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when the unified `ferrox-i6s` firmware detected a Turnigy Evolution board.
+pub fn is_evolution() -> bool {
+    IS_EVOLUTION.load(Ordering::Relaxed)
+}
+
+/// Auto-detect Turnigy Evolution vs FlySky/Turnigy i6S before RF init.
+///
+/// Turnigy Evolution has a hardware pulldown resistor on `PE10` (`RF0`), whereas
+/// FlySky FS-i6S / Turnigy i6S leave `PE10` without a pulldown so it reads HIGH
+/// when the internal pull-up is enabled.
+fn detect_evolution() -> bool {
+    unsafe {
+        let rcc = &*stm32f0xx_hal::pac::RCC::ptr();
+        let gpioe = &*stm32f0xx_hal::pac::GPIOE::ptr();
+
+        // Enable GPIOE clock (bit 21 = IOPEEN) + dummy read-back per ES0260
+        rcc.ahbenr.modify(|r, w| w.bits(r.bits() | (1 << 21)));
+        let _ = rcc.ahbenr.read().bits();
+
+        // PE10: input (MODER bits 21:20 = 0b00) with internal pull-up (PUPDR bits 21:20 = 0b01)
+        gpioe.moder.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
+        gpioe
+            .pupdr
+            .modify(|r, w| w.bits((r.bits() & !(0b11 << 20)) | (0b01 << 20)));
+
+        // Allow ~100 us at 8 MHz HSI (~16 us at 48 MHz) for ~40 kOhm pull-up to settle
+        cortex_m::asm::delay(800);
+
+        let is_evo = (gpioe.idr.read().bits() & (1 << 10)) == 0;
+
+        // Restore floating state before RF init configures PE10 as output
+        gpioe.pupdr.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
+        is_evo
+    }
+}
+
+/// Create PlatformContext for FlySky FS-i6S, Turnigy i6S, and Turnigy Evolution.
+///
+/// Auto-detects Turnigy Evolution at boot via the `PE10` pulldown resistor so a
+/// single `ferrox-i6s` firmware image supports all three transmitters.
 ///
 /// # Panics
 /// Panics if called more than once (would alias `&mut` singleton drivers).
@@ -111,6 +152,10 @@ pub fn create_i6s_context() -> ferrox_core::hal::PlatformContext {
         );
         INITIALIZED.store(true, Ordering::Relaxed);
     });
+
+    let evolution = detect_evolution();
+    IS_EVOLUTION.store(evolution, Ordering::Relaxed);
+    ferrox_core::board::set_evolution_variant(evolution);
 
     static mut SYSTEM_DRIVER: Stm32f0SystemDriver = Stm32f0SystemDriver;
     static mut BUZZER: Tim1Buzzer = Tim1Buzzer;
@@ -126,6 +171,7 @@ pub fn create_i6s_context() -> ferrox_core::hal::PlatformContext {
     static mut TOUCH: Stm32f0TouchDriver = Stm32f0TouchDriver;
 
     unsafe {
+        ADC.set_evolution(evolution);
         ferrox_core::watchdog::register_watchdog(watchdog_start, watchdog_feed);
         ferrox_core::hal::PlatformContext {
             system: &mut SYSTEM_DRIVER,

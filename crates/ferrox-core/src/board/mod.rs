@@ -1,10 +1,28 @@
 //! Compile-time board profile and zero-cost HAL dispatch for Ferrox targets.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::buzzer::Buzzer;
 use crate::display::St7567;
 use crate::input::{InputState, SwitchPos};
 use crate::storage::{AdcInputMode, ModelConfig, RadioConfig, RadioStorage};
 use crate::ui::glyphs;
+
+/// Runtime hardware-variant flag for the unified `ferrox-i6s` image.
+/// Set at boot when `PE10` (`RF0`) pulldown detects a Turnigy Evolution board.
+static EVOLUTION_VARIANT: AtomicBool = AtomicBool::new(false);
+
+/// Record whether the current `ferrox-i6s` hardware is a Turnigy Evolution.
+#[inline]
+pub fn set_evolution_variant(is_evolution: bool) {
+    EVOLUTION_VARIANT.store(is_evolution, Ordering::Relaxed);
+}
+
+/// Returns `true` when running on an auto-detected Turnigy Evolution board.
+#[inline]
+pub fn is_evolution_variant() -> bool {
+    EVOLUTION_VARIANT.load(Ordering::Relaxed)
+}
 
 /// Modular RF protocols supported by `ferrox-core`.
 /// Stored as `u8` in `ModelConfig::rf_protocol` (0 = Afhds2a, 1 = Crsf, 2 = Cc2500, 3 = Dsm).
