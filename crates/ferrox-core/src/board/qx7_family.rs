@@ -374,6 +374,7 @@ macro_rules! impl_qx7_board_profile {
                 RadioSetupItem::LcdContrast,
                 RadioSetupItem::BatteryWarn,
                 RadioSetupItem::UsbMode,
+                RadioSetupItem::UsbPassthrough,
                 RadioSetupItem::HardwareSetupSubmenu,
                 RadioSetupItem::StickMode,
                 RadioSetupItem::GimbalType,

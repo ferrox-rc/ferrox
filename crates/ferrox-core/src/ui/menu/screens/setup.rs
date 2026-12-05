@@ -113,6 +113,12 @@ pub fn update_radio_setup(
                 storage::save_radio_config(storage);
                 crate::usb::request_init(storage.radio.usb_mode);
             }
+            RadioSetupItem::UsbPassthrough => {
+                buzzer.click();
+                ctrl.state = MenuState::UsbPassthrough;
+                ctrl.sub_idx = crate::usb::passthrough::PassthroughTarget::default_for_board() as usize;
+                return;
+            }
             RadioSetupItem::HardwareSetupSubmenu => {
                 buzzer.click();
                 ctrl.state = MenuState::HardwareSetup;
@@ -280,6 +286,9 @@ fn render_radio_setup_item(
                 _ => "OFF",
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "USB Mode:", Some(usb_str));
+        }
+        RadioSetupItem::UsbPassthrough => {
+            widgets::draw_list_row_right(lcd, slot, is_sel, "USB Passthru", Some(">"));
         }
         RadioSetupItem::HardwareSetupSubmenu => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "Hardware Ext", Some(">"));
@@ -1904,3 +1913,132 @@ fn render_crsf_row(
         }
     }
 }
+
+fn format_u32_dec(mut val: u32, buf: &mut [u8; 10]) -> &str {
+    if val == 0 {
+        buf[0] = b'0';
+        return core::str::from_utf8(&buf[..1]).unwrap_or("0");
+    }
+    let mut i = 10usize;
+    while val > 0 && i > 0 {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    core::str::from_utf8(&buf[i..]).unwrap_or("0")
+}
+
+pub fn update_usb_passthrough(
+    ctrl: &mut MenuController,
+    lcd: &mut St7567,
+    nav: &NavKeys,
+    storage: &RadioStorage,
+    buzzer: &mut Buzzer,
+) {
+    use crate::usb::passthrough::{self, PassthroughPhase, PassthroughTarget};
+
+    let mut target = match ctrl.sub_idx {
+        0 => PassthroughTarget::IntMpmBoot,
+        1 => PassthroughTarget::IntUart,
+        2 => PassthroughTarget::ExtFull,
+        3 => PassthroughTarget::ExtSport,
+        _ => PassthroughTarget::default_for_board(),
+    };
+    if !PassthroughTarget::has_internal_uart() && !target.is_external() {
+        target = PassthroughTarget::ExtFull;
+        ctrl.sub_idx = target as usize;
+    }
+
+    let active = passthrough::is_active();
+
+    if nav.cancel {
+        buzzer.click();
+        if active {
+            passthrough::stop();
+        } else {
+            ctrl.state = MenuState::RadioSetup;
+        }
+        return;
+    }
+
+    if !active {
+        if nav.up {
+            buzzer.click();
+            target = target.prev();
+            ctrl.sub_idx = target as usize;
+        } else if nav.down {
+            buzzer.click();
+            target = target.next();
+            ctrl.sub_idx = target as usize;
+        } else if nav.ok {
+            buzzer.click();
+            passthrough::start(target, storage.radio.usb_mode, crate::time::millis());
+        }
+    } else if nav.ok {
+        buzzer.click();
+        passthrough::reboot_module(crate::time::millis());
+    }
+
+    let st = passthrough::status();
+
+    lcd.clear_buffer();
+    widgets::draw_header(lcd, "USB PASSTHROUGH");
+
+    if !st.active {
+        widgets::draw_list_row_right(lcd, 0, true, "Port:", Some(target.as_str()));
+
+        let hint = match target {
+            PassthroughTarget::IntMpmBoot => {
+                if crate::uart::has_internal_boot_pin() {
+                    "MPM STM32 Boot0 Flash"
+                } else {
+                    "Int USART1 (No BootPin)"
+                }
+            }
+            PassthroughTarget::IntUart => "Int ELRS / MPM Direct",
+            PassthroughTarget::ExtFull => "Ext Bay Pin1/2 UART",
+            PassthroughTarget::ExtSport => "Ext Bay Pin5 S.Port",
+        };
+        lcd.draw_str_4x6(4, 26, hint, false);
+        lcd.draw_str_4x6(4, 37, "RF paused while active", false);
+        widgets::draw_footer(lcd, "[OK] Start   [ESC] Back");
+    } else {
+        lcd.draw_str_4x6(4, 14, "PORT:", false);
+        lcd.draw_str_4x6(32, 14, st.target.as_str(), false);
+
+        let stat_str = match st.phase {
+            PassthroughPhase::PowerOffWait { .. } | PassthroughPhase::BootHoldWait { .. } => {
+                "BOOTING..."
+            }
+            PassthroughPhase::Bridging => {
+                if st.usb_connected {
+                    "ACTIVE"
+                } else {
+                    "WAIT USB"
+                }
+            }
+            PassthroughPhase::Idle => "IDLE",
+        };
+        lcd.draw_str_4x6(4, 24, "STAT:", false);
+        lcd.draw_str_4x6(32, 24, stat_str, false);
+
+        let mut baud_buf = [0u8; 10];
+        let baud_str = format_u32_dec(st.line_coding.baud_rate, &mut baud_buf);
+        lcd.draw_str_4x6(4, 34, "LINE:", false);
+        lcd.draw_str_4x6(32, 34, baud_str, false);
+        let fx = 32 + (baud_str.len() as i32) * 5 + 4;
+        lcd.draw_str_4x6(fx, 34, st.line_coding.framing_str(), false);
+
+        let mut tx_buf = [0u8; 10];
+        let mut rx_buf = [0u8; 10];
+        let tx_str = format_u32_dec(st.tx_bytes, &mut tx_buf);
+        let rx_str = format_u32_dec(st.rx_bytes, &mut rx_buf);
+        lcd.draw_str_4x6(4, 44, "TX:", false);
+        lcd.draw_str_4x6(20, 44, tx_str, false);
+        lcd.draw_str_4x6(66, 44, "RX:", false);
+        lcd.draw_str_4x6(82, 44, rx_str, false);
+
+        widgets::draw_footer(lcd, "[OK] Reboot  [ESC] Stop");
+    }
+}
+

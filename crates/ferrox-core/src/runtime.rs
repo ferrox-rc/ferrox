@@ -222,25 +222,28 @@ impl FlightPipeline {
         }
 
         let sim_mode = usb::is_sim_mode();
+        let passthrough = usb::passthrough::is_active();
 
         // 5c. PPM Output: Update 22.5ms CPPM stream on PF10 if PPM Out is enabled
-        if !sim_mode && storage.radio.is_ppm_out_enabled() {
+        if !sim_mode && !passthrough && storage.radio.is_ppm_out_enabled() {
             trainer::update_out_channels(&rf_chs);
         }
 
         // 6. Publish channels to active RF subsystem via typed SerialRouteConfig
         let proto = ActiveBoard::resolve_protocol(active_model.rf_protocol);
         let is_crsf = proto == crate::board::RfProtocol::Crsf;
-        let rf_active = !sim_mode;
+        let rf_active = !sim_mode && !passthrough;
 
-        let serial_route = crate::uart::resolve_serial_route(
-            proto,
-            active_model.rf_module_target() != 0,
-            active_model.crsf_half_duplex != 0,
-            active_model.crsf_baud,
-        );
-        let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
-        crate::uart::configure_route(serial_active, serial_route);
+        if !passthrough {
+            let serial_route = crate::uart::resolve_serial_route(
+                proto,
+                active_model.rf_module_target() != 0,
+                active_model.crsf_half_duplex != 0,
+                active_model.crsf_baud,
+            );
+            let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
+            crate::uart::configure_route(serial_active, serial_route);
+        }
 
         crsf::set_enabled(
             is_crsf && rf_active,
@@ -255,7 +258,7 @@ impl FlightPipeline {
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm
             ) && rf_active,
         );
-        rf::set_silenced(proto != crate::board::RfProtocol::Afhds2a || sim_mode);
+        rf::set_silenced(proto != crate::board::RfProtocol::Afhds2a || sim_mode || passthrough);
 
         if rf_active {
             match proto {
@@ -371,7 +374,9 @@ impl FlightPipeline {
         let is_binding = !is_crsf && rf::is_binding();
 
         // 8. Poll USB subsystem (Joystick HID @ 100Hz, Serial CLI / Telemetry)
-        usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
+        if !passthrough {
+            usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
+        }
 
         // 9. Variometer Acoustic Evaluation & Background Audio Generation
         if !menu_active || vario_preview {
@@ -1653,6 +1658,9 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
         }
 
         let now = time::millis();
+        if usb::passthrough::is_active() {
+            usb::passthrough::tick(now);
+        }
         let dt_ms = (now.wrapping_sub(last_tick_ms)).min(100) as u16;
 
         let menu_active = menu_controller.is_active() || calib_wizard.is_active();
