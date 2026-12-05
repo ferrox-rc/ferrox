@@ -119,6 +119,15 @@ pub fn update_radio_setup(
                 ctrl.sub_idx = crate::usb::passthrough::PassthroughTarget::default_for_board() as usize;
                 return;
             }
+            RadioSetupItem::FlashMulti => {
+                buzzer.click();
+                #[cfg(any(feature = "sd-logging", test))]
+                reset_multi_flash_ui();
+                ctrl.state = MenuState::MultiFlash;
+                ctrl.selected_item = 0;
+                ctrl.scroll_offset = 0;
+                return;
+            }
             RadioSetupItem::HardwareSetupSubmenu => {
                 buzzer.click();
                 ctrl.state = MenuState::HardwareSetup;
@@ -289,6 +298,9 @@ fn render_radio_setup_item(
         }
         RadioSetupItem::UsbPassthrough => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "USB Passthru", Some(">"));
+        }
+        RadioSetupItem::FlashMulti => {
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Flash Multi", Some(">"));
         }
         RadioSetupItem::HardwareSetupSubmenu => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "Hardware Ext", Some(">"));
@@ -2041,4 +2053,266 @@ pub fn update_usb_passthrough(
         widgets::draw_footer(lcd, "[OK] Reboot  [ESC] Stop");
     }
 }
+
+#[cfg(any(feature = "sd-logging", test))]
+mod multi_flash_ui {
+    use super::*;
+    use crate::fat::ListedFile;
+    use crate::rf::mpm_flash::{self, FlashError, FlashTarget, MultiChipKind};
+
+    const MAX_FILES: usize = 16;
+
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Stage {
+        NeedScan,
+        PickFile,
+        ConfirmTarget,
+        DoneOk(MultiChipKind),
+        DoneErr(FlashError),
+    }
+
+    struct MultiFlashUiState {
+        stage: Stage,
+        files: [ListedFile; MAX_FILES],
+        file_count: usize,
+        selected_file: usize,
+        target: FlashTarget,
+    }
+
+    impl MultiFlashUiState {
+        const fn new() -> Self {
+            Self {
+                stage: Stage::NeedScan,
+                files: [ListedFile::EMPTY; MAX_FILES],
+                file_count: 0,
+                selected_file: 0,
+                target: FlashTarget::InternalMulti,
+            }
+        }
+    }
+
+    static mut UI: MultiFlashUiState = MultiFlashUiState::new();
+
+    pub fn reset() {
+        unsafe {
+            UI.stage = Stage::NeedScan;
+            UI.file_count = 0;
+            UI.selected_file = 0;
+            UI.target = FlashTarget::InternalMulti;
+        }
+    }
+
+    fn scan_sd() {
+        unsafe {
+            match mpm_flash::list_firmware_files(&mut UI.files) {
+                Ok(n) => {
+                    UI.file_count = n;
+                    UI.selected_file = 0;
+                    UI.stage = Stage::PickFile;
+                }
+                Err(_) => {
+                    UI.file_count = 0;
+                    UI.stage = Stage::PickFile;
+                }
+            }
+        }
+    }
+
+    fn draw_progress_screen(lcd: &mut St7567, target: FlashTarget, done: u32, total: u32) {
+        lcd.clear_buffer();
+        widgets::draw_header(lcd, "FLASHING MULTI");
+        lcd.draw_str_4x6(4, 15, "BAY:", false);
+        lcd.draw_str_4x6(28, 15, target.as_str(), false);
+
+        let pct = if total > 0 {
+            ((done as u64 * 100) / total as u64).min(100) as u32
+        } else {
+            0
+        };
+        let mut pbuf = [0u8; 10];
+        let pstr = format_u32_dec(pct, &mut pbuf);
+        lcd.draw_str_4x6(4, 26, "PROG:", false);
+        lcd.draw_str_4x6(32, 26, pstr, false);
+        let px = 32 + (pstr.len() as i32) * 5;
+        lcd.draw_str_4x6(px, 26, "%", false);
+
+        // Progress bar frame (x=4..124, y=38..46)
+        lcd.draw_rect(4, 38, 120, 8, true);
+        let fill_w = (pct * 116) / 100;
+        if fill_w > 0 {
+            lcd.fill_rect(6, 40, fill_w, 4, true);
+        }
+
+        widgets::draw_footer(lcd, "DO NOT POWER OFF!");
+        lcd.flush();
+    }
+
+    pub fn update(
+        ctrl: &mut MenuController,
+        lcd: &mut St7567,
+        nav: &NavKeys,
+        buzzer: &mut Buzzer,
+    ) {
+        unsafe {
+            if UI.stage == Stage::NeedScan {
+                scan_sd();
+            }
+
+            match UI.stage {
+                Stage::NeedScan => {}
+                Stage::PickFile => {
+                    if nav.cancel {
+                        buzzer.click();
+                        ctrl.state = MenuState::RadioSetup;
+                        return;
+                    }
+                    if UI.file_count == 0 {
+                        if nav.ok {
+                            buzzer.click();
+                            scan_sd();
+                        }
+                    } else {
+                        if nav.up {
+                            buzzer.click();
+                            ctrl.selected_item = if ctrl.selected_item == 0 {
+                                UI.file_count - 1
+                            } else {
+                                ctrl.selected_item - 1
+                            };
+                        } else if nav.down {
+                            buzzer.click();
+                            ctrl.selected_item = (ctrl.selected_item + 1) % UI.file_count;
+                        } else if nav.ok {
+                            buzzer.click();
+                            UI.selected_file = ctrl.selected_item.min(UI.file_count - 1);
+                            UI.stage = Stage::ConfirmTarget;
+                        }
+                        if ctrl.selected_item < ctrl.scroll_offset {
+                            ctrl.scroll_offset = ctrl.selected_item;
+                        } else if ctrl.selected_item >= ctrl.scroll_offset + 3 {
+                            ctrl.scroll_offset = ctrl.selected_item - 2;
+                        }
+                    }
+
+                    lcd.clear_buffer();
+                    widgets::draw_header(lcd, "FLASH MULTI (SD)");
+                    if UI.file_count == 0 {
+                        lcd.draw_str_4x6(4, 22, "No .bin in /FIRMWARE", false);
+                        lcd.draw_str_4x6(4, 34, "Copy MPM .bin to SD", false);
+                        widgets::draw_footer(lcd, "[OK] Retry   [ESC] Back");
+                    } else {
+                        for slot in 0..3 {
+                            let idx = ctrl.scroll_offset + slot;
+                            if idx >= UI.file_count {
+                                break;
+                            }
+                            let is_sel = idx == ctrl.selected_item;
+                            let name = UI.files[idx].name_str();
+                            let short = if name.len() > 20 { &name[..20] } else { name };
+                            widgets::draw_list_row_right(lcd, slot, is_sel, short, None);
+                        }
+                        widgets::draw_footer(lcd, "[OK] Select  [ESC] Back");
+                    }
+                }
+                Stage::ConfirmTarget => {
+                    if nav.cancel {
+                        buzzer.click();
+                        UI.stage = Stage::PickFile;
+                        return;
+                    }
+                    if nav.up {
+                        buzzer.click();
+                        UI.target = UI.target.prev();
+                    } else if nav.down {
+                        buzzer.click();
+                        UI.target = UI.target.next();
+                    } else if nav.ok {
+                        buzzer.click();
+                        let entry = UI.files[UI.selected_file].entry;
+                        let target = UI.target;
+                        draw_progress_screen(lcd, target, 0, entry.size);
+                        let mut page_tick = 0u32;
+                        let res = mpm_flash::flash_module_from_sd(entry, target, |done, total| {
+                            if done == 0 || done == total || page_tick.is_multiple_of(4) {
+                                draw_progress_screen(lcd, target, done, total);
+                            }
+                            page_tick = page_tick.wrapping_add(1);
+                        });
+                        match res {
+                            Ok(chip) => {
+                                buzzer.click();
+                                UI.stage = Stage::DoneOk(chip);
+                            }
+                            Err(err) => {
+                                buzzer.click();
+                                UI.stage = Stage::DoneErr(err);
+                            }
+                        }
+                        return;
+                    }
+
+                    let file = &UI.files[UI.selected_file];
+                    let name = file.name_str();
+                    let short = if name.len() > 22 { &name[..22] } else { name };
+                    let mut kb_buf = [0u8; 10];
+                    let kb_str = format_u32_dec(file.entry.size.div_ceil(1024), &mut kb_buf);
+
+                    lcd.clear_buffer();
+                    widgets::draw_header(lcd, "CONFIRM FLASH");
+                    lcd.draw_str_4x6(4, 14, short, false);
+                    lcd.draw_str_4x6(4, 24, "SIZE:", false);
+                    lcd.draw_str_4x6(32, 24, kb_str, false);
+                    let kx = 32 + (kb_str.len() as i32) * 5 + 2;
+                    lcd.draw_str_4x6(kx, 24, "KB", false);
+                    widgets::draw_list_row_right(lcd, 2, true, "Bay:", Some(UI.target.as_str()));
+                    widgets::draw_footer(lcd, "[OK] Flash   [ESC] Back");
+                }
+                Stage::DoneOk(chip) => {
+                    if nav.cancel || nav.ok {
+                        buzzer.click();
+                        ctrl.state = MenuState::RadioSetup;
+                        return;
+                    }
+                    lcd.clear_buffer();
+                    widgets::draw_header(lcd, "FLASH COMPLETE");
+                    lcd.draw_str_4x6(4, 20, "Multi-Module Updated!", false);
+                    let chip_str = match chip {
+                        MultiChipKind::Stm32 => "CHIP: STM32 (256B)",
+                        MultiChipKind::Avr => "CHIP: AVR (128B)",
+                    };
+                    lcd.draw_str_4x6(4, 32, chip_str, false);
+                    widgets::draw_footer(lcd, "[OK/ESC] Done");
+                }
+                Stage::DoneErr(err) => {
+                    if nav.cancel || nav.ok {
+                        buzzer.click();
+                        UI.stage = Stage::ConfirmTarget;
+                        return;
+                    }
+                    lcd.clear_buffer();
+                    widgets::draw_header(lcd, "FLASH FAILED");
+                    lcd.draw_str_4x6(4, 22, err.as_str(), false);
+                    lcd.draw_str_4x6(4, 34, "Check bay & .bin file", false);
+                    widgets::draw_footer(lcd, "[OK/ESC] Back");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+fn reset_multi_flash_ui() {
+    multi_flash_ui::reset();
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+pub fn update_multi_flash(
+    ctrl: &mut MenuController,
+    lcd: &mut St7567,
+    nav: &NavKeys,
+    buzzer: &mut Buzzer,
+) {
+    multi_flash_ui::update(ctrl, lcd, nav, buzzer);
+}
+
 

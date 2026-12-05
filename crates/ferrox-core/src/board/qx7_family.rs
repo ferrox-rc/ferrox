@@ -375,6 +375,8 @@ macro_rules! impl_qx7_board_profile {
                 RadioSetupItem::BatteryWarn,
                 RadioSetupItem::UsbMode,
                 RadioSetupItem::UsbPassthrough,
+                #[cfg(feature = "sd-logging")]
+                RadioSetupItem::FlashMulti,
                 RadioSetupItem::HardwareSetupSubmenu,
                 RadioSetupItem::StickMode,
                 RadioSetupItem::GimbalType,

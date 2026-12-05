@@ -186,6 +186,7 @@ pub enum RadioSetupItem {
     BatteryWarn,
     UsbMode,
     UsbPassthrough,
+    FlashMulti,
     StickMode,
     GimbalType,
     TouchEnabled,

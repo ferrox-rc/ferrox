@@ -40,6 +40,7 @@ pub enum MenuState {
     RadioSetup,
     HardwareSetup,
     UsbPassthrough,
+    MultiFlash,
     InputSetup,
     TelemSetup,
     VarioSetup,
@@ -506,6 +507,15 @@ impl MenuController {
             }
             MenuState::UsbPassthrough => {
                 screens::setup::update_usb_passthrough(self, lcd, &nav_keys, storage, buzzer);
+            }
+            MenuState::MultiFlash => {
+                #[cfg(any(feature = "sd-logging", test))]
+                screens::setup::update_multi_flash(self, lcd, &nav_keys, buzzer);
+                #[cfg(not(any(feature = "sd-logging", test)))]
+                {
+                    let _ = (lcd, &nav_keys, buzzer);
+                    self.state = MenuState::RadioSetup;
+                }
             }
             MenuState::InputSetup => {
                 screens::setup::update_input_setup(self, lcd, &nav_keys, storage, buzzer);
