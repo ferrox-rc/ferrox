@@ -2057,7 +2057,7 @@ pub fn update_usb_passthrough(
 #[cfg(any(feature = "sd-logging", test))]
 mod multi_flash_ui {
     use super::*;
-    use crate::fat::ListedFile;
+    use crate::fat::{FatError, ListedFile};
     use crate::rf::mpm_flash::{self, FlashError, FlashTarget, MultiChipKind};
 
     const MAX_FILES: usize = 16;
@@ -2077,6 +2077,7 @@ mod multi_flash_ui {
         file_count: usize,
         selected_file: usize,
         target: FlashTarget,
+        last_err: Option<FatError>,
     }
 
     impl MultiFlashUiState {
@@ -2087,6 +2088,7 @@ mod multi_flash_ui {
                 file_count: 0,
                 selected_file: 0,
                 target: FlashTarget::InternalMulti,
+                last_err: None,
             }
         }
     }
@@ -2099,6 +2101,7 @@ mod multi_flash_ui {
             UI.file_count = 0;
             UI.selected_file = 0;
             UI.target = FlashTarget::InternalMulti;
+            UI.last_err = None;
         }
     }
 
@@ -2108,10 +2111,12 @@ mod multi_flash_ui {
                 Ok(n) => {
                     UI.file_count = n;
                     UI.selected_file = 0;
+                    UI.last_err = None;
                     UI.stage = Stage::PickFile;
                 }
-                Err(_) => {
+                Err(e) => {
                     UI.file_count = 0;
+                    UI.last_err = Some(e);
                     UI.stage = Stage::PickFile;
                 }
             }
@@ -2197,8 +2202,23 @@ mod multi_flash_ui {
                     lcd.clear_buffer();
                     widgets::draw_header(lcd, "FLASH MULTI (SD)");
                     if UI.file_count == 0 {
-                        lcd.draw_str_4x6(4, 22, "No .bin in /FIRMWARE", false);
-                        lcd.draw_str_4x6(4, 34, "Copy MPM .bin to SD", false);
+                        let (line1, line2) = match UI.last_err {
+                            None => ("No .bin in /FIRMWARE", "Copy MPM .bin to SD"),
+                            Some(FatError::Io) => ("SD card not ready", "Check SD & retry"),
+                            Some(FatError::InvalidBootSector) => {
+                                ("SD: bad boot sector", "Format FAT32/FAT16")
+                            }
+                            Some(FatError::UnsupportedFormat) => {
+                                ("SD: unsupported FS", "Use FAT32 or FAT16")
+                            }
+                            Some(FatError::CorruptFat) => ("SD: corrupt FAT", "Check card on PC"),
+                            Some(FatError::NotFound) => {
+                                ("/FIRMWARE not found", "Copy MPM .bin to SD")
+                            }
+                            Some(_) => ("SD scan failed", "Check card & retry"),
+                        };
+                        lcd.draw_str_4x6(4, 22, line1, false);
+                        lcd.draw_str_4x6(4, 34, line2, false);
                         widgets::draw_footer(lcd, "[OK] Retry   [ESC] Back");
                     } else {
                         for slot in 0..3 {

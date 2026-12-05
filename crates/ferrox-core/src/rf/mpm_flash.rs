@@ -374,6 +374,9 @@ impl BlockDevice for SdStorageDevice {
 
 /// Scan `/FIRMWARE` (falling back to `/`) on the microSD card for `.bin` firmware files.
 pub fn list_firmware_files(out: &mut [ListedFile]) -> Result<usize, FatError> {
+    if !crate::storage::init_sd_readonly() {
+        return Err(FatError::Io);
+    }
     let mut dev = SdStorageDevice;
     let mut vol = FatVolume::mount(&mut dev)?;
     match vol.list_files_in_dir(&mut dev, "/FIRMWARE", ".bin", out) {
@@ -392,6 +395,9 @@ pub fn flash_module_from_sd<F>(
 where
     F: FnMut(u32, u32),
 {
+    if !crate::storage::init_sd_readonly() {
+        return Err(FlashError::SdMountFailed);
+    }
     let mut dev = SdStorageDevice;
     let mut vol = FatVolume::mount(&mut dev).map_err(|_| FlashError::SdMountFailed)?;
 

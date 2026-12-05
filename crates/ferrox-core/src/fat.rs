@@ -532,11 +532,12 @@ fn collect_dir_sector(
         };
 
         let ext_bytes = ext_suffix.as_bytes();
-        let matches = name_bytes.len() >= ext_bytes.len()
-            && eq_ignore_ascii_case(
-                &name_bytes[name_bytes.len() - ext_bytes.len()..],
-                ext_bytes,
-            );
+        let short_slice = &short_buf[..short_len];
+        let ends_with_ext = |s: &[u8]| {
+            s.len() >= ext_bytes.len()
+                && eq_ignore_ascii_case(&s[s.len() - ext_bytes.len()..], ext_bytes)
+        };
+        let matches = ends_with_ext(name_bytes) || ends_with_ext(short_slice);
 
         if matches {
             let hi = u16::from_le_bytes([ent[20], ent[21]]) as u32;
