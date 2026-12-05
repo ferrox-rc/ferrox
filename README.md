@@ -57,7 +57,7 @@ Ferrox supports a growing ecosystem of transmitters via modular compile-time boa
 | Transmitter Target | Status | Architecture | Display | RF Protocol Support | Storage |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **FlySky FS-i6X** | Field-Tested | STM32F072 (M0 @ 48 MHz) | 128×64 Mono LCD | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM** | 16 KB EEPROM |
-| **FlySky FS-i6S** | Field-Tested | STM32F072 (M0 @ 48 MHz) | 128×64 Touch + Jog | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM** | 16 KB EEPROM |
+| **FlySky FS-i6S / Turnigy i6S / Turnigy Evolution** | Field-Tested (Evolution: Auto-Detect) | STM32F072 (M0 @ 48 MHz) | 128×64 Touch + Jog | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM** | 16 KB EEPROM |
 | **RadioMaster Pocket** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External Nano Bay | EEPROM + MicroSD |
 | **RadioMaster Zorro** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + Nano Bay | EEPROM + MicroSD |
 | **RadioMaster TX12 MKII** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External JR Bay | EEPROM + MicroSD |

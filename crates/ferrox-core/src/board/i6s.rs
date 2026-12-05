@@ -1,4 +1,4 @@
-//! FlySky FS-i6S board profile and touchscreen idle hook.
+//! FlySky FS-i6S / Turnigy i6S / Turnigy Evolution unified board profile and touchscreen idle hook.
 
 use super::{
     BoardIdleHook, BoardProfile, DiagPage, HardwareExtItem, MainMenuItem, RadioSetupItem,
@@ -47,6 +47,9 @@ impl BoardProfile for I6sSpec {
     const HAS_RGB_BACKLIGHT: bool = true;
     const HAS_REAR_AND_J4_SWITCHES: bool = true;
     const HAS_SOFT_POWER_LATCH: bool = true;
+
+    // 3.2V minimum supports Turnigy Evolution (1S LiPo) and 1S-modded i6S alongside 4xAA
+    const VBAT_WARN_MIN_DECI: u8 = 32;
 
     const MAIN_MENU_ITEMS: &'static [MainMenuItem] = &[
         MainMenuItem::ModelSelect,
