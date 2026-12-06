@@ -884,7 +884,7 @@ pub fn update_rx_setup(
 
     let item_count = match current_proto {
         #[cfg(feature = "rf-afhds2a")]
-        RfProtocol::Afhds2a => 6,
+        RfProtocol::Afhds2a => 7,
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf => 5 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
@@ -921,6 +921,7 @@ pub fn update_rx_setup(
             ctrl.selected_item = 6;
             ctrl.scroll_offset = 3;
             storage.active_model.set_mpm_range_check(false);
+            crate::rf::set_rf_power(storage.active_model.rf_power);
             crate::rf::set_bind_mode(false);
             storage::save_active_model(storage);
             buzzer.click();
@@ -985,6 +986,16 @@ pub fn update_rx_setup(
                             0
                         };
                     storage::save_active_model(storage);
+                }
+                (RfProtocol::Afhds2a, 6) => {
+                    buzzer.click();
+                    let next_rc = !storage.active_model.mpm_range_check();
+                    storage.active_model.set_mpm_range_check(next_rc);
+                    crate::rf::set_rf_power(if next_rc {
+                        3
+                    } else {
+                        storage.active_model.rf_power
+                    });
                 }
                 (RfProtocol::Crsf, item) => {
                     if has_ext_bay {
@@ -1795,6 +1806,14 @@ fn render_afhds_row(
                 "S.BUS"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Serial:", Some(serial_str));
+        }
+        6 => {
+            let rc_str = if storage.active_model.mpm_range_check() {
+                "ACTIVE"
+            } else {
+                "OFF"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Range Test:", Some(rc_str));
         }
         _ => {}
     }

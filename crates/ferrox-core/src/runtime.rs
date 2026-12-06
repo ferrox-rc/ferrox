@@ -309,6 +309,18 @@ impl FlightPipeline {
                     rf::set_channels(&rf_chs);
                 }
                 crate::board::RfProtocol::Afhds2a => {
+                    rf::set_failsafe_config(
+                        active_model.failsafe_mode,
+                        active_model.failsafe_thr,
+                        active_model.motor_mask,
+                        active_model.bidir_mask,
+                    );
+                    let eff_pwr = if active_model.mpm_range_check() {
+                        3 // TEST (100 uW) during Range Test
+                    } else {
+                        active_model.rf_power
+                    };
+                    rf::set_rf_power(eff_pwr);
                     rf::set_channels(&rf_chs);
                 }
             }
