@@ -233,12 +233,26 @@ impl FlightPipeline {
         let is_crsf = proto == crate::board::RfProtocol::Crsf;
         let rf_active = !sim_mode;
 
-        let serial_route = crate::uart::resolve_serial_route(
-            proto,
-            active_model.rf_module_target() != 0,
-            active_model.crsf_half_duplex != 0,
-            active_model.crsf_baud,
-        );
+        let serial_route = if proto == crate::board::RfProtocol::Dsm {
+            #[cfg(feature = "rf-dsm")]
+            {
+                crate::uart::resolve_dsm_route(
+                    active_model.rf_module_target() != 0,
+                    dsm::is_native_serial(active_model.dsm_sub_proto),
+                )
+            }
+            #[cfg(not(feature = "rf-dsm"))]
+            {
+                crate::uart::resolve_dsm_route(active_model.rf_module_target() != 0, false)
+            }
+        } else {
+            crate::uart::resolve_serial_route(
+                proto,
+                active_model.rf_module_target() != 0,
+                active_model.crsf_half_duplex != 0,
+                active_model.crsf_baud,
+            )
+        };
         let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
         crate::uart::configure_route(serial_active, serial_route);
 
@@ -272,14 +286,18 @@ impl FlightPipeline {
                     dsm::set_range_check(active_model.rf_power != 0);
                     let sub_proto =
                         crate::board::DsmSubProtocol::from_u8(active_model.dsm_sub_proto);
+                    let native_serial = dsm::is_native_serial(active_model.dsm_sub_proto);
                     dsm::update_link(
                         now,
                         &rf_chs,
                         sub_proto,
                         active_model.mpm_rx_num(),
                         active_model.rf_module_target() != 0,
+                        native_serial,
                     );
-                    dsm::poll_telemetry(now);
+                    if !native_serial {
+                        dsm::poll_telemetry(now);
+                    }
                     rf::set_channels(&rf_chs);
                 }
                 #[cfg(not(feature = "rf-dsm"))]

@@ -195,6 +195,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             4 => (45, 22),   // 1875000 baud
             5 => (840, 420), // 100000 baud (MPM / CC2500)
             6 => (729, 365), // 115200 baud (DSM Satellite)
+            7 => (672, 336), // 125000 baud (Native DSM serial TX, exact 0.00% error)
             _ => (210, 105), // fallback 400k
         };
         let (cr1_extra, cr2_extra) = match cfg.framing {
@@ -299,6 +300,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                         let psc: u32 = match cfg.baud_idx {
                             5 => 104, // 168 MHz / 105 = 1.6 MHz -> 16 ticks = exact 100,000 baud
                             6 => 90,  // 168 MHz / 91 = 1.846 MHz -> 16 ticks = 115,385 baud (+0.16%)
+                            7 => 83,  // 168 MHz / 84 = 2.0 MHz -> 16 ticks = exact 125,000 baud
                             _ => 104,
                         };
                         tim8.cr1.write(|w| w.bits(0));

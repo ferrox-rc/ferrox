@@ -154,6 +154,7 @@ impl SerialPort for I6xSerialPort {
                 4 => 26,
                 5 => 480, // 100,000 baud (MULTI-Module DSM 8E2)
                 6 => 417, // 115,200 baud (Spektrum Satellite 8N1)
+                7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
                 _ => 115,
             };
             usart2.brr.write(|w| w.bits(brr));
@@ -414,6 +415,7 @@ impl SerialPort for I6sSerialPort {
                 4 => 26,
                 5 => 480, // 100,000 baud (MULTI-Module DSM 8E2)
                 6 => 417, // 115,200 baud (Spektrum Satellite 8N1)
+                7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
                 _ => 115,
             };
             usart1.brr.write(|w| w.bits(brr));

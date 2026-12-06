@@ -79,12 +79,11 @@ pub enum DsmSubProtocol {
 impl DsmSubProtocol {
     #[inline]
     pub const fn from_u8(val: u8) -> Self {
-        match val {
+        match val & 0x03 {
             0 => Self::Dsmx11,
             1 => Self::Dsmx22,
             2 => Self::Dsm2_11,
-            3 => Self::Dsm2_22,
-            _ => Self::Dsmx11,
+            _ => Self::Dsm2_22,
         }
     }
 

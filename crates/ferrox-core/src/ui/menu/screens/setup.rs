@@ -1,7 +1,9 @@
 //! Radio settings and Protocol configuration screens.
 
+#[cfg(feature = "rf-dsm")]
+use crate::board::DsmSubProtocol;
 use crate::board::{
-    ActiveBoard, BoardProfile, DsmSubProtocol, HardwareExtItem, RadioSetupItem, RfProtocol,
+    ActiveBoard, BoardProfile, HardwareExtItem, RadioSetupItem, RfProtocol,
 };
 use crate::buzzer::Buzzer;
 use crate::display::St7567;
@@ -901,11 +903,11 @@ pub fn update_rx_setup(
         RfProtocol::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
             {
-                5 + ext_off
+                7 + ext_off
             }
             #[cfg(not(feature = "dsm-fwd-prog"))]
             {
-                4 + ext_off
+                6 + ext_off
             }
         }
         #[allow(unreachable_patterns)]
@@ -1061,19 +1063,33 @@ pub fn update_rx_setup(
                     storage.active_model.set_rf_module_target(next_target);
                     storage::save_active_model(storage);
                 }
+                #[cfg(feature = "rf-dsm")]
                 (RfProtocol::Dsm, idx) if idx == 1 + ext_off => {
                     buzzer.click();
+                    let native_bit = storage.active_model.dsm_sub_proto & crate::dsm::DSM_NATIVE_SERIAL_BIT;
                     let cur = DsmSubProtocol::from_u8(storage.active_model.dsm_sub_proto);
-                    storage.active_model.dsm_sub_proto = cur.next() as u8;
+                    storage.active_model.dsm_sub_proto = (cur.next() as u8) | native_bit;
                     storage::save_active_model(storage);
                 }
+                #[cfg(feature = "rf-dsm")]
                 (RfProtocol::Dsm, idx) if idx == 2 + ext_off => {
+                    buzzer.click();
+                    storage.active_model.dsm_sub_proto ^= crate::dsm::DSM_NATIVE_SERIAL_BIT;
+                    storage::save_active_model(storage);
+                }
+                (RfProtocol::Dsm, idx) if idx == 3 + ext_off => {
+                    buzzer.click();
+                    let next_rx = (storage.active_model.mpm_rx_num() + 1) & 0x0F;
+                    storage.active_model.set_mpm_rx_num(next_rx);
+                    storage::save_active_model(storage);
+                }
+                (RfProtocol::Dsm, idx) if idx == 4 + ext_off => {
                     buzzer.click();
                     ctrl.request_bind = true;
                     ctrl.state = MenuState::Closed;
                     return;
                 }
-                (RfProtocol::Dsm, idx) if idx == 3 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 5 + ext_off => {
                     buzzer.click();
                     storage.active_model.rf_power = if storage.active_model.rf_power == 0 {
                         1
@@ -1082,7 +1098,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 4 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 6 + ext_off => {
                     #[cfg(feature = "dsm-fwd-prog")]
                     {
                         ctrl.state = MenuState::DsmSetup;
@@ -1677,6 +1693,32 @@ pub fn update_rx_setup(
                         );
                     }
                     2 => {
+                        let bus_str = if crate::dsm::is_native_serial(storage.active_model.dsm_sub_proto) {
+                            "Native 125k"
+                        } else {
+                            "MPM 100k"
+                        };
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
+                            "Bus:",
+                            Some(bus_str),
+                        );
+                    }
+                    3 => {
+                        let rx_num = storage.active_model.mpm_rx_num();
+                        let buf = [b'0' + (rx_num / 10), b'0' + (rx_num % 10)];
+                        let rx_str = core::str::from_utf8(&buf).unwrap_or("00");
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
+                            "RX Num:",
+                            Some(rx_str),
+                        );
+                    }
+                    4 => {
                         widgets::draw_list_row_right(
                             lcd,
                             slot,
@@ -1685,7 +1727,7 @@ pub fn update_rx_setup(
                             None,
                         );
                     }
-                    3 => {
+                    5 => {
                         let pwr = if storage.active_model.rf_power == 0 {
                             "NORMAL"
                         } else {
@@ -1699,7 +1741,7 @@ pub fn update_rx_setup(
                             Some(pwr),
                         );
                     }
-                    4 => {
+                    6 => {
                         widgets::draw_list_row_right(
                             lcd,
                             slot,

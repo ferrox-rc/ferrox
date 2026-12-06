@@ -135,11 +135,22 @@ impl TelemetryData {
 
     #[cfg(feature = "rf-dsm")]
     pub const fn from_dsm(dt: &crate::dsm::DsmTelemetry, now: u32) -> Self {
+        let ts = if dt.connected { now } else { 0 };
         Self {
             connected: dt.connected,
             rssi: dt.rssi_pct,
             rx_voltage_mv: dt.rx_voltage_mv,
-            last_rx_voltage_ms: if dt.connected { now } else { 0 },
+            alt_m: dt.alt_m,
+            alt_dm: dt.alt_dm,
+            vspeed_cms: dt.vspeed_cms,
+            has_vspeed: dt.has_vspeed,
+            rpm: dt.rpm,
+            temp_c_x10: dt.temp_c_x10,
+            last_rx_voltage_ms: ts,
+            last_alt_ms: ts,
+            last_vspd_ms: if dt.has_vspeed { ts } else { 0 },
+            last_rpm_ms: if dt.rpm > 0 { ts } else { 0 },
+            last_temp_ms: if dt.temp_c_x10 != 0 { ts } else { 0 },
             ..Self::new()
         }
     }
