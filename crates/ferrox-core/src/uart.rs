@@ -44,8 +44,8 @@ pub const fn resolve_serial_route(
         },
         RfProtocol::Dsm => SerialRouteConfig {
             external_bay,
-            baud_idx: BAUD_IDX_DSM_SAT_115K_8N1,
-            framing: SerialFraming::Format8N1,
+            baud_idx: BAUD_IDX_MULTI_100K_8E2,
+            framing: SerialFraming::Format8E2,
             duplex: if external_bay {
                 SerialDuplex::SplitTxPin1RxPin5
             } else {
@@ -443,17 +443,17 @@ mod tests {
             );
         }
 
-        // Internal & External DSM -> 115.2k 8N1 (inverted TX on external bay Pin 1)
+        // Internal & External DSM -> 100k 8E2 MULTI-Module framing (inverted TX on external bay Pin 1)
         let int_dsm = resolve_serial_route(RfProtocol::Dsm, false, false, 2);
         assert_eq!(int_dsm.duplex, SerialDuplex::FullDuplex);
-        assert_eq!(int_dsm.baud_idx, BAUD_IDX_DSM_SAT_115K_8N1);
-        assert_eq!(int_dsm.framing, SerialFraming::Format8N1);
+        assert_eq!(int_dsm.baud_idx, BAUD_IDX_MULTI_100K_8E2);
+        assert_eq!(int_dsm.framing, SerialFraming::Format8E2);
         assert!(!int_dsm.tx_inverted);
 
         let ext_dsm = resolve_serial_route(RfProtocol::Dsm, true, false, 2);
         assert_eq!(ext_dsm.duplex, SerialDuplex::SplitTxPin1RxPin5);
-        assert_eq!(ext_dsm.baud_idx, BAUD_IDX_DSM_SAT_115K_8N1);
-        assert_eq!(ext_dsm.framing, SerialFraming::Format8N1);
+        assert_eq!(ext_dsm.baud_idx, BAUD_IDX_MULTI_100K_8E2);
+        assert_eq!(ext_dsm.framing, SerialFraming::Format8E2);
         assert!(ext_dsm.tx_inverted);
     }
 

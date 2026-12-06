@@ -48,7 +48,7 @@ pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_V, default_sub: 0, name: "FrSkyV" },
     MultiProtoSpec { wire_id: MPM_PROTO_AFHDS2A, default_sub: 0, name: "AFHDS2A" },
     MultiProtoSpec { wire_id: MPM_PROTO_FLYSKY, default_sub: 0, name: "FlySky" },
-    MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 1, name: "DSMX" },
+    MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 3, name: "DSMX" },
     MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 0, name: "DSM2" },
     MultiProtoSpec { wire_id: MPM_PROTO_SFHSS, default_sub: 0, name: "SFHSS" },
     MultiProtoSpec { wire_id: MPM_PROTO_HOTT, default_sub: 0, name: "HoTT" },

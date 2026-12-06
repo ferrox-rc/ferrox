@@ -566,58 +566,125 @@ impl Afhds2a {
             let rssi_val = 256i32 - ((raw_rssi as i32 * 8) / 5);
             self.telemetry.rssi = (rssi_val.clamp(0, 100)) as u8;
 
-            // Parse IBUS sensors (starting at byte 10, 4 bytes per sensor: [id, inst, val_lo, val_hi])
+            // Parse i-BUS sensors:
+            // - 0xAA: 4-byte tuples [id, inst, val_lo, val_hi] starting at byte 9 (or 10 if header byte present)
+            // - 0xAC: 6-byte extended tuples [id, inst, b0, b1, b2, b3] (32-bit values, e.g. 0xF9 alt in cm)
             let now_ms = crate::time::millis();
-            let mut offset = 10;
-            while offset + 4 <= RX_PACKET_SIZE {
-                let sensor_id = rx[offset];
-                let val = (rx[offset + 2] as u16) | ((rx[offset + 3] as u16) << 8);
-
-                match sensor_id {
-                    0x00 => {
-                        // Internal receiver voltage in 0.01V units -> convert to mV
-                        self.telemetry.rx_voltage_mv = val.saturating_mul(10);
-                        self.telemetry.last_rx_voltage_ms = now_ms;
+            if rx[0] == 0xAC {
+                let mut offset = 9;
+                while offset + 6 <= RX_PACKET_SIZE {
+                    let sensor_id = rx[offset];
+                    if sensor_id == 0xFF {
+                        break;
                     }
-                    0x01 => {
-                        // Temperature sensor (FS-CPD01): (val - 400) / 10 in 0.1 deg C
-                        self.telemetry.temp_c_x10 = (val as i32 - 400) as i16;
-                        self.telemetry.last_temp_ms = now_ms;
-                    }
-                    0x02 => {
-                        // RPM sensor (FS-CPD02): direct RPM as u16
-                        self.telemetry.rpm = val as u32;
-                        self.telemetry.last_rpm_ms = now_ms;
-                    }
-                    0x03 => {
-                        // External battery voltage
-                        self.telemetry.rx_voltage_mv = val.saturating_mul(10);
-                        self.telemetry.last_rx_voltage_ms = now_ms;
-                    }
-                    0x09 => {
-                        // Climb / Vertical speed (signed 16-bit in 0.1 m/s = 10 cm/s units)
-                        self.telemetry.vspeed_cms = (val as i16).saturating_mul(10);
-                        self.telemetry.has_vspeed = true;
-                        self.telemetry.last_vspd_ms = now_ms;
-                    }
-                    0x41 | 0x83 | 0xF9 => {
-                        // Altitude sensor (signed 16-bit altitude in meters)
-                        let alt = val as i16;
-                        self.telemetry.alt_m = alt;
-                        self.telemetry.alt_dm = alt.saturating_mul(10);
-                        self.telemetry.last_alt_ms = now_ms;
-                    }
-                    0xFE => {
-                        // Link Quality indicator (100 - error_rate)
-                        let lqi = (100u16).saturating_sub(val);
-                        if lqi <= 100 {
-                            self.telemetry.rssi = lqi as u8;
+                    let val_u32 = u32::from_le_bytes([
+                        rx[offset + 2],
+                        rx[offset + 3],
+                        rx[offset + 4],
+                        rx[offset + 5],
+                    ]);
+                    let val_i32 = val_u32 as i32;
+                    match sensor_id {
+                        0x00 | 0x03 => {
+                            self.telemetry.rx_voltage_mv =
+                                (val_u32.saturating_mul(10)).min(u16::MAX as u32) as u16;
+                            self.telemetry.last_rx_voltage_ms = now_ms;
                         }
+                        0x01 => {
+                            self.telemetry.temp_c_x10 = (val_i32 - 400)
+                                .clamp(i16::MIN as i32, i16::MAX as i32)
+                                as i16;
+                            self.telemetry.last_temp_ms = now_ms;
+                        }
+                        0x02 => {
+                            self.telemetry.rpm = val_u32;
+                            self.telemetry.last_rpm_ms = now_ms;
+                        }
+                        0x09 => {
+                            self.telemetry.vspeed_cms = (val_i32.saturating_mul(10))
+                                .clamp(i16::MIN as i32, i16::MAX as i32)
+                                as i16;
+                            self.telemetry.has_vspeed = true;
+                            self.telemetry.last_vspd_ms = now_ms;
+                        }
+                        0xF9 | 0x83 => {
+                            // 32-bit signed altitude in centimeters (0.01 m) -> dm and m
+                            self.telemetry.alt_dm = (val_i32 / 10)
+                                .clamp(i16::MIN as i32, i16::MAX as i32)
+                                as i16;
+                            self.telemetry.alt_m = (val_i32 / 100)
+                                .clamp(i16::MIN as i32, i16::MAX as i32)
+                                as i16;
+                            self.telemetry.last_alt_ms = now_ms;
+                        }
+                        0x41 => {
+                            let alt = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                            self.telemetry.alt_m = alt;
+                            self.telemetry.alt_dm = alt.saturating_mul(10);
+                            self.telemetry.last_alt_ms = now_ms;
+                        }
+                        0xFE => {
+                            let lqi = 100u32.saturating_sub(val_u32 & 0xFF);
+                            if lqi <= 100 {
+                                self.telemetry.rssi = lqi as u8;
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                    offset += 6;
                 }
+            } else {
+                let mut offset = 10;
+                while offset + 4 <= RX_PACKET_SIZE {
+                    let sensor_id = rx[offset];
+                    let val = (rx[offset + 2] as u16) | ((rx[offset + 3] as u16) << 8);
 
-                offset += 4;
+                    match sensor_id {
+                        0x00 => {
+                            // Internal receiver voltage in 0.01V units -> convert to mV
+                            self.telemetry.rx_voltage_mv = val.saturating_mul(10);
+                            self.telemetry.last_rx_voltage_ms = now_ms;
+                        }
+                        0x01 => {
+                            // Temperature sensor (FS-CPD01): (val - 400) / 10 in 0.1 deg C
+                            self.telemetry.temp_c_x10 = (val as i32 - 400) as i16;
+                            self.telemetry.last_temp_ms = now_ms;
+                        }
+                        0x02 => {
+                            // RPM sensor (FS-CPD02): direct RPM as u16
+                            self.telemetry.rpm = val as u32;
+                            self.telemetry.last_rpm_ms = now_ms;
+                        }
+                        0x03 => {
+                            // External battery voltage
+                            self.telemetry.rx_voltage_mv = val.saturating_mul(10);
+                            self.telemetry.last_rx_voltage_ms = now_ms;
+                        }
+                        0x09 => {
+                            // Climb / Vertical speed (signed 16-bit in 0.1 m/s = 10 cm/s units)
+                            self.telemetry.vspeed_cms = (val as i16).saturating_mul(10);
+                            self.telemetry.has_vspeed = true;
+                            self.telemetry.last_vspd_ms = now_ms;
+                        }
+                        0x41 | 0x83 | 0xF9 => {
+                            // Altitude sensor (signed 16-bit altitude in meters)
+                            let alt = val as i16;
+                            self.telemetry.alt_m = alt;
+                            self.telemetry.alt_dm = alt.saturating_mul(10);
+                            self.telemetry.last_alt_ms = now_ms;
+                        }
+                        0xFE => {
+                            // Link Quality indicator (100 - error_rate)
+                            let lqi = (100u16).saturating_sub(val);
+                            if lqi <= 100 {
+                                self.telemetry.rssi = lqi as u8;
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    offset += 4;
+                }
             }
         }
     }
@@ -927,5 +994,39 @@ mod tests {
         assert_eq!(radio.telemetry.last_temp_ms, 7500);
         assert_eq!(radio.telemetry.rpm, 4250);
         assert_eq!(radio.telemetry.last_rpm_ms, 7500);
+    }
+
+    #[test]
+    fn test_afhds2a_extended_0xac_telemetry() {
+        crate::time::set_millis(9000);
+        let mut radio = Afhds2a::new(0x1234_5678);
+        radio.rx_id = 0x9ABC_DEF0;
+
+        let mut rx_buf = [0xFFu8; RX_PACKET_SIZE];
+        rx_buf[0] = 0xAC; // Extended 32-bit sensor telemetry frame
+        rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
+        rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
+
+        // Slot 0 (bytes 9..15): 0xF9 32-bit altitude = +12345 cm (123.4 m -> alt_dm=1234, alt_m=123)
+        rx_buf[9] = 0xF9;
+        rx_buf[10] = 0x01;
+        rx_buf[11..15].copy_from_slice(&12345i32.to_le_bytes());
+
+        // Slot 1 (bytes 15..21): 0x00 RX voltage = 512 (5.12 V -> 5120 mV)
+        rx_buf[15] = 0x00;
+        rx_buf[16] = 0x00;
+        rx_buf[17..21].copy_from_slice(&512u32.to_le_bytes());
+
+        // Slot 2 (bytes 21..27): 0x02 RPM = 12000
+        rx_buf[21] = 0x02;
+        rx_buf[22] = 0x01;
+        rx_buf[23..27].copy_from_slice(&12000u32.to_le_bytes());
+
+        radio.process_rx_packet(&rx_buf);
+        assert!(radio.telemetry.connected);
+        assert_eq!(radio.telemetry.alt_dm, 1234);
+        assert_eq!(radio.telemetry.alt_m, 123);
+        assert_eq!(radio.telemetry.rx_voltage_mv, 5120);
+        assert_eq!(radio.telemetry.rpm, 12000);
     }
 }

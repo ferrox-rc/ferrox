@@ -25,18 +25,22 @@ pub struct DsmTelemetry {
     pub rssi_pct: u8,
 }
 
-/// Format a 26-byte MULTI-Module DSM serial frame (100,000 baud 8E2):
+/// Format a 27-byte Multi v1.3+ DSM serial frame (100,000 baud 8E2):
 /// - Byte 0: `0x55` (Stream header for protocols 0..31)
 /// - Byte 1: `(bind << 7) | (auto_bind << 6) | (range_check << 5) | MULTI_PROTO_DSM`
-/// - Byte 2: `(sub_proto << 4) | num_channels` (e.g. `sub_proto`: 0=DSMX-11, 1=DSMX-22, 2=DSM2-11, 3=DSM2-22)
-/// - Byte 3: `option` (`0`)
-/// - Bytes 4..26: 16 channels packed as 11-bit values (`0..2047`, 22 bytes total).
+/// - Byte 2: `(sub_proto << 4) | (rx_num & 0x0F)`
+///   (`sub_proto` per DIY-Multiprotocol-TX-Module: `0=DSM2_22`, `1=DSM2_11`, `2=DSMX_22`, `3=DSMX_11`)
+/// - Byte 3: `option` (`0` = default 12-ch / auto)
+/// - Bytes 4..26: 16 channels packed as 11-bit values (`0..2047`, 22 bytes total)
+/// - Byte 26 (Multi v1.3+): `(rx_num & 0x30) | (external_bay << 3)` (external bay telemetry invert).
 pub fn pack_multi_dsm_frame(
     channels_us: &[u16; NUM_CHANNELS],
     sub_proto: DsmSubProtocol,
+    rx_num: u8,
     binding: bool,
     range_check: bool,
-    out: &mut [u8; 26],
+    external_bay: bool,
+    out: &mut [u8; 27],
 ) {
     out[0] = 0x55;
     let mut b1 = MULTI_PROTO_DSM & 0x1F;
@@ -48,13 +52,15 @@ pub fn pack_multi_dsm_frame(
     }
     out[1] = b1;
 
+    // DIY-Multiprotocol-TX-Module DSM sub-protocol wire IDs:
+    // 0 = DSM2_22, 1 = DSM2_11, 2 = DSMX_22, 3 = DSMX_11
     let multi_sub: u8 = match sub_proto {
-        DsmSubProtocol::Dsmx11 => 0,
-        DsmSubProtocol::Dsmx22 => 1,
-        DsmSubProtocol::Dsm2_11 => 2,
-        DsmSubProtocol::Dsm2_22 => 3,
+        DsmSubProtocol::Dsm2_22 => 0,
+        DsmSubProtocol::Dsm2_11 => 1,
+        DsmSubProtocol::Dsmx22 => 2,
+        DsmSubProtocol::Dsmx11 => 3,
     };
-    out[2] = (multi_sub << 4) | 12; // 12 channels standard DSMX
+    out[2] = (multi_sub << 4) | (rx_num & 0x0F);
     out[3] = 0;
 
     // Pack 16 channels as 11-bit values (988..2012 us -> 172..1811)
@@ -74,6 +80,8 @@ pub fn pack_multi_dsm_frame(
             byte_idx += 1;
         }
     }
+
+    out[26] = (rx_num & 0x30) | if external_bay { 0x08 } else { 0x00 };
 }
 
 /// Decode a 16-byte Spektrum Satellite Remote Receiver frame (115,200 baud 8N1) into up to 12 channels in µs (`1000..2000`).
@@ -280,7 +288,13 @@ pub fn decode_flight_log(payload: &[u8; 16], telem: &mut DsmTelemetry) {
 }
 
 /// Transmit periodic MULTI-Module DSM frames and forward pending configuration commands.
-pub fn update_link(now_ms: u32, channels: &[u16; NUM_CHANNELS], sub_proto: DsmSubProtocol) {
+pub fn update_link(
+    now_ms: u32,
+    channels: &[u16; NUM_CHANNELS],
+    sub_proto: DsmSubProtocol,
+    rx_num: u8,
+    external_bay: bool,
+) {
     unsafe {
         if !DSM_LINK_ENABLED {
             return;
@@ -294,12 +308,14 @@ pub fn update_link(now_ms: u32, channels: &[u16; NUM_CHANNELS], sub_proto: DsmSu
 
         if now_ms.wrapping_sub(LAST_DSM_TX_MS) >= interval {
             LAST_DSM_TX_MS = now_ms;
-            let mut frame = [0u8; 26];
+            let mut frame = [0u8; 27];
             pack_multi_dsm_frame(
                 channels,
                 sub_proto,
+                rx_num,
                 DSM_BINDING,
                 DSM_RANGE_CHECK,
+                external_bay,
                 &mut frame,
             );
 
@@ -631,18 +647,31 @@ mod tests {
         chs[0] = 1000;
         chs[1] = 2000;
 
-        let mut out = [0u8; 26];
-        pack_multi_dsm_frame(&chs, DsmSubProtocol::Dsmx11, true, false, &mut out);
+        let mut out = [0u8; 27];
+        pack_multi_dsm_frame(&chs, DsmSubProtocol::Dsmx11, 5, true, false, false, &mut out);
 
         // Header and protocol checks
         assert_eq!(out[0], 0x55);
         assert_eq!(out[1], 0x80 | (MULTI_PROTO_DSM & 0x1F)); // bind bit set + proto 6
-        assert_eq!(out[2], 12); // DSMX-11 sub-proto, 12 channels
+        assert_eq!(out[2], (3 << 4) | 5); // DSMX-11 (wire sub 3), rx_num 5
         assert_eq!(out[3], 0);
+        assert_eq!(out[26], 0x00); // Internal bay
 
         // Verify channel payload is populated
-        let has_non_zero = out[4..].iter().any(|&b| b != 0);
+        let has_non_zero = out[4..26].iter().any(|&b| b != 0);
         assert!(has_non_zero);
+
+        // Verify remaining sub-protocols, range check, and external bay byte 26
+        pack_multi_dsm_frame(&chs, DsmSubProtocol::Dsm2_22, 2, false, true, true, &mut out);
+        assert_eq!(out[1], 0x20 | (MULTI_PROTO_DSM & 0x1F)); // range check bit
+        assert_eq!(out[2], (0 << 4) | 2); // DSM2-22 = sub 0
+        assert_eq!(out[26], 0x08); // External bay telemetry invert
+
+        pack_multi_dsm_frame(&chs, DsmSubProtocol::Dsm2_11, 0, false, false, false, &mut out);
+        assert_eq!(out[2] >> 4, 1); // DSM2-11 = sub 1
+
+        pack_multi_dsm_frame(&chs, DsmSubProtocol::Dsmx22, 0, false, false, false, &mut out);
+        assert_eq!(out[2] >> 4, 2); // DSMX-22 = sub 2
     }
 
     #[test]

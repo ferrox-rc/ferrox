@@ -269,9 +269,16 @@ impl FlightPipeline {
                 #[cfg(feature = "rf-dsm")]
                 crate::board::RfProtocol::Dsm => {
                     dsm::set_bind_mode(rf::is_binding());
+                    dsm::set_range_check(active_model.rf_power != 0);
                     let sub_proto =
                         crate::board::DsmSubProtocol::from_u8(active_model.dsm_sub_proto);
-                    dsm::update_link(now, &rf_chs, sub_proto);
+                    dsm::update_link(
+                        now,
+                        &rf_chs,
+                        sub_proto,
+                        active_model.mpm_rx_num(),
+                        active_model.rf_module_target() != 0,
+                    );
                     dsm::poll_telemetry(now);
                     rf::set_channels(&rf_chs);
                 }
