@@ -148,9 +148,30 @@ These issues directly affect flight safety or hardware operation and were resolv
     - [`crates/ferrox-core/src/soaring/f5j/score.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/soaring/f5j/score.rs): Score calculation and landing bonus tape input prompt.
     - [`crates/ferrox-core/src/soaring/f5j/mod.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/soaring/f5j/mod.rs#L30-L34): Touchdown auto-transition hook.
 
-- [ ] **Main Screen Timer & Expanded 3-Line Large-Font Custom Telemetry *(Pending further user input)***
-  - *Reported by:* Johan Lindell ([Post #54](https://www.rcgroups.com/forums/showthread.php?4966503-Official-Ferrox-Radio-OS-Thread&pp=100))
-  - *Issue:* Place the primary timer on the main screen (similar to EdgeTX) with a larger font for quick in-flight glances, and expand `"Custom Telem"` from 2 lines to 3 lines (6 sensors/values) with larger numeric font sizes. *(Note: Pending further user input before finalizing layout changes.)*
+- [ ] **UI / Dashboard Refinements: Flight View (`P4/5`), Timers, Trims & Small-OLED Readability *(Pending community input)***
+  - *Reported by:* Johan Lindell ([Post #54](https://www.rcgroups.com/forums/showthread.php?4966503-Official-Ferrox-Radio-OS-Thread&pp=100) & Discord UI discussion)
+  - *Design Direction:* Keep Ferrox's own identity rather than cloning EdgeTX/FlySky—preserve `P1/5` ([`gimbals.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/ui/dashboard/pages/gimbals.rs)) as the live instrument panel (sticks, switches, pots) for quick pre-flight checks and beginner clarity. Rather than adding extra dashboard pages, evaluate repurposing `P4/5` ([`model.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/ui/dashboard/pages/model.rs)) into a cleaner, larger-font customizable Flight View (selectable timers, clearer trim indicators, link/arm state), paired with a configurable default startup page (and potentially defaulting small 1.3" OLED targets like the Jumper T-Pro V2 to the larger-font Flight View, since `4×6` status/footer text is physically small on 1.3" panels). Also evaluate expanding `"Custom Telem"` from 2 lines to 3 lines (6 sensors/values) with larger numeric fonts once broader community feedback is gathered.
+
+- [ ] **Internal & External RF Module Flashing via USB Serial Passthrough (GitHub Issue #58)**
+  - *Reported by:* Johan Lindell ([GitHub Issue #58](https://github.com/ferrox-rc/ferrox/issues/58))
+  - *Issue:* ELRS modules can already be updated over Wi-Fi from Ferrox's ELRS Config menu, but internal 4-in-1 MPM / CC2500 modules have no external USB port—forcing users to temporarily flash EdgeTX back to update MPM firmware.
+  - *Preferred Approach:* Implement **USB Serial Passthrough** bridging USB CDC-ACM directly to Internal (`USART1`) or External Bay (`USART6`/`USART2`) UARTs, forwarding USB `SET_LINE_CODING` baud/parity changes so PC tools (`Flash-Multi`, ELRS Configurator, or a future WebSerial tab in the Ferrox Web Flasher) can flash both MPM and ELRS modules safely with minimal firmware footprint (preferred over heavier, STM32F4-only on-radio SD card AN3155 flashing).
+  - *Focus Files & Functions:*
+    - [`crates/ferrox-core/src/usb/serial.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/usb/serial.rs): USB CDC-ACM passthrough bridge mode and line-coding forwarding.
+    - [`crates/ferrox-stm32f4/src/uart.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-stm32f4/src/uart.rs): Dynamic baud/parity reconfiguration (`100k 8E2` / `57600 8E1` / `400k+ 8N1`) for internal/external bay routing.
+    - [`crates/ferrox-core/src/ui/menu/screens/setup.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/ui/menu/screens/setup.rs): Add `Passthrough (Int / Ext)` entry under USB Mode or Diagnostics.
 
 - [ ] **Battery Voltage Calibration Menu**
   - *Issue:* Allow users to fine-tune the displayed battery voltage against a multimeter reading via a calibration offset/multiplier in Radio Setup (or Diag -> Analog), persisted in radio storage.
+
+---
+
+## 🧭 Future / `v1.2.0+` Candidates (Schema & Advanced Features)
+
+- [ ] **Opt-In Flight Modes (GitHub Issue #57)**
+  - *Reported by:* Johan Lindell ([GitHub Issue #57](https://github.com/ferrox-rc/ferrox/issues/57))
+  - *Issue:* Glider/soaring pilots use Flight Modes (e.g. Launch, Cruise, Thermal, Speed, Landing) primarily for **per-mode independent trims** and **smooth fade-in/fade-out transitions**, which cannot be cleanly replicated with switch-gated mixer lines or Logical Switches alone.
+  - *Design Constraints:* Keep strictly **opt-in / hidden by default** (1 mode active out of the box) so beginners never lose trims unexpectedly. Limit to a lean 4–5 modes with switch trigger, per-mode trim (or inherit from FM0), and configurable fade time (`0.0–2.0 s`). Deferred past `v1.0.0` because per-mode trims expand `ModelConfig` storage schema (`SCHEMA_VERSION = 2` is frozen for `v1.0.0`).
+  - *Focus Files & Functions:*
+    - [`crates/ferrox-core/src/storage.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/storage.rs): `ModelConfig` per-mode trim & fade fields (next schema revision).
+    - [`crates/ferrox-core/src/trim.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/trim.rs) & [`crates/ferrox-core/src/mixer/mod.rs`](file:///home/bryansouza/Repos/ferrox/crates/ferrox-core/src/mixer/mod.rs): Active flight mode resolution, trim bank switching, and fade interpolation.
