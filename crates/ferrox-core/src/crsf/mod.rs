@@ -83,15 +83,36 @@ pub fn update_channels(
     }
 }
 
+#[cfg(feature = "crsf-full")]
+pub const MAX_PARAMS: usize = 255;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_PARAMS: usize = 48;
+
 pub const MAX_FOLDER_ITEMS: usize = MAX_PARAMS;
 pub const MAX_ACTIVE_FOLDER_PARAMS: usize = MAX_PARAMS;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_PARAM_MAP: usize = 256;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_PARAM_MAP: usize = 96;
+
+#[cfg(feature = "crsf-full")]
+pub const STRING_POOL_SIZE: usize = 8192;
+#[cfg(not(feature = "crsf-full"))]
 pub const STRING_POOL_SIZE: usize = 1280;
+
 pub const FOLDER_STRING_POOL_SIZE: usize = STRING_POOL_SIZE;
 
 pub const MAX_FOLDER_NAME_LEN: usize = 32;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_FOLDER_DEPTH: usize = 12;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_FOLDER_DEPTH: usize = 6;
+
+#[cfg(feature = "crsf-full")]
+pub const CHUNK_BUF_SIZE: usize = 512;
+#[cfg(not(feature = "crsf-full"))]
 pub const CHUNK_BUF_SIZE: usize = 256;
 
 #[derive(Copy, Clone, Debug)]
@@ -193,7 +214,7 @@ pub struct Parameter {
     pub name_offset: u16,
     pub name_len: u8,
     pub options_offset: u16,
-    pub options_len: u8,
+    pub options_len: u16,
 }
 
 impl Parameter {
@@ -321,12 +342,25 @@ impl Parameter {
     }
 }
 
+#[cfg(feature = "crsf-full")]
+pub const MAX_DISCOVERED_DEVICES: usize = 32;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_DISCOVERED_DEVICES: usize = 16;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_DEVICE_NAME_LEN: usize = 24;
+#[cfg(not(feature = "crsf-full"))]
+pub const MAX_DEVICE_NAME_LEN: usize = 16;
+
+#[cfg(feature = "crsf-full")]
+pub const ACTIVE_DEVICE_NAME_LEN: usize = 24;
+#[cfg(not(feature = "crsf-full"))]
+pub const ACTIVE_DEVICE_NAME_LEN: usize = 20;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveredDevice {
     pub address: u8,
-    pub name: [u8; 16],
+    pub name: [u8; MAX_DEVICE_NAME_LEN],
     pub name_len: u8,
     pub param_count: u8,
     pub last_seen_ms: u32,
@@ -336,7 +370,7 @@ impl DiscoveredDevice {
     pub const fn empty() -> Self {
         Self {
             address: 0,
-            name: [0; 16],
+            name: [0; MAX_DEVICE_NAME_LEN],
             name_len: 0,
             param_count: 0,
             last_seen_ms: 0,
@@ -357,7 +391,7 @@ pub struct CrsfConfigEngine {
     pub state: CrsfConfigState,
     pub active_cmd: ActiveCommandState,
     pub device_id: u8,
-    pub device_name: [u8; 20],
+    pub device_name: [u8; ACTIVE_DEVICE_NAME_LEN],
     pub device_name_len: u8,
     pub param_count: u8,
     pub devices: [DiscoveredDevice; MAX_DISCOVERED_DEVICES],
@@ -400,7 +434,7 @@ impl CrsfConfigEngine {
             state: CrsfConfigState::Idle,
             active_cmd: ActiveCommandState::Idle,
             device_id: 0, // Zeroed by default to sit in .bss
-            device_name: [0; 20],
+            device_name: [0; ACTIVE_DEVICE_NAME_LEN],
             device_name_len: 0,
             param_count: 0,
             devices: [DiscoveredDevice::empty(); MAX_DISCOVERED_DEVICES],
@@ -562,7 +596,7 @@ unsafe fn handle_device_info_frame(payload: &[u8], now_ms: u32) {
     }
     let orig = payload[1];
 
-    let mut name_buf = [0u8; 16];
+    let mut name_buf = [0u8; MAX_DEVICE_NAME_LEN];
     let (next_offset, name_len) = extract_null_string(payload, 2, &mut name_buf);
 
     // Skip past serial (4B), hw (4B), fw (4B) to read param_count
@@ -605,7 +639,7 @@ unsafe fn handle_device_info_frame(payload: &[u8], now_ms: u32) {
         return;
     }
 
-    let dev_name_len = name_len.min(20);
+    let dev_name_len = name_len.min(ACTIVE_DEVICE_NAME_LEN as u8);
     CONFIG_ENGINE.device_name[..dev_name_len as usize]
         .copy_from_slice(&name_buf[..dev_name_len as usize]);
     CONFIG_ENGINE.device_name_len = dev_name_len;
@@ -836,7 +870,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                             CONFIG_ENGINE.string_pool[offset..offset + copy_len].copy_from_slice(
                                 &chunk[opt_slice_start..opt_slice_start + copy_len],
                             );
-                            p.options_len = copy_len as u8;
+                            p.options_len = copy_len as u16;
                         }
                         break;
                     }
@@ -876,7 +910,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 name_offset,
                 name_len: actual_name_len as u8,
                 options_offset: opt_offset,
-                options_len: actual_opt_len as u8,
+                options_len: actual_opt_len as u16,
             };
             CONFIG_ENGINE.params_len += 1;
         }
@@ -1145,8 +1179,8 @@ pub fn select_device(idx: usize) -> bool {
         let now = crate::time::millis();
         CONFIG_ENGINE.selected_device_idx = idx;
         CONFIG_ENGINE.device_id = dev.address;
-        CONFIG_ENGINE.device_name = [0; 20];
-        let n_len = (dev.name_len as usize).min(20);
+        CONFIG_ENGINE.device_name = [0; ACTIVE_DEVICE_NAME_LEN];
+        let n_len = (dev.name_len as usize).min(ACTIVE_DEVICE_NAME_LEN);
         CONFIG_ENGINE.device_name[..n_len].copy_from_slice(&dev.name[..n_len]);
         CONFIG_ENGINE.device_name_len = n_len as u8;
         CONFIG_ENGINE.param_count = dev.param_count;
@@ -1609,7 +1643,7 @@ mod tests {
             name_offset,
             name_len: n_bytes.len() as u8,
             options_offset: opt_offset,
-            options_len: o_bytes.len() as u8,
+            options_len: o_bytes.len() as u16,
         };
         CONFIG_ENGINE.params_len += 1;
         idx
@@ -3907,12 +3941,49 @@ mod tests {
             assert_eq!(engine.devices[i].param_count, (i + 1) as u8);
         }
 
-        // Test safe rejection of 17th device (table capacity limit MAX_DISCOVERED_DEVICES = 16)
+        // Fill any remaining device slots up to MAX_DISCOVERED_DEVICES (e.g., 17..=32 under crsf-full)
+        for i in device_specs.len()..MAX_DISCOVERED_DEVICES {
+            let mut extra_pkt = [0u8; 64];
+            extra_pkt[0] = CRSF_SYNC_BYTE;
+            extra_pkt[2] = protocol::CRSF_FRAMETYPE_DEVICE_INFO;
+            extra_pkt[3] = protocol::CRSF_ADDRESS_RADIO_TRANSMITTER;
+            extra_pkt[4] = 0x20 + (i as u8);
+            let mut pos = 5;
+            extra_pkt[pos..pos + 6].copy_from_slice(b"AuxDev");
+            pos += 6;
+            extra_pkt[pos] = 0;
+            pos += 1;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"SERX");
+            pos += 4;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"HW01");
+            pos += 4;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"SW01");
+            pos += 4;
+            extra_pkt[pos] = (i + 1) as u8;
+            pos += 1;
+            extra_pkt[pos] = 0;
+            pos += 1;
+            extra_pkt[1] = (pos - 1) as u8;
+            let crc = crc8(&extra_pkt[2..pos]);
+            extra_pkt[pos] = crc;
+            pos += 1;
+
+            uart::mock::push_rx_bytes(&extra_pkt[..pos]);
+            poll_telemetry(1500 + ((i + 1) as u32 * 10));
+        }
+
+        let engine = get_config_engine();
+        assert_eq!(
+            engine.devices_len, MAX_DISCOVERED_DEVICES,
+            "Engine must discover and store up to MAX_DISCOVERED_DEVICES"
+        );
+
+        // Test safe rejection of (MAX_DISCOVERED_DEVICES + 1)-th device
         let mut overflow_pkt = [0u8; 64];
         overflow_pkt[0] = CRSF_SYNC_BYTE;
         overflow_pkt[2] = protocol::CRSF_FRAMETYPE_DEVICE_INFO;
         overflow_pkt[3] = protocol::CRSF_ADDRESS_RADIO_TRANSMITTER;
-        overflow_pkt[4] = 0x55; // 17th device
+        overflow_pkt[4] = 0x55; // Overflow device
         let mut pos = 5;
         overflow_pkt[pos..pos + 5].copy_from_slice(b"Extra");
         pos += 5;
@@ -3938,8 +4009,8 @@ mod tests {
 
         let engine = get_config_engine();
         assert_eq!(
-            engine.devices_len, 16,
-            "17th device must be safely ignored without buffer overflow"
+            engine.devices_len, MAX_DISCOVERED_DEVICES,
+            "Overflow device must be safely ignored without buffer overflow"
         );
 
         // Test selecting device 4 (ESC 1, index 4, address 0xB0)
@@ -3951,14 +4022,93 @@ mod tests {
         // Test returning to list and selecting device 15 (Gear Sequencer, index 15, address 0x0C)
         return_to_device_list();
         let engine = get_config_engine();
-        assert_eq!(engine.devices_len, 16);
+        assert_eq!(engine.devices_len, MAX_DISCOVERED_DEVICES);
         assert!(select_device(15));
         let engine = get_config_engine();
         assert_eq!(engine.device_id, 0x0C);
         assert_eq!(engine.param_count, 16);
 
         // Out-of-bounds selection index returns false
-        assert!(!select_device(16));
+        assert!(!select_device(MAX_DISCOVERED_DEVICES));
+    }
+
+    #[test]
+    fn test_parameter_struct_size_and_profile_limits() {
+        assert_eq!(
+            core::mem::size_of::<Parameter>(),
+            24,
+            "Parameter must stay 24 bytes (options_len: u16 fits in padding)"
+        );
+        #[cfg(feature = "crsf-full")]
+        {
+            assert_eq!(MAX_PARAMS, 255);
+            assert_eq!(MAX_PARAM_MAP, 256);
+            assert_eq!(STRING_POOL_SIZE, 8192);
+            assert_eq!(MAX_DISCOVERED_DEVICES, 32);
+            assert_eq!(CHUNK_BUF_SIZE, 512);
+            assert_eq!(MAX_FOLDER_DEPTH, 12);
+            assert_eq!(MAX_DEVICE_NAME_LEN, 24);
+        }
+        #[cfg(not(feature = "crsf-full"))]
+        {
+            assert_eq!(MAX_PARAMS, 48);
+            assert_eq!(MAX_PARAM_MAP, 96);
+            assert_eq!(STRING_POOL_SIZE, 1280);
+            assert_eq!(MAX_DISCOVERED_DEVICES, 16);
+            assert_eq!(CHUNK_BUF_SIZE, 256);
+            assert_eq!(MAX_FOLDER_DEPTH, 6);
+            assert_eq!(MAX_DEVICE_NAME_LEN, 16);
+        }
+    }
+
+    #[cfg(feature = "crsf-full")]
+    #[test]
+    fn test_crsf_full_high_param_ids_and_long_options() {
+        reset_state();
+
+        // Build a SELECT parameter with >255-byte options list at param_id = 200
+        let mut payload = [0u8; 320];
+        payload[0] = 0; // parent = root
+        payload[1] = protocol::CRSF_TYPE_SELECT;
+        payload[2..6].copy_from_slice(b"Band");
+        payload[6] = 0; // null after name
+
+        let mut pos = 7;
+        for idx in 0..40u8 {
+            if idx > 0 {
+                payload[pos] = b';';
+                pos += 1;
+            }
+            payload[pos] = b'O';
+            payload[pos + 1] = b'P';
+            payload[pos + 2] = b'T';
+            payload[pos + 3] = b'_';
+            payload[pos + 4] = b'0' + (idx / 10);
+            payload[pos + 5] = b'0' + (idx % 10);
+            pos += 6;
+        }
+        let opts_len = pos - 7;
+        assert!(opts_len > 255, "Options list must exceed u8::MAX (255)");
+        payload[pos] = 0; // null after options
+        pos += 1;
+        payload[pos] = 39; // current value = last option ("OPT_39")
+        pos += 1;
+
+        unsafe {
+            parse_and_store_parameter(&payload[..pos], 200, 1000);
+        }
+
+        let engine = get_config_engine();
+        assert_eq!(engine.params_len, 1);
+        assert_eq!(engine.params[0].id, 200);
+        assert_eq!(engine.parent_map[200], 0);
+        assert_eq!(engine.params[0].options_len as usize, opts_len);
+
+        let mut opt_buf = [0u8; 24];
+        assert_eq!(
+            engine.params[0].current_option_str(&engine.string_pool, &mut opt_buf),
+            "OPT_39"
+        );
     }
 
     #[test]
