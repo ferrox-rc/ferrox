@@ -22,11 +22,19 @@ static LATEST_ADC_SNAPSHOT: AdcDmaBuffer = AdcDmaBuffer(UnsafeCell::new([2048; N
 
 pub struct Stm32f0AdcDriver {
     is_i6s: bool,
+    is_evolution: bool,
 }
 
 impl Stm32f0AdcDriver {
     pub const fn new(is_i6s: bool) -> Self {
-        Self { is_i6s }
+        Self {
+            is_i6s,
+            is_evolution: false,
+        }
+    }
+
+    pub fn set_evolution(&mut self, is_evolution: bool) {
+        self.is_evolution = is_evolution;
     }
 }
 
@@ -138,6 +146,20 @@ impl AdcDriver for Stm32f0AdcDriver {
         let snapshot = self.read_raw();
         let copy_len = dest.len().min(snapshot.len());
         dest[..copy_len].copy_from_slice(&snapshot[..copy_len]);
+
+        if self.is_evolution && copy_len >= 10 {
+            // Turnigy Evolution gimbals are reversed in channel order and inverted vs FS-i6S:
+            // PA3 (ch3) -> RH (dest[0]), PA2 (ch2) -> RV (dest[1]),
+            // PA1 (ch1) -> LV (dest[2]), PA0 (ch0) -> LH (dest[3]).
+            // Switches/pots already align: PA4=SA (2-pos), PA5=SB (3-pos), PA6=VRA (center trim),
+            // PB0=SC (3-pos), PC0=VBAT. PA7 (VRB) and PB1 (SD) are unpopulated on Evolution.
+            dest[0] = 4095 - snapshot[3].min(4095);
+            dest[1] = 4095 - snapshot[2].min(4095);
+            dest[2] = 4095 - snapshot[1].min(4095);
+            dest[3] = 4095 - snapshot[0].min(4095);
+            dest[7] = 2048;
+            dest[9] = 0;
+        }
     }
 
     fn wait_first_conversion(&mut self) {

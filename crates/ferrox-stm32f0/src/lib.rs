@@ -98,7 +98,87 @@ pub fn create_i6x_context() -> ferrox_core::hal::PlatformContext {
     }
 }
 
-/// Create PlatformContext for FlySky FS-i6S.
+static IS_EVOLUTION: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when the unified `ferrox-i6s` firmware detected a Turnigy Evolution board.
+pub fn is_evolution() -> bool {
+    IS_EVOLUTION.load(Ordering::Relaxed)
+}
+
+/// Auto-detect Turnigy Evolution vs FlySky/Turnigy i6S before ADC/RF init.
+///
+/// Detection succeeds if either:
+/// 1. `PE10` (`RF0`) is pulled low against the internal ~40 kOhm pull-up (OpenGround-modded boards), OR
+/// 2. Both `PA7` (`VRB`) and `PB1` (`SD`) — which are populated low-impedance inputs on FS-i6S /
+///    Turnigy i6S but unpopulated (NC / floating) on Turnigy Evolution — follow both internal
+///    pull-up (`HIGH`) and pull-down (`LOW`).
+fn detect_evolution() -> bool {
+    macro_rules! pin_is_floating {
+        ($port:expr, $pin:expr) => {{
+            let shift: u32 = ($pin) * 2;
+            let mask: u32 = 0b11u32 << shift;
+            let bit: u32 = 1u32 << ($pin);
+
+            // Digital input mode (MODER = 0b00)
+            $port.moder.modify(|r, w| w.bits(r.bits() & !mask));
+
+            // Pull-up (PUPDR = 0b01) -> reads HIGH if floating
+            $port
+                .pupdr
+                .modify(|r, w| w.bits((r.bits() & !mask) | (0b01 << shift)));
+            cortex_m::asm::delay(800);
+            let high = ($port.idr.read().bits() & bit) != 0;
+
+            // Pull-down (PUPDR = 0b10) -> reads LOW if floating
+            $port
+                .pupdr
+                .modify(|r, w| w.bits((r.bits() & !mask) | (0b10 << shift)));
+            cortex_m::asm::delay(800);
+            let low = ($port.idr.read().bits() & bit) == 0;
+
+            // Restore floating state before ADC init
+            $port.pupdr.modify(|r, w| w.bits(r.bits() & !mask));
+            high && low
+        }};
+    }
+
+    unsafe {
+        let rcc = &*stm32f0xx_hal::pac::RCC::ptr();
+        let gpioa = &*stm32f0xx_hal::pac::GPIOA::ptr();
+        let gpiob = &*stm32f0xx_hal::pac::GPIOB::ptr();
+        let gpioe = &*stm32f0xx_hal::pac::GPIOE::ptr();
+
+        // Enable GPIOA (bit 17), GPIOB (bit 18), GPIOE (bit 21) + dummy read-back per ES0260
+        rcc.ahbenr
+            .modify(|r, w| w.bits(r.bits() | (1 << 17) | (1 << 18) | (1 << 21)));
+        let _ = rcc.ahbenr.read().bits();
+
+        // 1. Check PE10 (RF0) hardware pulldown
+        gpioe.moder.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
+        gpioe
+            .pupdr
+            .modify(|r, w| w.bits((r.bits() & !(0b11 << 20)) | (0b01 << 20)));
+        cortex_m::asm::delay(800);
+        let pe10_pulled_down = (gpioe.idr.read().bits() & (1 << 10)) == 0;
+        gpioe.pupdr.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
+
+        if pe10_pulled_down {
+            return true;
+        }
+
+        // 2. Check if both PA7 (VRB) and PB1 (SD) are unpopulated/floating
+        let pa7_floating = pin_is_floating!(gpioa, 7);
+        let pb1_floating = pin_is_floating!(gpiob, 1);
+
+        pa7_floating && pb1_floating
+    }
+}
+
+/// Create PlatformContext for FlySky FS-i6S, Turnigy i6S, and Turnigy Evolution.
+///
+/// Auto-detects Turnigy Evolution at boot via `PE10` pulldown or unpopulated
+/// `PA7`/`PB1` floating-pin probe so a single `ferrox-i6s` firmware image
+/// supports all three transmitters.
 ///
 /// # Panics
 /// Panics if called more than once (would alias `&mut` singleton drivers).
@@ -111,6 +191,10 @@ pub fn create_i6s_context() -> ferrox_core::hal::PlatformContext {
         );
         INITIALIZED.store(true, Ordering::Relaxed);
     });
+
+    let evolution = detect_evolution();
+    IS_EVOLUTION.store(evolution, Ordering::Relaxed);
+    ferrox_core::board::set_evolution_variant(evolution);
 
     static mut SYSTEM_DRIVER: Stm32f0SystemDriver = Stm32f0SystemDriver;
     static mut BUZZER: Tim1Buzzer = Tim1Buzzer;
@@ -126,6 +210,7 @@ pub fn create_i6s_context() -> ferrox_core::hal::PlatformContext {
     static mut TOUCH: Stm32f0TouchDriver = Stm32f0TouchDriver;
 
     unsafe {
+        ADC.set_evolution(evolution);
         ferrox_core::watchdog::register_watchdog(watchdog_start, watchdog_feed);
         ferrox_core::hal::PlatformContext {
             system: &mut SYSTEM_DRIVER,

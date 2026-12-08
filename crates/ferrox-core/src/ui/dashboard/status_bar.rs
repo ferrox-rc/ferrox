@@ -85,24 +85,22 @@ pub fn render(
     let vbat_warn_mv = (storage.radio.vbat_warn_deci as u16) * 100;
     let vbat_is_low = battery_mv < vbat_warn_mv;
 
+    let vbat_max_mv = if crate::board::is_evolution_variant() {
+        4200u16.max(vbat_warn_mv.saturating_add(700))
+    } else {
+        6000u16.max(vbat_warn_mv.saturating_add(1600))
+    };
+
     if vbat_is_low {
         if (blink_phase & 0x10) != 0 {
             lcd.fill_rect(92, 1, 22, 8, true);
             lcd.draw_str_4x6(93, 3, vbat_str, true);
         } else {
-            draw_battery_gauge(
-                lcd,
-                116,
-                2,
-                battery_mv,
-                vbat_warn_mv,
-                vbat_warn_mv.max(6000),
-            );
+            draw_battery_gauge(lcd, 116, 2, battery_mv, vbat_warn_mv, vbat_max_mv);
             lcd.draw_str_4x6(93, 3, vbat_str, false);
         }
     } else {
         *vbat_alarm_timer = 7000;
-        let vbat_max_mv = 6000u16.max(vbat_warn_mv.saturating_add(1600));
         draw_battery_gauge(lcd, 116, 2, battery_mv, vbat_warn_mv, vbat_max_mv);
         lcd.draw_str_4x6(93, 3, vbat_str, false);
     }

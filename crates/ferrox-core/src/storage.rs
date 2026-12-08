@@ -1177,6 +1177,9 @@ impl RadioStorage {
 
     pub fn init_default(&mut self) {
         self.radio = RadioConfig::default_factory();
+        if crate::board::is_evolution_variant() {
+            self.radio.vbat_warn_deci = 35; // 3.5V for Turnigy Evolution 1S LiPo
+        }
         self.active_model = ModelConfig::default_for_index(0);
     }
 
@@ -1522,7 +1525,11 @@ impl RadioStorage {
         if self.radio.vbat_warn_deci < crate::board::ActiveBoard::VBAT_WARN_MIN_DECI
             || self.radio.vbat_warn_deci > crate::board::ActiveBoard::VBAT_WARN_MAX_DECI
         {
-            self.radio.vbat_warn_deci = crate::board::ActiveBoard::VBAT_WARN_DEFAULT_DECI;
+            self.radio.vbat_warn_deci = if crate::board::is_evolution_variant() {
+                35
+            } else {
+                crate::board::ActiveBoard::VBAT_WARN_DEFAULT_DECI
+            };
         }
         if self.radio.active_model >= NUM_MODELS as u8 {
             self.radio.active_model = 0;
