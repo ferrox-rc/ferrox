@@ -9,6 +9,11 @@ use crate::display::St7567;
 use crate::menu::widgets;
 use crate::menu::{MenuController, MenuState, NavKeys};
 
+const MAX_STR_EDIT_LEN: usize = 32;
+static mut STR_EDIT_BUF: [u8; MAX_STR_EDIT_LEN] = [b' '; MAX_STR_EDIT_LEN];
+static mut STR_EDIT_LEN: usize = 0;
+static mut STR_EDIT_CURSOR: usize = 0;
+
 /// Helper to exit back to the previous radio setup menu.
 fn exit_to_parent_menu(ctrl: &mut MenuController, buzzer: &mut Buzzer) {
     if ctrl.return_state == MenuState::MainMenu {
@@ -259,15 +264,16 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 ctrl.editing = false;
                                 buzzer.click();
                             }
-                        } else if p.is_integer() {
+                        } else if p.is_integer() || p.is_float() {
+                            let step = if p.is_float() { p.float_step() } else { 1 };
                             if keys.up {
                                 if ctrl.edit_val < p.max_value {
-                                    ctrl.edit_val += 1;
+                                    ctrl.edit_val = ctrl.edit_val.saturating_add(step).min(p.max_value);
                                     buzzer.click();
                                 }
                             } else if keys.down {
                                 if ctrl.edit_val > p.min_value {
-                                    ctrl.edit_val -= 1;
+                                    ctrl.edit_val = ctrl.edit_val.saturating_sub(step).max(p.min_value);
                                     buzzer.click();
                                 }
                             } else if keys.ok {
@@ -277,6 +283,32 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                             } else if keys.cancel {
                                 ctrl.editing = false;
                                 buzzer.click();
+                            }
+                        } else if p_type == crsf::protocol::CRSF_TYPE_STRING {
+                            unsafe {
+                                let len = STR_EDIT_LEN.clamp(1, MAX_STR_EDIT_LEN);
+                                let cur = STR_EDIT_CURSOR.min(len - 1);
+                                if keys.up {
+                                    let c = STR_EDIT_BUF[cur];
+                                    STR_EDIT_BUF[cur] = if c >= b'~' || c < b' ' { b' ' } else { c + 1 };
+                                    buzzer.click();
+                                } else if keys.down {
+                                    let c = STR_EDIT_BUF[cur];
+                                    STR_EDIT_BUF[cur] = if c <= b' ' || c > b'~' { b'~' } else { c - 1 };
+                                    buzzer.click();
+                                } else if keys.ok {
+                                    if cur + 1 < len {
+                                        STR_EDIT_CURSOR = cur + 1;
+                                        buzzer.click();
+                                    } else {
+                                        crsf::set_param_string(actual_idx, &STR_EDIT_BUF[..len]);
+                                        ctrl.editing = false;
+                                        buzzer.play_tone(2400, 80);
+                                    }
+                                } else if keys.cancel {
+                                    ctrl.editing = false;
+                                    buzzer.click();
+                                }
                             }
                         }
                     } else {
@@ -308,10 +340,24 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 ctrl.editing = true;
                                 ctrl.sub_idx = p.value as usize;
                                 buzzer.click();
-                            } else if p.is_integer() {
-                                // Enter modal edit mode on INTEGER
+                            } else if p.is_integer() || p.is_float() {
+                                // Enter modal edit mode on INTEGER or FLOAT
                                 ctrl.editing = true;
                                 ctrl.edit_val = p.value;
+                                buzzer.click();
+                            } else if p_type == crsf::protocol::CRSF_TYPE_STRING {
+                                // Enter inline character editor for STRING
+                                let existing = p.info_str(&engine.string_pool).as_bytes();
+                                let max_len = (p.max_value.clamp(1, MAX_STR_EDIT_LEN as i32) as usize)
+                                    .max(existing.len().min(MAX_STR_EDIT_LEN));
+                                unsafe {
+                                    STR_EDIT_BUF = [b' '; MAX_STR_EDIT_LEN];
+                                    let copy_len = existing.len().min(max_len);
+                                    STR_EDIT_BUF[..copy_len].copy_from_slice(&existing[..copy_len]);
+                                    STR_EDIT_LEN = max_len;
+                                    STR_EDIT_CURSOR = 0;
+                                }
+                                ctrl.editing = true;
                                 buzzer.click();
                             } else if p_type == crsf::protocol::CRSF_TYPE_COMMAND {
                                 crsf::trigger_command(actual_idx);
@@ -400,9 +446,7 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
 
                     if let Some(p) = sel_p {
                         let p_type = p.clean_type();
-                        if p_type == crsf::protocol::CRSF_TYPE_INFO
-                            || p_type == crsf::protocol::CRSF_TYPE_STRING
-                        {
+                        if p_type == crsf::protocol::CRSF_TYPE_INFO {
                             let info = p.info_str(&engine.string_pool);
                             if info.len() > 6 {
                                 let max_chars = 20usize;
@@ -414,7 +458,11 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                         } else {
                             let ok_text = if p_type == crsf::protocol::CRSF_TYPE_FOLDER {
                                 "[OK] Enter    "
-                            } else if p_type == crsf::protocol::CRSF_TYPE_SELECT || p.is_integer() {
+                            } else if p_type == crsf::protocol::CRSF_TYPE_SELECT
+                                || p_type == crsf::protocol::CRSF_TYPE_STRING
+                                || p.is_integer()
+                                || p.is_float()
+                            {
                                 "[OK] Edit     "
                             } else {
                                 "[OK] Select   "
@@ -579,41 +627,84 @@ fn render_param_row(
         lcd.draw_str_6x10(6, y, c_str, is_sel);
     } else if p_type == crsf::protocol::CRSF_TYPE_INFO || p_type == crsf::protocol::CRSF_TYPE_STRING
     {
-        let info = p.info_str(&engine.string_pool);
-        if info.is_empty() {
-            let max_n_chars = 19usize;
-            let n_disp = &name[..name.len().min(max_n_chars)];
-            lcd.draw_str_6x10(4, y, n_disp, is_sel);
+        if p_type == crsf::protocol::CRSF_TYPE_STRING && is_sel && editing {
+            // Render inline string editor with active character bracketed: ...[X]...
+            let mut ed_buf = [b' '; 20];
+            let ed_len = unsafe {
+                let len = STR_EDIT_LEN.clamp(1, MAX_STR_EDIT_LEN);
+                let cur = STR_EDIT_CURSOR.min(len - 1);
+                let win_start = cur.saturating_sub(6);
+                let win_end = (win_start + 12).min(len);
+                let mut pos = 0usize;
+                for i in win_start..win_end {
+                    if i == cur && pos + 3 <= ed_buf.len() {
+                        ed_buf[pos] = b'[';
+                        ed_buf[pos + 1] = STR_EDIT_BUF[i];
+                        ed_buf[pos + 2] = b']';
+                        pos += 3;
+                    } else if pos < ed_buf.len() {
+                        ed_buf[pos] = STR_EDIT_BUF[i];
+                        pos += 1;
+                    }
+                }
+                pos
+            };
+            let ed_str = crate::ui::format::ascii_as_str(&ed_buf[..ed_len]);
+            let val_x = 124i32.saturating_sub(ed_len as i32 * 4);
+            let max_name_chars = ((val_x - 6).max(18) / 6) as usize;
+            let name_disp = &name[..name.len().min(max_name_chars)];
+            lcd.draw_str_6x10(4, y, name_disp, is_sel);
+            lcd.draw_str_4x6(val_x, y + 2, ed_str, is_sel);
         } else {
-            let use_small = info.len() > 7 || name.len() + info.len() > 17;
-            if use_small {
-                let max_info_chars = 15usize;
-                let info_len = info.len().min(max_info_chars);
-                let info_disp = &info[..info_len];
-                let val_x = 124i32.saturating_sub(info_len as i32 * 4);
-                let max_name_width = (val_x - 6).max(24);
-                let max_name_chars = (max_name_width / 6) as usize;
-                let name_disp = &name[..name.len().min(max_name_chars)];
-
-                lcd.draw_str_6x10(4, y, name_disp, is_sel);
-                lcd.draw_str_4x6(val_x, y + 2, info_disp, is_sel);
+            let info = p.info_str(&engine.string_pool);
+            if info.is_empty() {
+                let max_n_chars = 19usize;
+                let n_disp = &name[..name.len().min(max_n_chars)];
+                lcd.draw_str_6x10(4, y, n_disp, is_sel);
             } else {
-                draw_name_and_val_right(lcd, y, name, info, is_sel);
+                let use_small = info.len() > 7 || name.len() + info.len() > 17;
+                if use_small {
+                    let max_info_chars = 15usize;
+                    let info_len = info.len().min(max_info_chars);
+                    let info_disp = &info[..info_len];
+                    let val_x = 124i32.saturating_sub(info_len as i32 * 4);
+                    let max_name_width = (val_x - 6).max(24);
+                    let max_name_chars = (max_name_width / 6) as usize;
+                    let name_disp = &name[..name.len().min(max_name_chars)];
+
+                    lcd.draw_str_6x10(4, y, name_disp, is_sel);
+                    lcd.draw_str_4x6(val_x, y + 2, info_disp, is_sel);
+                } else {
+                    draw_name_and_val_right(lcd, y, name, info, is_sel);
+                }
             }
         }
-    } else if p.is_integer() {
-        let mut num_buf = [0u8; 12];
+    } else if p.is_integer() || p.is_float() {
+        let mut num_buf = [0u8; 16];
         let val_to_show = if is_sel && editing { edit_val } else { p.value };
-        let num_len = crate::ui::format::i32_to_dec(val_to_show, &mut num_buf);
-        let num_str = crate::ui::format::ascii_as_str(&num_buf[..num_len]);
+        let num_str = if p.is_float() && p.decimal_point() > 0 {
+            crate::ui::format::format_fixed(
+                val_to_show,
+                p.decimal_point(),
+                0,
+                false,
+                crate::ui::format::SignMode::None,
+                "",
+                &mut num_buf,
+            )
+        } else {
+            let num_len = crate::ui::format::i32_to_dec(val_to_show, &mut num_buf);
+            crate::ui::format::ascii_as_str(&num_buf[..num_len])
+        };
         let unit_str = p.unit_str(&engine.string_pool);
 
         let mut full_val_buf = [0u8; 24];
         let mut offset = 0;
         let n_bytes = num_str.as_bytes();
-        full_val_buf[offset..offset + n_bytes.len()].copy_from_slice(n_bytes);
-        offset += n_bytes.len();
-        if !unit_str.is_empty() {
+        let n_len = n_bytes.len().min(full_val_buf.len());
+        full_val_buf[offset..offset + n_len].copy_from_slice(&n_bytes[..n_len]);
+        offset += n_len;
+        if !unit_str.is_empty() && offset + 1 < full_val_buf.len() {
             full_val_buf[offset] = b' ';
             offset += 1;
             let u_bytes = unit_str.as_bytes();

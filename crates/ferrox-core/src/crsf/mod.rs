@@ -19,6 +19,11 @@ static mut CRSF_ENABLED: bool = false;
 static mut CURRENT_BAUD: u8 = 0xFF;
 static mut CURRENT_HALF_DUPLEX: bool = false;
 static mut LAST_TX_MS: u32 = 0;
+static mut SYNC_INTERVAL_US: u32 = 10_000;
+static mut SYNC_OFFSET_US: i32 = 0;
+static mut LAST_SYNC_MS: u32 = 0;
+static mut TX_ACCUM_US: i32 = 0;
+static mut LAST_SENT_MODEL_ID: u8 = 0xFF;
 static mut RX_BUF: [u8; 64] = [0; 64];
 static mut RX_LEN: usize = 0;
 static mut LAST_RX_BYTE_MS: u32 = 0;
@@ -48,6 +53,11 @@ pub fn set_enabled(enabled: bool, baud_idx: u8, half_duplex: bool) {
                 CAP_ZERO_MAH = 0;
                 RX_LEN = 0;
                 LAST_RX_BYTE_MS = 0;
+                SYNC_INTERVAL_US = 10_000;
+                SYNC_OFFSET_US = 0;
+                LAST_SYNC_MS = 0;
+                TX_ACCUM_US = 0;
+                LAST_SENT_MODEL_ID = 0xFF;
             }
         }
     }
@@ -58,7 +68,31 @@ pub fn is_enabled() -> bool {
     unsafe { CRSF_ENABLED }
 }
 
-/// Transmit RC channels packet to external module if interval elapsed (~100 Hz / 10 ms).
+/// Return the active CRSF RC frame interval in microseconds (1,000..=50,000 µs; default 10,000 µs).
+pub fn get_sync_interval_us() -> u32 {
+    unsafe { SYNC_INTERVAL_US }
+}
+
+/// Transmit ExpressLRS / CRSF Model Match ID command (`0x32`, sub-cmd `0x10 / 0x05`) when
+/// `model_id` changes or `force` is true.
+pub fn send_model_id(model_id: u8, force: bool) {
+    unsafe {
+        if !CRSF_ENABLED {
+            return;
+        }
+        let id = model_id & 0x3F;
+        if !force && LAST_SENT_MODEL_ID == id {
+            return;
+        }
+        LAST_SENT_MODEL_ID = id;
+        let mut frame = [0u8; protocol::CRSF_MODEL_ID_FRAME_SIZE];
+        let len = protocol::build_model_id_frame(id, &mut frame);
+        uart::write_bytes(&frame[..len]);
+    }
+}
+
+/// Transmit RC channels packet to CRSF module using dynamic `RADIO_ID` (`0x3A`) pacing
+/// (defaulting to 10 ms / 100 Hz when no OpenTX/ELRS sync packet has arrived).
 ///
 /// Supports standard 26-byte CRSF frame (when `arm_mode_switch` is false) or
 /// extended 27-byte ExpressLRS switch-based arming frame (when `arm_mode_switch` is true).
@@ -73,9 +107,28 @@ pub fn update_channels(
             return;
         }
 
-        // Pacing: 10 ms (100 Hz update rate)
-        if now_ms.wrapping_sub(LAST_TX_MS) >= 10 {
-            LAST_TX_MS = now_ms;
+        // Fall back to default 100 Hz (10,000 µs) if no 0x3A sync packet received for >1.5s
+        if LAST_SYNC_MS != 0 && now_ms.wrapping_sub(LAST_SYNC_MS) > 1500 {
+            SYNC_INTERVAL_US = 10_000;
+            SYNC_OFFSET_US = 0;
+            LAST_SYNC_MS = 0;
+        }
+
+        let dt_ms = now_ms.wrapping_sub(LAST_TX_MS).min(50);
+        LAST_TX_MS = now_ms;
+        if dt_ms > 0 {
+            TX_ACCUM_US = TX_ACCUM_US.saturating_add((dt_ms as i32) * 1000);
+        }
+        if SYNC_OFFSET_US != 0 {
+            // Apply bounded phase nudge once per received 0x3A offset
+            let nudge = SYNC_OFFSET_US.clamp(-2_000, 2_000);
+            TX_ACCUM_US = TX_ACCUM_US.saturating_add(nudge);
+            SYNC_OFFSET_US = 0;
+        }
+
+        let interval = SYNC_INTERVAL_US.clamp(1_000, 50_000) as i32;
+        if TX_ACCUM_US >= interval {
+            TX_ACCUM_US = (TX_ACCUM_US - interval).clamp(0, interval - 1);
             let mut frame = [0u8; CRSF_RC_EXT_FRAME_SIZE];
             let len = build_channels_frame_ext(channels, arm_mode_switch, is_armed, &mut frame);
             uart::write_bytes(&frame[..len]);
@@ -83,15 +136,36 @@ pub fn update_channels(
     }
 }
 
+#[cfg(feature = "crsf-full")]
+pub const MAX_PARAMS: usize = 255;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_PARAMS: usize = 48;
+
 pub const MAX_FOLDER_ITEMS: usize = MAX_PARAMS;
 pub const MAX_ACTIVE_FOLDER_PARAMS: usize = MAX_PARAMS;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_PARAM_MAP: usize = 256;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_PARAM_MAP: usize = 96;
+
+#[cfg(feature = "crsf-full")]
+pub const STRING_POOL_SIZE: usize = 8192;
+#[cfg(not(feature = "crsf-full"))]
 pub const STRING_POOL_SIZE: usize = 1280;
+
 pub const FOLDER_STRING_POOL_SIZE: usize = STRING_POOL_SIZE;
 
 pub const MAX_FOLDER_NAME_LEN: usize = 32;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_FOLDER_DEPTH: usize = 12;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_FOLDER_DEPTH: usize = 6;
+
+#[cfg(feature = "crsf-full")]
+pub const CHUNK_BUF_SIZE: usize = 512;
+#[cfg(not(feature = "crsf-full"))]
 pub const CHUNK_BUF_SIZE: usize = 256;
 
 #[derive(Copy, Clone, Debug)]
@@ -189,11 +263,12 @@ pub struct Parameter {
     pub value: i32,
     pub min_value: i32,
     pub max_value: i32,
-    pub status: u8,
+    pub status: u8, // Command status OR Float decimal_point (0..=6)
+    pub step: u8,   // Float step size (1..=255; fits in 1-byte padding, size remains 24 B)
     pub name_offset: u16,
     pub name_len: u8,
     pub options_offset: u16,
-    pub options_len: u8,
+    pub options_len: u16,
 }
 
 impl Parameter {
@@ -206,6 +281,7 @@ impl Parameter {
             min_value: 0,
             max_value: 0,
             status: 0,
+            step: 1,
             name_offset: 0,
             name_len: 0,
             options_offset: 0,
@@ -233,6 +309,21 @@ impl Parameter {
                 | protocol::CRSF_TYPE_UINT16
                 | protocol::CRSF_TYPE_INT16
         )
+    }
+
+    #[inline]
+    pub fn is_float(&self) -> bool {
+        self.clean_type() == protocol::CRSF_TYPE_FLOAT
+    }
+
+    #[inline]
+    pub fn decimal_point(&self) -> u8 {
+        self.status.min(6)
+    }
+
+    #[inline]
+    pub fn float_step(&self) -> i32 {
+        (self.step as i32).max(1)
     }
 
     pub fn name<'a>(&'a self, pool: &'a [u8]) -> &'a str {
@@ -321,12 +412,25 @@ impl Parameter {
     }
 }
 
+#[cfg(feature = "crsf-full")]
+pub const MAX_DISCOVERED_DEVICES: usize = 32;
+#[cfg(not(feature = "crsf-full"))]
 pub const MAX_DISCOVERED_DEVICES: usize = 16;
+
+#[cfg(feature = "crsf-full")]
+pub const MAX_DEVICE_NAME_LEN: usize = 24;
+#[cfg(not(feature = "crsf-full"))]
+pub const MAX_DEVICE_NAME_LEN: usize = 16;
+
+#[cfg(feature = "crsf-full")]
+pub const ACTIVE_DEVICE_NAME_LEN: usize = 24;
+#[cfg(not(feature = "crsf-full"))]
+pub const ACTIVE_DEVICE_NAME_LEN: usize = 20;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveredDevice {
     pub address: u8,
-    pub name: [u8; 16],
+    pub name: [u8; MAX_DEVICE_NAME_LEN],
     pub name_len: u8,
     pub param_count: u8,
     pub last_seen_ms: u32,
@@ -336,7 +440,7 @@ impl DiscoveredDevice {
     pub const fn empty() -> Self {
         Self {
             address: 0,
-            name: [0; 16],
+            name: [0; MAX_DEVICE_NAME_LEN],
             name_len: 0,
             param_count: 0,
             last_seen_ms: 0,
@@ -357,7 +461,7 @@ pub struct CrsfConfigEngine {
     pub state: CrsfConfigState,
     pub active_cmd: ActiveCommandState,
     pub device_id: u8,
-    pub device_name: [u8; 20],
+    pub device_name: [u8; ACTIVE_DEVICE_NAME_LEN],
     pub device_name_len: u8,
     pub param_count: u8,
     pub devices: [DiscoveredDevice; MAX_DISCOVERED_DEVICES],
@@ -400,7 +504,7 @@ impl CrsfConfigEngine {
             state: CrsfConfigState::Idle,
             active_cmd: ActiveCommandState::Idle,
             device_id: 0, // Zeroed by default to sit in .bss
-            device_name: [0; 20],
+            device_name: [0; ACTIVE_DEVICE_NAME_LEN],
             device_name_len: 0,
             param_count: 0,
             devices: [DiscoveredDevice::empty(); MAX_DISCOVERED_DEVICES],
@@ -517,6 +621,15 @@ pub fn poll_telemetry(now_ms: u32) {
                                 protocol::CRSF_FRAMETYPE_ELRS_STATUS => {
                                     // TX-module status heartbeat; does not indicate an active RX link.
                                 }
+                                protocol::CRSF_FRAMETYPE_RADIO_ID => {
+                                    if let Some((interval_us, offset_us)) =
+                                        protocol::parse_radio_id_sync(frame)
+                                    {
+                                        SYNC_INTERVAL_US = interval_us.clamp(1_000, 50_000);
+                                        SYNC_OFFSET_US = offset_us.clamp(-5_000, 5_000);
+                                        LAST_SYNC_MS = now_ms.max(1);
+                                    }
+                                }
                                 protocol::CRSF_FRAMETYPE_DEVICE_INFO => {
                                     handle_device_info_frame(&frame[3..RX_LEN - 1], now_ms);
                                 }
@@ -562,7 +675,7 @@ unsafe fn handle_device_info_frame(payload: &[u8], now_ms: u32) {
     }
     let orig = payload[1];
 
-    let mut name_buf = [0u8; 16];
+    let mut name_buf = [0u8; MAX_DEVICE_NAME_LEN];
     let (next_offset, name_len) = extract_null_string(payload, 2, &mut name_buf);
 
     // Skip past serial (4B), hw (4B), fw (4B) to read param_count
@@ -605,7 +718,7 @@ unsafe fn handle_device_info_frame(payload: &[u8], now_ms: u32) {
         return;
     }
 
-    let dev_name_len = name_len.min(20);
+    let dev_name_len = name_len.min(ACTIVE_DEVICE_NAME_LEN as u8);
     CONFIG_ENGINE.device_name[..dev_name_len as usize]
         .copy_from_slice(&name_buf[..dev_name_len as usize]);
     CONFIG_ENGINE.device_name_len = dev_name_len;
@@ -633,6 +746,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
     let mut min_val = 0i32;
     let mut max_val = 0i32;
     let mut status = 0u8;
+    let mut step = 1u8;
 
     if rest_start < chunk.len() {
         if p_type == protocol::CRSF_TYPE_SELECT {
@@ -713,6 +827,51 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                     opt_slice_len = unit_end.saturating_sub(unit_start);
                 }
             }
+        } else if p_type == protocol::CRSF_TYPE_FLOAT {
+            // Wire layout: value(i32 BE), min(i32 BE), max(i32 BE), default(i32 BE),
+            // decimal_point(u8), step(i32 BE), unit\0
+            if rest_start + 16 <= chunk.len() {
+                val = i32::from_be_bytes([
+                    chunk[rest_start],
+                    chunk[rest_start + 1],
+                    chunk[rest_start + 2],
+                    chunk[rest_start + 3],
+                ]);
+                min_val = i32::from_be_bytes([
+                    chunk[rest_start + 4],
+                    chunk[rest_start + 5],
+                    chunk[rest_start + 6],
+                    chunk[rest_start + 7],
+                ]);
+                max_val = i32::from_be_bytes([
+                    chunk[rest_start + 8],
+                    chunk[rest_start + 9],
+                    chunk[rest_start + 10],
+                    chunk[rest_start + 11],
+                ]);
+                // bytes +12..+16 are default value
+                if rest_start + 17 <= chunk.len() {
+                    status = chunk[rest_start + 16].min(6);
+                }
+                if rest_start + 21 <= chunk.len() {
+                    let raw_step = i32::from_be_bytes([
+                        chunk[rest_start + 17],
+                        chunk[rest_start + 18],
+                        chunk[rest_start + 19],
+                        chunk[rest_start + 20],
+                    ]);
+                    step = raw_step.clamp(1, 255) as u8;
+                }
+                let unit_start = rest_start + 21;
+                if unit_start < chunk.len() {
+                    let mut unit_end = unit_start;
+                    while unit_end < chunk.len() && chunk[unit_end] != 0 {
+                        unit_end += 1;
+                    }
+                    opt_slice_start = unit_start;
+                    opt_slice_len = unit_end.saturating_sub(unit_start);
+                }
+            }
         } else if p_type == protocol::CRSF_TYPE_COMMAND {
             status = chunk[rest_start];
             val = status as i32;
@@ -781,14 +940,34 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
             opt_slice_start = rest_start;
             opt_slice_len = info_end.saturating_sub(rest_start);
         } else if p_type == protocol::CRSF_TYPE_STRING {
-            let val_start = rest_start + 1;
-            if val_start < chunk.len() {
+            // Support both TBS/ELRS spec `[value\0, max_len]` and `[max_len, value\0]` layouts.
+            let first = chunk[rest_start];
+            if first < 0x20 && first != 0 && rest_start + 1 < chunk.len() {
+                max_val = (first as i32).clamp(1, 32);
+                let val_start = rest_start + 1;
                 let mut val_end = val_start;
                 while val_end < chunk.len() && chunk[val_end] != 0 {
                     val_end += 1;
                 }
                 opt_slice_start = val_start;
                 opt_slice_len = val_end.saturating_sub(val_start);
+            } else {
+                let mut val_end = rest_start;
+                while val_end < chunk.len() && chunk[val_end] != 0 {
+                    val_end += 1;
+                }
+                opt_slice_start = rest_start;
+                opt_slice_len = val_end.saturating_sub(rest_start);
+                let max_len_byte = if val_end + 1 < chunk.len() {
+                    chunk[val_end + 1]
+                } else {
+                    16
+                };
+                max_val = if max_len_byte == 0 {
+                    16
+                } else {
+                    (max_len_byte as i32).clamp(1, 32)
+                };
             }
         } else if p_type == protocol::CRSF_TYPE_FOLDER {
             if param_id == 0 {
@@ -814,6 +993,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 p.min_value = min_val;
                 p.max_value = max_val;
                 p.status = status;
+                p.step = step;
                 found = true;
                 break;
             }
@@ -824,7 +1004,8 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 || p_type == protocol::CRSF_TYPE_UINT8
                 || p_type == protocol::CRSF_TYPE_INT8
                 || p_type == protocol::CRSF_TYPE_UINT16
-                || p_type == protocol::CRSF_TYPE_INT16)
+                || p_type == protocol::CRSF_TYPE_INT16
+                || p_type == protocol::CRSF_TYPE_FLOAT)
                 && opt_slice_len > 0
             {
                 for p in &mut CONFIG_ENGINE.params[..CONFIG_ENGINE.params_len] {
@@ -836,7 +1017,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                             CONFIG_ENGINE.string_pool[offset..offset + copy_len].copy_from_slice(
                                 &chunk[opt_slice_start..opt_slice_start + copy_len],
                             );
-                            p.options_len = copy_len as u8;
+                            p.options_len = copy_len as u16;
                         }
                         break;
                     }
@@ -854,7 +1035,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 CONFIG_ENGINE.string_pool_len += actual_name_len;
             }
 
-            // Append options/info to string_pool
+            // Append options/info to string_pool (reserve max_val bytes for STRING so edits fit in place)
             let opt_offset = CONFIG_ENGINE.string_pool_len as u16;
             let pool_avail_opt = STRING_POOL_SIZE.saturating_sub(CONFIG_ENGINE.string_pool_len);
             let actual_opt_len = opt_slice_len.min(pool_avail_opt);
@@ -862,8 +1043,13 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 CONFIG_ENGINE.string_pool
                     [CONFIG_ENGINE.string_pool_len..CONFIG_ENGINE.string_pool_len + actual_opt_len]
                     .copy_from_slice(&chunk[opt_slice_start..opt_slice_start + actual_opt_len]);
-                CONFIG_ENGINE.string_pool_len += actual_opt_len;
             }
+            let reserve_len = if p_type == protocol::CRSF_TYPE_STRING {
+                (max_val.max(0) as usize).max(actual_opt_len).min(pool_avail_opt)
+            } else {
+                actual_opt_len
+            };
+            CONFIG_ENGINE.string_pool_len += reserve_len;
 
             CONFIG_ENGINE.params[CONFIG_ENGINE.params_len] = Parameter {
                 id: param_id,
@@ -873,10 +1059,11 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                 min_value: min_val,
                 max_value: max_val,
                 status,
+                step,
                 name_offset,
                 name_len: actual_name_len as u8,
                 options_offset: opt_offset,
-                options_len: actual_opt_len as u8,
+                options_len: actual_opt_len as u16,
             };
             CONFIG_ENGINE.params_len += 1;
         }
@@ -1145,8 +1332,8 @@ pub fn select_device(idx: usize) -> bool {
         let now = crate::time::millis();
         CONFIG_ENGINE.selected_device_idx = idx;
         CONFIG_ENGINE.device_id = dev.address;
-        CONFIG_ENGINE.device_name = [0; 20];
-        let n_len = (dev.name_len as usize).min(20);
+        CONFIG_ENGINE.device_name = [0; ACTIVE_DEVICE_NAME_LEN];
+        let n_len = (dev.name_len as usize).min(ACTIVE_DEVICE_NAME_LEN);
         CONFIG_ENGINE.device_name[..n_len].copy_from_slice(&dev.name[..n_len]);
         CONFIG_ENGINE.device_name_len = n_len as u8;
         CONFIG_ENGINE.param_count = dev.param_count;
@@ -1328,7 +1515,7 @@ pub fn get_current_folder() -> u8 {
     unsafe { CONFIG_ENGINE.current_folder }
 }
 
-/// Set a specific value for a select or integer parameter index and transmit write frame to module.
+/// Set a specific value for a select, integer, or float parameter index and transmit write frame to module.
 pub fn set_param_value(param_idx: usize, value: i32) {
     unsafe {
         if param_idx < CONFIG_ENGINE.params_len {
@@ -1346,9 +1533,48 @@ pub fn set_param_value(param_idx: usize, value: i32) {
                     let bytes = (clamped as u16).to_be_bytes();
                     send_param_write_buf(CONFIG_ENGINE.device_id, p.id, &bytes);
                 }
+                protocol::CRSF_TYPE_FLOAT => {
+                    let bytes = clamped.to_be_bytes();
+                    send_param_write_buf(CONFIG_ENGINE.device_id, p.id, &bytes);
+                }
                 _ => {}
             }
         }
+    }
+}
+
+/// Set a null-terminated string value for a `CRSF_TYPE_STRING` parameter and transmit write frame (`0x2D`).
+pub fn set_param_string(param_idx: usize, text: &[u8]) {
+    unsafe {
+        if param_idx >= CONFIG_ENGINE.params_len {
+            return;
+        }
+        let p = &mut CONFIG_ENGINE.params[param_idx];
+        if p.clean_type() != protocol::CRSF_TYPE_STRING {
+            return;
+        }
+        // Trim trailing spaces and NULs, clamp to device's max string length
+        let mut trimmed_len = text.len();
+        while trimmed_len > 0 && (text[trimmed_len - 1] == b' ' || text[trimmed_len - 1] == 0) {
+            trimmed_len -= 1;
+        }
+        let max_len = (p.max_value.clamp(1, 32) as usize).min(56);
+        let send_len = trimmed_len.min(max_len);
+
+        let mut payload = [0u8; 57];
+        payload[..send_len].copy_from_slice(&text[..send_len]);
+        payload[send_len] = 0; // NUL terminator
+        send_param_write_buf(CONFIG_ENGINE.device_id, p.id, &payload[..send_len + 1]);
+
+        // Update cached string in string_pool within reserved slot
+        let offset = p.options_offset as usize;
+        let pool_room = CONFIG_ENGINE.string_pool.len().saturating_sub(offset);
+        let copy_len = send_len.min(max_len).min(pool_room);
+        if copy_len > 0 {
+            CONFIG_ENGINE.string_pool[offset..offset + copy_len]
+                .copy_from_slice(&text[..copy_len]);
+        }
+        p.options_len = copy_len as u16;
     }
 }
 
@@ -1606,10 +1832,11 @@ mod tests {
             min_value: 0,
             max_value: max_val,
             status: value as u8,
+            step: 1,
             name_offset,
             name_len: n_bytes.len() as u8,
             options_offset: opt_offset,
-            options_len: o_bytes.len() as u8,
+            options_len: o_bytes.len() as u16,
         };
         CONFIG_ENGINE.params_len += 1;
         idx
@@ -3907,12 +4134,49 @@ mod tests {
             assert_eq!(engine.devices[i].param_count, (i + 1) as u8);
         }
 
-        // Test safe rejection of 17th device (table capacity limit MAX_DISCOVERED_DEVICES = 16)
+        // Fill any remaining device slots up to MAX_DISCOVERED_DEVICES (e.g., 17..=32 under crsf-full)
+        for i in device_specs.len()..MAX_DISCOVERED_DEVICES {
+            let mut extra_pkt = [0u8; 64];
+            extra_pkt[0] = CRSF_SYNC_BYTE;
+            extra_pkt[2] = protocol::CRSF_FRAMETYPE_DEVICE_INFO;
+            extra_pkt[3] = protocol::CRSF_ADDRESS_RADIO_TRANSMITTER;
+            extra_pkt[4] = 0x20 + (i as u8);
+            let mut pos = 5;
+            extra_pkt[pos..pos + 6].copy_from_slice(b"AuxDev");
+            pos += 6;
+            extra_pkt[pos] = 0;
+            pos += 1;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"SERX");
+            pos += 4;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"HW01");
+            pos += 4;
+            extra_pkt[pos..pos + 4].copy_from_slice(b"SW01");
+            pos += 4;
+            extra_pkt[pos] = (i + 1) as u8;
+            pos += 1;
+            extra_pkt[pos] = 0;
+            pos += 1;
+            extra_pkt[1] = (pos - 1) as u8;
+            let crc = crc8(&extra_pkt[2..pos]);
+            extra_pkt[pos] = crc;
+            pos += 1;
+
+            uart::mock::push_rx_bytes(&extra_pkt[..pos]);
+            poll_telemetry(1500 + ((i + 1) as u32 * 10));
+        }
+
+        let engine = get_config_engine();
+        assert_eq!(
+            engine.devices_len, MAX_DISCOVERED_DEVICES,
+            "Engine must discover and store up to MAX_DISCOVERED_DEVICES"
+        );
+
+        // Test safe rejection of (MAX_DISCOVERED_DEVICES + 1)-th device
         let mut overflow_pkt = [0u8; 64];
         overflow_pkt[0] = CRSF_SYNC_BYTE;
         overflow_pkt[2] = protocol::CRSF_FRAMETYPE_DEVICE_INFO;
         overflow_pkt[3] = protocol::CRSF_ADDRESS_RADIO_TRANSMITTER;
-        overflow_pkt[4] = 0x55; // 17th device
+        overflow_pkt[4] = 0x55; // Overflow device
         let mut pos = 5;
         overflow_pkt[pos..pos + 5].copy_from_slice(b"Extra");
         pos += 5;
@@ -3938,8 +4202,8 @@ mod tests {
 
         let engine = get_config_engine();
         assert_eq!(
-            engine.devices_len, 16,
-            "17th device must be safely ignored without buffer overflow"
+            engine.devices_len, MAX_DISCOVERED_DEVICES,
+            "Overflow device must be safely ignored without buffer overflow"
         );
 
         // Test selecting device 4 (ESC 1, index 4, address 0xB0)
@@ -3951,14 +4215,93 @@ mod tests {
         // Test returning to list and selecting device 15 (Gear Sequencer, index 15, address 0x0C)
         return_to_device_list();
         let engine = get_config_engine();
-        assert_eq!(engine.devices_len, 16);
+        assert_eq!(engine.devices_len, MAX_DISCOVERED_DEVICES);
         assert!(select_device(15));
         let engine = get_config_engine();
         assert_eq!(engine.device_id, 0x0C);
         assert_eq!(engine.param_count, 16);
 
         // Out-of-bounds selection index returns false
-        assert!(!select_device(16));
+        assert!(!select_device(MAX_DISCOVERED_DEVICES));
+    }
+
+    #[test]
+    fn test_parameter_struct_size_and_profile_limits() {
+        assert_eq!(
+            core::mem::size_of::<Parameter>(),
+            24,
+            "Parameter must stay 24 bytes (options_len: u16 fits in padding)"
+        );
+        #[cfg(feature = "crsf-full")]
+        {
+            assert_eq!(MAX_PARAMS, 255);
+            assert_eq!(MAX_PARAM_MAP, 256);
+            assert_eq!(STRING_POOL_SIZE, 8192);
+            assert_eq!(MAX_DISCOVERED_DEVICES, 32);
+            assert_eq!(CHUNK_BUF_SIZE, 512);
+            assert_eq!(MAX_FOLDER_DEPTH, 12);
+            assert_eq!(MAX_DEVICE_NAME_LEN, 24);
+        }
+        #[cfg(not(feature = "crsf-full"))]
+        {
+            assert_eq!(MAX_PARAMS, 48);
+            assert_eq!(MAX_PARAM_MAP, 96);
+            assert_eq!(STRING_POOL_SIZE, 1280);
+            assert_eq!(MAX_DISCOVERED_DEVICES, 16);
+            assert_eq!(CHUNK_BUF_SIZE, 256);
+            assert_eq!(MAX_FOLDER_DEPTH, 6);
+            assert_eq!(MAX_DEVICE_NAME_LEN, 16);
+        }
+    }
+
+    #[cfg(feature = "crsf-full")]
+    #[test]
+    fn test_crsf_full_high_param_ids_and_long_options() {
+        reset_state();
+
+        // Build a SELECT parameter with >255-byte options list at param_id = 200
+        let mut payload = [0u8; 320];
+        payload[0] = 0; // parent = root
+        payload[1] = protocol::CRSF_TYPE_SELECT;
+        payload[2..6].copy_from_slice(b"Band");
+        payload[6] = 0; // null after name
+
+        let mut pos = 7;
+        for idx in 0..40u8 {
+            if idx > 0 {
+                payload[pos] = b';';
+                pos += 1;
+            }
+            payload[pos] = b'O';
+            payload[pos + 1] = b'P';
+            payload[pos + 2] = b'T';
+            payload[pos + 3] = b'_';
+            payload[pos + 4] = b'0' + (idx / 10);
+            payload[pos + 5] = b'0' + (idx % 10);
+            pos += 6;
+        }
+        let opts_len = pos - 7;
+        assert!(opts_len > 255, "Options list must exceed u8::MAX (255)");
+        payload[pos] = 0; // null after options
+        pos += 1;
+        payload[pos] = 39; // current value = last option ("OPT_39")
+        pos += 1;
+
+        unsafe {
+            parse_and_store_parameter(&payload[..pos], 200, 1000);
+        }
+
+        let engine = get_config_engine();
+        assert_eq!(engine.params_len, 1);
+        assert_eq!(engine.params[0].id, 200);
+        assert_eq!(engine.parent_map[200], 0);
+        assert_eq!(engine.params[0].options_len as usize, opts_len);
+
+        let mut opt_buf = [0u8; 24];
+        assert_eq!(
+            engine.params[0].current_option_str(&engine.string_pool, &mut opt_buf),
+            "OPT_39"
+        );
     }
 
     #[test]
@@ -3991,5 +4334,162 @@ mod tests {
 
         set_enabled(false, 2, false);
         uart::configure_route(false, fd_route);
+    }
+
+    #[test]
+    fn test_crsf_radio_id_sync_dynamic_pacing_and_fallback() {
+        reset_state();
+        set_enabled(true, 4, false);
+        uart::mock::clear();
+
+        // Build a 0x3A RADIO_ID OpenTX sync frame requesting 500 Hz (2000 us -> 20000 in 0.1us units)
+        let mut sync_frame = [0u8; 15];
+        sync_frame[0] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+        sync_frame[1] = 13; // Type(1) + Payload(11) + CRC(1)
+        sync_frame[2] = protocol::CRSF_FRAMETYPE_RADIO_ID;
+        sync_frame[3] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+        sync_frame[4] = CRSF_ADDRESS_CRSF_TRANSMITTER;
+        sync_frame[5] = protocol::CRSF_RADIO_ID_OPENTX_SYNC;
+        sync_frame[6..10].copy_from_slice(&20_000u32.to_be_bytes()); // 2000 us
+        sync_frame[10..14].copy_from_slice(&0i32.to_be_bytes());
+        sync_frame[14] = crc8(&sync_frame[2..14]);
+
+        uart::mock::push_rx_bytes(&sync_frame);
+        poll_telemetry(100);
+        assert_eq!(get_sync_interval_us(), 2000);
+
+        // Prime LAST_TX_MS at t=100, then step 10 ms at 1 ms resolution -> expect 5 RC frames
+        let chs = [1500u16; crate::mixer::NUM_CHANNELS];
+        update_channels(100, &chs, false, false);
+        uart::mock::clear();
+        for t in 101..=110 {
+            update_channels(t, &chs, false, false);
+        }
+        let tx_frames = uart::mock::take_tx();
+        assert_eq!(tx_frames.len(), 5, "500 Hz sync must emit 5 frames in 10 ms");
+
+        // After >1500 ms without sync, interval falls back to 10,000 us (100 Hz)
+        update_channels(1700, &chs, false, false);
+        assert_eq!(get_sync_interval_us(), 10_000);
+        set_enabled(false, 4, false);
+    }
+
+    #[test]
+    fn test_crsf_model_match_and_downlink_link_stats() {
+        reset_state();
+        set_enabled(true, 2, false);
+        uart::mock::clear();
+
+        // First call transmits Model Match 0x32 frame for model 7
+        send_model_id(7, false);
+        let tx1 = uart::mock::take_tx();
+        assert_eq!(tx1.len(), 1);
+        assert_eq!(tx1[0].len(), protocol::CRSF_MODEL_ID_FRAME_SIZE);
+        assert_eq!(tx1[0][2], protocol::CRSF_FRAMETYPE_COMMAND);
+        assert_eq!(tx1[0][3], CRSF_ADDRESS_CRSF_TRANSMITTER);
+        assert_eq!(tx1[0][4], CRSF_ADDRESS_RADIO_TRANSMITTER);
+        assert_eq!(tx1[0][5], protocol::CRSF_COMMAND_SUBCMD_RX);
+        assert_eq!(tx1[0][6], protocol::CRSF_COMMAND_MODEL_SELECT_ID);
+        assert_eq!(tx1[0][7], 7);
+        assert_eq!(tx1[0][8], protocol::crc8_ba(&tx1[0][2..8]));
+        assert_eq!(tx1[0][9], crc8(&tx1[0][2..9]));
+
+        // Duplicate model ID without force is deduplicated; force=true re-sends
+        send_model_id(7, false);
+        assert!(uart::mock::take_tx().is_empty());
+        send_model_id(7, true);
+        assert_eq!(uart::mock::take_tx().len(), 1);
+
+        // Verify downlink RSSI, LQ, SNR parsing in LINK_STATISTICS (0x14)
+        let mut ls = [0u8; 14];
+        ls[0] = CRSF_SYNC_BYTE;
+        ls[1] = 12;
+        ls[2] = CRSF_FRAMETYPE_LINK_STATISTICS;
+        ls[3] = 65; // uplink_rssi_1 -> -65 dBm
+        ls[4] = 70; // uplink_rssi_2 -> -70 dBm
+        ls[5] = 99; // uplink LQ
+        ls[6] = 8; // uplink SNR
+        ls[7] = 0; // ant
+        ls[8] = 7; // rf_mode (250Hz)
+        ls[9] = 3; // tx_power (100mW)
+        ls[10] = 72; // downlink_rssi -> -72 dBm
+        ls[11] = 95; // downlink LQ
+        ls[12] = (-3i8) as u8; // downlink SNR = -3 dB
+        ls[13] = crc8(&ls[2..13]);
+
+        uart::mock::push_rx_bytes(&ls);
+        poll_telemetry(200);
+        let telem = get_telemetry();
+        assert_eq!(telem.downlink_rssi, -72);
+        assert_eq!(telem.downlink_link_quality, 95);
+        assert_eq!(telem.downlink_snr, -3);
+        set_enabled(false, 2, false);
+    }
+
+    #[test]
+    fn test_crsf_float_and_string_parse_and_write() {
+        reset_state();
+        unsafe {
+            CONFIG_ENGINE.device_id = CRSF_ADDRESS_CRSF_TRANSMITTER;
+        }
+
+        // 1. CRSF_TYPE_FLOAT: name="Gain\0", val=125, min=0, max=500, def=100, dec=2, step=5, unit="dB\0"
+        let mut fp = [0u8; 40];
+        fp[0] = 0; // parent = root
+        fp[1] = protocol::CRSF_TYPE_FLOAT;
+        fp[2..7].copy_from_slice(b"Gain\0");
+        fp[7..11].copy_from_slice(&125i32.to_be_bytes());
+        fp[11..15].copy_from_slice(&0i32.to_be_bytes());
+        fp[15..19].copy_from_slice(&500i32.to_be_bytes());
+        fp[19..23].copy_from_slice(&100i32.to_be_bytes());
+        fp[23] = 2; // decimal_point
+        fp[24..28].copy_from_slice(&5i32.to_be_bytes()); // step
+        fp[28..31].copy_from_slice(b"dB\0");
+        unsafe {
+            parse_and_store_parameter(&fp[..31], 10, 500);
+        }
+
+        let engine = get_config_engine();
+        assert_eq!(engine.params_len, 1);
+        assert!(engine.params[0].is_float());
+        assert_eq!(engine.params[0].value, 125);
+        assert_eq!(engine.params[0].min_value, 0);
+        assert_eq!(engine.params[0].max_value, 500);
+        assert_eq!(engine.params[0].decimal_point(), 2);
+        assert_eq!(engine.params[0].float_step(), 5);
+        assert_eq!(engine.params[0].unit_str(&engine.string_pool), "dB");
+
+        uart::mock::clear();
+        set_param_value(0, 250);
+        let tx = uart::mock::take_tx();
+        assert_eq!(tx.len(), 1);
+        assert_eq!(tx[0][2], protocol::CRSF_FRAMETYPE_PARAMETER_WRITE);
+        assert_eq!(tx[0][5], 10);
+        assert_eq!(&tx[0][6..10], &250i32.to_be_bytes());
+
+        // 2. CRSF_TYPE_STRING in TBS/ELRS spec `[value\0, max_len]` layout
+        let mut sp = [0u8; 32];
+        sp[0] = 0;
+        sp[1] = protocol::CRSF_TYPE_STRING;
+        sp[2..9].copy_from_slice(b"Phrase\0");
+        sp[9..15].copy_from_slice(b"mykey\0");
+        sp[15] = 16; // max_len
+        unsafe {
+            parse_and_store_parameter(&sp[..16], 11, 510);
+        }
+        let engine = get_config_engine();
+        assert_eq!(engine.params_len, 2);
+        assert_eq!(engine.params[1].info_str(&engine.string_pool), "mykey");
+        assert_eq!(engine.params[1].max_value, 16);
+
+        // Edit string and verify NUL-terminated PARAMETER_WRITE (0x2D) + cached pool update
+        uart::mock::clear();
+        set_param_string(1, b"ferrox   ");
+        let tx2 = uart::mock::take_tx();
+        assert_eq!(tx2.len(), 1);
+        assert_eq!(tx2[0][2], protocol::CRSF_FRAMETYPE_PARAMETER_WRITE);
+        assert_eq!(tx2[0][5], 11);
+        assert_eq!(&tx2[0][6..13], b"ferrox\0");
+        assert_eq!(get_config_engine().params[1].info_str(&get_config_engine().string_pool), "ferrox");
     }
 }

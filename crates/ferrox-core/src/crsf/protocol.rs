@@ -59,6 +59,12 @@ pub const CRSF_FRAMETYPE_PARAMETER_SETTINGS_ENTRY: u8 = 0x2B;
 pub const CRSF_FRAMETYPE_PARAMETER_READ: u8 = 0x2C;
 pub const CRSF_FRAMETYPE_PARAMETER_WRITE: u8 = 0x2D;
 pub const CRSF_FRAMETYPE_ELRS_STATUS: u8 = 0x2E;
+pub const CRSF_FRAMETYPE_COMMAND: u8 = 0x32;
+pub const CRSF_FRAMETYPE_RADIO_ID: u8 = 0x3A;
+
+pub const CRSF_RADIO_ID_OPENTX_SYNC: u8 = 0x10;
+pub const CRSF_COMMAND_SUBCMD_RX: u8 = 0x10;
+pub const CRSF_COMMAND_MODEL_SELECT_ID: u8 = 0x05;
 
 // Parameter data types
 pub const CRSF_TYPE_UINT8: u8 = 0;
@@ -85,6 +91,7 @@ pub const STATUS_POLL: u8 = 6;
 pub const CRSF_FRAME_MAX_SIZE: usize = 64;
 pub const CRSF_RC_FRAME_SIZE: usize = 26; // 1 (addr) + 1 (len) + 1 (type) + 22 (payload) + 1 (crc)
 pub const CRSF_RC_EXT_FRAME_SIZE: usize = 27; // 1 (addr) + 1 (len) + 1 (type) + 23 (payload) + 1 (crc)
+pub const CRSF_MODEL_ID_FRAME_SIZE: usize = 10;
 #[cfg(any(feature = "multiswitch", test))]
 pub const CRSF_SET4_FRAME_SIZE: usize = 12;
 
@@ -102,6 +109,9 @@ pub struct CrsfTelemetry {
     pub active_antenna: u8,           // 0 or 1
     pub rf_mode: u8,                  // ExpressLRS / CRSF rate mode index
     pub tx_power_mw: u16,             // Transmit power in milliwatts
+    pub downlink_rssi: i8,            // dBm (-130..0)
+    pub downlink_link_quality: u8,    // 0..100%
+    pub downlink_snr: i8,             // dB (-30..30)
     pub rx_battery_mv: u16,           // Flight pack voltage in millivolts
     pub rx_current_ma: u16,           // Current in 100mA units
     pub rx_capacity_mah: u32,         // Capacity consumed in mAh
@@ -150,6 +160,9 @@ impl CrsfTelemetry {
             active_antenna: 0,
             rf_mode: 0,
             tx_power_mw: 0,
+            downlink_rssi: 0,
+            downlink_link_quality: 0,
+            downlink_snr: 0,
             rx_battery_mv: 0,
             rx_current_ma: 0,
             rx_capacity_mah: 0,
@@ -212,6 +225,72 @@ pub fn crc8(data: &[u8]) -> u8 {
     crc
 }
 
+/// Calculate CRC8-BA (polynomial 0xBA) used as the inner command CRC in CRSF `0x32` frames.
+pub fn crc8_ba(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in data {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0xBA
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// Build an ExpressLRS / CRSF Model Match command frame (`0x32`, sub-cmd `0x10 / 0x05`).
+/// Inner command CRC (0xBA) covers bytes 2..8; outer CRSF CRC (0xD5) covers bytes 2..9.
+pub fn build_model_id_frame(
+    model_id: u8,
+    frame: &mut [u8; CRSF_MODEL_ID_FRAME_SIZE],
+) -> usize {
+    *frame = [
+        CRSF_SYNC_BYTE,
+        8,
+        CRSF_FRAMETYPE_COMMAND,
+        CRSF_ADDRESS_CRSF_TRANSMITTER,
+        CRSF_ADDRESS_RADIO_TRANSMITTER,
+        CRSF_COMMAND_SUBCMD_RX,
+        CRSF_COMMAND_MODEL_SELECT_ID,
+        model_id & 0x3F,
+        0,
+        0,
+    ];
+    frame[8] = crc8_ba(&frame[2..8]);
+    frame[9] = crc8(&frame[2..9]);
+    CRSF_MODEL_ID_FRAME_SIZE
+}
+
+/// Parse an incoming `CRSF_FRAMETYPE_RADIO_ID` (`0x3A`) OpenTX/ELRS sync frame (`subtype == 0x10`).
+/// Returns `Some((interval_us, offset_us))` on valid CRC and subtype.
+pub fn parse_radio_id_sync(frame: &[u8]) -> Option<(u32, i32)> {
+    if frame.len() < 15 {
+        return None;
+    }
+    let frame_len = frame[1] as usize;
+    if frame_len < 13 || frame_len + 2 > frame.len() {
+        return None;
+    }
+    if frame[2] != CRSF_FRAMETYPE_RADIO_ID {
+        return None;
+    }
+    let expected_crc = frame[1 + frame_len];
+    if expected_crc != crc8(&frame[2..1 + frame_len]) {
+        return None;
+    }
+    let payload = &frame[3..1 + frame_len];
+    if payload.len() < 11 || payload[2] != CRSF_RADIO_ID_OPENTX_SYNC {
+        return None;
+    }
+    let raw_interval = u32::from_be_bytes([payload[3], payload[4], payload[5], payload[6]]);
+    let raw_offset = i32::from_be_bytes([payload[7], payload[8], payload[9], payload[10]]);
+    // Wire units are 0.1 µs (100 ns) per TBS/ExpressLRS OpenTX sync spec
+    Some((raw_interval / 10, raw_offset / 10))
+}
+
 /// Build the CRSF MultiSwitch Set4 command: eight 2-bit output states, big-endian.
 /// Command CRC (0xBA) covers bytes 2..10; outer CRSF CRC (0xD5) covers bytes 2..11.
 #[cfg(any(feature = "multiswitch", test))]
@@ -229,7 +308,7 @@ pub fn build_set4(
     *frame = [
         CRSF_SYNC_BYTE,
         10,
-        0x32,
+        CRSF_FRAMETYPE_COMMAND,
         CRSF_ADDRESS_BROADCAST,
         CRSF_ADDRESS_RADIO_TRANSMITTER,
         0xA1,
@@ -240,18 +319,7 @@ pub fn build_set4(
         0,
         0,
     ];
-    let mut command_crc = 0u8;
-    for &byte in &frame[2..10] {
-        command_crc ^= byte;
-        for _ in 0..8 {
-            command_crc = if command_crc & 0x80 != 0 {
-                (command_crc << 1) ^ 0xBA
-            } else {
-                command_crc << 1
-            };
-        }
-    }
-    frame[10] = command_crc;
+    frame[10] = crc8_ba(&frame[2..10]);
     frame[11] = crc8(&frame[2..11]);
     CRSF_SET4_FRAME_SIZE
 }
@@ -425,6 +493,9 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
                     8 => 50,
                     _ => 0,
                 };
+                telem.downlink_rssi = -(payload[7] as i8);
+                telem.downlink_link_quality = payload[8];
+                telem.downlink_snr = payload[9] as i8;
                 telem.last_link_ms = now_ms;
                 telem.connected = telem.uplink_link_quality > 0;
                 if telem.connected {

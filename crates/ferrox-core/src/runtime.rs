@@ -260,6 +260,7 @@ impl FlightPipeline {
         if rf_active {
             match proto {
                 crate::board::RfProtocol::Crsf => {
+                    crsf::send_model_id(storage.radio.active_model, model_changed);
                     let arm_mode_switch = active_model.crsf_arm_mode != 0;
                     crsf::update_channels(now, &rf_chs, arm_mode_switch, is_armed);
                     #[cfg(any(feature = "multiswitch", test))]
