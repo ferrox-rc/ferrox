@@ -18,6 +18,29 @@ static LAST_ROUTE_TX_INV: AtomicBool = AtomicBool::new(false);
 pub const BAUD_IDX_MULTI_100K_8E2: u8 = 5;
 /// Baud rate index for Spektrum Satellite / DSM (115,200 baud 8N1).
 pub const BAUD_IDX_DSM_SAT_115K_8N1: u8 = 6;
+/// Baud rate index for Native Spektrum DSM serial TX modules (125,000 baud 8N1, LemonRX/OrangeRX/DX4e).
+pub const BAUD_IDX_DSM_NATIVE_125K_8N1: u8 = 7;
+
+/// Resolve UART route for Spektrum DSM (`native_serial == false` -> 100k 8E2 MPM,
+/// `native_serial == true` -> 125k 8N1 native DSM serial TX module).
+pub const fn resolve_dsm_route(external_bay: bool, native_serial: bool) -> SerialRouteConfig {
+    let (baud_idx, framing) = if native_serial {
+        (BAUD_IDX_DSM_NATIVE_125K_8N1, SerialFraming::Format8N1)
+    } else {
+        (BAUD_IDX_MULTI_100K_8E2, SerialFraming::Format8E2)
+    };
+    SerialRouteConfig {
+        external_bay,
+        baud_idx,
+        framing,
+        duplex: if external_bay {
+            SerialDuplex::SplitTxPin1RxPin5
+        } else {
+            SerialDuplex::FullDuplex
+        },
+        tx_inverted: external_bay,
+    }
+}
 
 /// Pure, host-tested RF UART route resolver (`CRAP <= 5`).
 ///
@@ -42,17 +65,7 @@ pub const fn resolve_serial_route(
             },
             tx_inverted: external_bay,
         },
-        RfProtocol::Dsm => SerialRouteConfig {
-            external_bay,
-            baud_idx: BAUD_IDX_MULTI_100K_8E2,
-            framing: SerialFraming::Format8E2,
-            duplex: if external_bay {
-                SerialDuplex::SplitTxPin1RxPin5
-            } else {
-                SerialDuplex::FullDuplex
-            },
-            tx_inverted: external_bay,
-        },
+        RfProtocol::Dsm => resolve_dsm_route(external_bay, false),
         RfProtocol::Crsf | RfProtocol::Afhds2a => SerialRouteConfig {
             external_bay,
             baud_idx: if crsf_baud_idx <= 4 { crsf_baud_idx } else { 2 },
@@ -194,6 +207,7 @@ pub fn get_brr_for_baud(baud_idx: u8) -> u16 {
         4 => 26,  // 1,843,200 baud
         5 => 480, // 100,000 baud (MULTI-Module / CC2500 8E2)
         6 => 417, // 115,200 baud (Spektrum Satellite / DSM 8N1)
+        7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
         _ => 115,
     }
 }
@@ -455,6 +469,14 @@ mod tests {
         assert_eq!(ext_dsm.baud_idx, BAUD_IDX_MULTI_100K_8E2);
         assert_eq!(ext_dsm.framing, SerialFraming::Format8E2);
         assert!(ext_dsm.tx_inverted);
+
+        // Native DSM serial TX module (LemonRX / OrangeRX / DX4e) -> exact 125,000 baud 8N1
+        let native_dsm_ext = resolve_dsm_route(true, true);
+        assert_eq!(native_dsm_ext.baud_idx, BAUD_IDX_DSM_NATIVE_125K_8N1);
+        assert_eq!(native_dsm_ext.framing, SerialFraming::Format8N1);
+        assert_eq!(native_dsm_ext.duplex, SerialDuplex::SplitTxPin1RxPin5);
+        assert!(native_dsm_ext.tx_inverted);
+        assert_eq!(get_brr_for_baud(BAUD_IDX_DSM_NATIVE_125K_8N1), 384);
     }
 
     #[test]

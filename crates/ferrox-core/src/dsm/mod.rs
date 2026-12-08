@@ -6,23 +6,83 @@ use crate::mixer::NUM_CHANNELS;
 
 /// MULTI-Module protocol ID for DSM (`6`).
 pub const MULTI_PROTO_DSM: u8 = 6;
-/// Spektrum Telemetry Sensor ID: Flight Log (`0x7F` / `0xFE`).
-pub const TELEM_ID_FLIGHT_LOG: u8 = 0x7F;
-/// Spektrum Telemetry Sensor ID: Forward Programming (`0x09`).
-pub const TELEM_ID_FWD_PROG: u8 = 0x09;
-/// Spektrum Telemetry Sensor ID: TextGen Menu (`0x0C`).
-pub const TELEM_ID_TEXTGEN: u8 = 0x0C;
+/// Bit 7 of `ModelConfig::dsm_sub_proto` selects Native `125,000 baud 8N1` DSM serial TX modules
+/// (LemonRX DSMP / OrangeRX / harvested DX4e/DX5e) vs. `100,000 baud 8E2` MULTI-Module DSM.
+pub const DSM_NATIVE_SERIAL_BIT: u8 = 0x80;
 
-/// Decoded Spektrum Flight Log link telemetry.
+/// Returns `true` if `raw_dsm_sub_proto` (`ModelConfig::dsm_sub_proto`) selects a native 125k DSM serial module.
+#[inline(always)]
+pub const fn is_native_serial(raw_dsm_sub_proto: u8) -> bool {
+    (raw_dsm_sub_proto & DSM_NATIVE_SERIAL_BIT) != 0
+}
+
+/// Spektrum Telemetry Sensor IDs:
+pub const TELEM_ID_FWD_PROG: u8 = 0x09;
+pub const TELEM_ID_TEXTGEN: u8 = 0x0C;
+pub const TELEM_ID_ALTITUDE: u8 = 0x12;
+pub const TELEM_ID_ESC: u8 = 0x20;
+pub const TELEM_ID_LIPO_MON: u8 = 0x34;
+pub const TELEM_ID_VARIO: u8 = 0x40;
+pub const TELEM_ID_SMART_BATT: u8 = 0x42;
+pub const TELEM_ID_RPM_VOLT_TEMP: u8 = 0x7E;
+pub const TELEM_ID_FLIGHT_LOG: u8 = 0x7F;
+
+/// Decoded Spektrum link & sensor telemetry.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DsmTelemetry {
     pub connected: bool,
+    pub has_module_status: bool,
+    pub fw_ver: [u8; 4],
     pub fades_a: u16,
     pub fades_b: u16,
     pub frame_losses: u16,
     pub holds: u16,
     pub rx_voltage_mv: u16,
+    pub current_ma: u16,
+    pub capacity_mah: u32,
+    pub cell_min_mv: u16,
+    pub alt_m: i16,
+    pub alt_dm: i16,
+    pub vspeed_cms: i16,
+    pub has_vspeed: bool,
+    pub rpm: u32,
+    pub temp_c_x10: i16,
     pub rssi_pct: u8,
+}
+
+/// Format a 14-byte Native Spektrum DSM2/DSMX serial TX frame (`125,000 baud 8N1`, 22 ms cadence)
+/// compatible with LemonRX DSMP, OrangeRX, and harvested DX4e/DX5e/MLP4DSM serial TX modules:
+/// - Byte 0: header (`0x18` DSMX / `0x10` DSM2, `| 0x80` bind, `| 0x20` range check)
+/// - Byte 1: `model_id` (`rx_num & 0x3F`)
+/// - Bytes 2..14: 6 channels packed as big-endian 16-bit words `((ch & 0x07) << 10) | val_10bit`.
+pub fn pack_native_dsm_frame(
+    channels_us: &[u16; NUM_CHANNELS],
+    sub_proto: DsmSubProtocol,
+    model_id: u8,
+    binding: bool,
+    range_check: bool,
+    out: &mut [u8; 14],
+) {
+    let mut hdr = match sub_proto {
+        DsmSubProtocol::Dsmx11 | DsmSubProtocol::Dsmx22 => 0x18u8,
+        DsmSubProtocol::Dsm2_11 | DsmSubProtocol::Dsm2_22 => 0x10u8,
+    };
+    if binding {
+        hdr |= 0x80;
+    }
+    if range_check {
+        hdr |= 0x20;
+    }
+    out[0] = hdr;
+    out[1] = model_id & 0x3F;
+
+    for ch in 0..6 {
+        let us = channels_us[ch].clamp(988, 2012) as u32;
+        let val10 = ((us - 988) * 1023 / 1024).min(1023) as u16;
+        let word = ((ch as u16) << 10) | val10;
+        out[2 + ch * 2] = (word >> 8) as u8;
+        out[3 + ch * 2] = (word & 0xFF) as u8;
+    }
 }
 
 /// Format a 27-byte Multi v1.3+ DSM serial frame (100,000 baud 8E2):
@@ -206,17 +266,31 @@ impl Default for MultiRxParser {
 static mut MULTI_PARSER: MultiRxParser = MultiRxParser::new();
 static mut DSM_TELEMETRY: DsmTelemetry = DsmTelemetry {
     connected: false,
+    has_module_status: false,
+    fw_ver: [0; 4],
     fades_a: 0,
     fades_b: 0,
     frame_losses: 0,
     holds: 0,
     rx_voltage_mv: 0,
+    current_ma: 0,
+    capacity_mah: 0,
+    cell_min_mv: 0,
+    alt_m: 0,
+    alt_dm: 0,
+    vspeed_cms: 0,
+    has_vspeed: false,
+    rpm: 0,
+    temp_c_x10: 0,
     rssi_pct: 0,
 };
 static mut DSM_LINK_ENABLED: bool = false;
 static mut LAST_DSM_TX_MS: u32 = 0;
 static mut LAST_DSM_TELEM_MS: u32 = 0;
 static mut DSM_BINDING: bool = false;
+static mut DSM_BIND_START_MS: u32 = 0;
+static mut DSM_PREV_BIND: bool = false;
+static mut DSM_BIND_CONFIRMED: bool = false;
 static mut DSM_RANGE_CHECK: bool = false;
 
 pub fn set_enabled(enabled: bool) {
@@ -226,6 +300,9 @@ pub fn set_enabled(enabled: bool) {
             if !enabled {
                 DSM_TELEMETRY = DsmTelemetry::default();
                 MULTI_PARSER = MultiRxParser::new();
+                DSM_BIND_START_MS = 0;
+                DSM_PREV_BIND = false;
+                DSM_BIND_CONFIRMED = false;
             }
         }
     }
@@ -287,33 +364,199 @@ pub fn decode_flight_log(payload: &[u8; 16], telem: &mut DsmTelemetry) {
     }
 }
 
-/// Transmit periodic MULTI-Module DSM frames and forward pending configuration commands.
+/// Decode any 16-byte Spektrum X-Bus / Telemetry sensor frame into `DsmTelemetry`.
+/// Returns `true` if the sensor ID was recognized and decoded.
+pub fn decode_spektrum_sensor(frame: &[u8; 16], telem: &mut DsmTelemetry) -> bool {
+    match frame[0] {
+        TELEM_ID_FLIGHT_LOG | 0xFE => {
+            decode_flight_log(frame, telem);
+            true
+        }
+        // 0x12: Spektrum Altitude sensor (bytes 2..4 = signed 0.1 m BE)
+        TELEM_ID_ALTITUDE => {
+            let alt_dm = i16::from_be_bytes([frame[2], frame[3]]);
+            if alt_dm != 0x7FFF && alt_dm != -1 {
+                telem.connected = true;
+                telem.alt_dm = alt_dm;
+                telem.alt_m = alt_dm / 10;
+            }
+            true
+        }
+        // 0x40: Spektrum Variometer (bytes 2..4 = alt 0.1 m BE, bytes 4..6 = delta 250 ms in 0.1 m BE)
+        TELEM_ID_VARIO => {
+            telem.connected = true;
+            let alt_dm = i16::from_be_bytes([frame[2], frame[3]]);
+            if alt_dm != 0x7FFF {
+                telem.alt_dm = alt_dm;
+                telem.alt_m = alt_dm / 10;
+            }
+            let delta_250ms_dm = i16::from_be_bytes([frame[4], frame[5]]);
+            if delta_250ms_dm != 0x7FFF {
+                // 0.1 m per 250 ms = 0.4 m/s = 40 cm/s per count
+                telem.vspeed_cms = delta_250ms_dm.saturating_mul(40);
+                telem.has_vspeed = true;
+            }
+            true
+        }
+        // 0x20: Spektrum Avian / Smart ESC (RPM*10, Volts 0.01V, FET Temp 0.1C, Current 10mA)
+        TELEM_ID_ESC => {
+            telem.connected = true;
+            let rpm_raw = u16::from_be_bytes([frame[2], frame[3]]);
+            if rpm_raw != 0xFFFF {
+                telem.rpm = (rpm_raw as u32).saturating_mul(10);
+            }
+            let volts_raw = u16::from_be_bytes([frame[4], frame[5]]);
+            if volts_raw != 0xFFFF {
+                telem.rx_voltage_mv = volts_raw.saturating_mul(10);
+            }
+            let temp_raw = u16::from_be_bytes([frame[6], frame[7]]);
+            if temp_raw != 0xFFFF {
+                telem.temp_c_x10 = temp_raw.min(i16::MAX as u16) as i16;
+            }
+            let cur_raw = u16::from_be_bytes([frame[8], frame[9]]);
+            if cur_raw != 0xFFFF {
+                telem.current_ma = cur_raw.saturating_mul(10);
+            }
+            true
+        }
+        // 0x34: Spektrum 6S LiPo Monitor (6 x 16-bit LE/BE cell voltages in 10 mV units at bytes 2..14)
+        TELEM_ID_LIPO_MON => {
+            telem.connected = true;
+            let mut min_mv = u16::MAX;
+            let mut sum_mv = 0u32;
+            for i in 0..6 {
+                let raw = u16::from_le_bytes([frame[2 + i * 2], frame[3 + i * 2]]);
+                if raw > 0 && raw != 0x7FFF && raw != 0xFFFF {
+                    let mv = raw.saturating_mul(10);
+                    if (1000..=5000).contains(&mv) {
+                        if mv < min_mv {
+                            min_mv = mv;
+                        }
+                        sum_mv = sum_mv.saturating_add(mv as u32);
+                    }
+                }
+            }
+            if min_mv != u16::MAX {
+                telem.cell_min_mv = min_mv;
+                if sum_mv > 0 {
+                    telem.rx_voltage_mv = sum_mv.min(u16::MAX as u32) as u16;
+                }
+            }
+            true
+        }
+        // 0x42: Spektrum Smart Battery (temp °C, current mA, capacity mAh, min cell mV)
+        TELEM_ID_SMART_BATT => {
+            telem.connected = true;
+            let temp_c = frame[3] as i8 as i16;
+            if frame[3] != 0xFF {
+                telem.temp_c_x10 = temp_c.saturating_mul(10);
+            }
+            let cur_ma = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+            if cur_ma != 0xFFFF_FFFF {
+                telem.current_ma = cur_ma.min(u16::MAX as u32) as u16;
+            }
+            let cap_mah = u16::from_le_bytes([frame[8], frame[9]]);
+            if cap_mah != 0xFFFF {
+                telem.capacity_mah = cap_mah as u32;
+            }
+            let min_cell = u16::from_le_bytes([frame[10], frame[11]]);
+            if (1000..=5000).contains(&min_cell) {
+                telem.cell_min_mv = min_cell;
+            }
+            true
+        }
+        // 0x7E: Spektrum RPM / Volts / Temp sensor
+        TELEM_ID_RPM_VOLT_TEMP => {
+            telem.connected = true;
+            let period_us = u16::from_be_bytes([frame[2], frame[3]]);
+            if period_us > 0 && period_us != 0xFFFF {
+                telem.rpm = 120_000_000u32 / (period_us as u32);
+            }
+            let volts_raw = u16::from_be_bytes([frame[4], frame[5]]);
+            if volts_raw != 0xFFFF {
+                telem.rx_voltage_mv = volts_raw.saturating_mul(10);
+            }
+            let temp_f = i16::from_be_bytes([frame[6], frame[7]]);
+            if temp_f != 0x7FFF && temp_f != -1 {
+                telem.temp_c_x10 = ((temp_f as i32 - 32) * 50 / 9)
+                    .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Transmit periodic DSM frames (either 27-byte Multi v1.3+ `100k 8E2` or 14-byte Native `125k 8N1`)
+/// and forward pending Forward Programming configuration commands.
 pub fn update_link(
     now_ms: u32,
     channels: &[u16; NUM_CHANNELS],
     sub_proto: DsmSubProtocol,
     rx_num: u8,
     external_bay: bool,
+    native_serial: bool,
 ) {
     unsafe {
         if !DSM_LINK_ENABLED {
             return;
         }
 
-        // Frame interval: 11ms for DSMX11/DSM2_11, 22ms for DSMX22/DSM2_22
-        let interval = match sub_proto {
-            DsmSubProtocol::Dsmx11 | DsmSubProtocol::Dsm2_11 => 11,
-            DsmSubProtocol::Dsmx22 | DsmSubProtocol::Dsm2_22 => 22,
+        if DSM_BINDING && !DSM_PREV_BIND {
+            DSM_BIND_START_MS = now_ms.max(1);
+            DSM_BIND_CONFIRMED = false;
+        } else if !DSM_BINDING {
+            DSM_BIND_START_MS = 0;
+            DSM_BIND_CONFIRMED = false;
+        }
+        DSM_PREV_BIND = DSM_BINDING;
+
+        let binding = if DSM_BINDING {
+            if DSM_BIND_START_MS != 0 && now_ms.wrapping_sub(DSM_BIND_START_MS) >= 10_000 {
+                crate::rf::set_bind_mode(false);
+                DSM_BINDING = false;
+                DSM_BIND_START_MS = 0;
+                DSM_BIND_CONFIRMED = false;
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        // Frame interval: 22ms for native 125k DSM serial; 11ms or 22ms for MPM DSM
+        let interval = if native_serial {
+            22
+        } else {
+            match sub_proto {
+                DsmSubProtocol::Dsmx11 | DsmSubProtocol::Dsm2_11 => 11,
+                DsmSubProtocol::Dsmx22 | DsmSubProtocol::Dsm2_22 => 22,
+            }
         };
 
         if now_ms.wrapping_sub(LAST_DSM_TX_MS) >= interval {
             LAST_DSM_TX_MS = now_ms;
+            if native_serial {
+                let mut frame = [0u8; 14];
+                pack_native_dsm_frame(
+                    channels,
+                    sub_proto,
+                    rx_num,
+                    binding,
+                    DSM_RANGE_CHECK,
+                    &mut frame,
+                );
+                crate::uart::write_bytes(&frame);
+                return;
+            }
+
             let mut frame = [0u8; 27];
             pack_multi_dsm_frame(
                 channels,
                 sub_proto,
                 rx_num,
-                DSM_BINDING,
+                binding,
                 DSM_RANGE_CHECK,
                 external_bay,
                 &mut frame,
@@ -343,7 +586,7 @@ pub fn update_link(
 /// Timeout (ms) after which DSM telemetry is considered disconnected.
 const DSM_TELEM_TIMEOUT_MS: u32 = 2000;
 
-/// Poll incoming bytes from UART and parse `MULTI_TELEMETRY` frames.
+/// Poll incoming bytes from UART and parse `MULTI_TELEMETRY` frames (`0x01` status + `0x04` Spektrum).
 pub fn poll_telemetry(now_ms: u32) {
     unsafe {
         if !DSM_LINK_ENABLED {
@@ -352,24 +595,44 @@ pub fn poll_telemetry(now_ms: u32) {
 
         while let Some(b) = crate::uart::read_byte() {
             if let Some((pkt_type, len)) = MULTI_PARSER.feed_byte(b) {
-                // pkt_type == 0x04: Spektrum 16-byte telemetry frame
-                if pkt_type == 0x04 && len >= 16 {
-                    let mut telem_buf = [0u8; 16];
-                    telem_buf.copy_from_slice(&MULTI_PARSER.payload()[..16]);
-                    let sensor_id = telem_buf[0];
-
-                    if sensor_id == TELEM_ID_FLIGHT_LOG || sensor_id == 0xFE {
-                        decode_flight_log(&telem_buf, &mut DSM_TELEMETRY);
-                        LAST_DSM_TELEM_MS = now_ms;
-                    }
-                    #[cfg(feature = "dsm-fwd-prog")]
-                    {
-                        if sensor_id == TELEM_ID_FWD_PROG || sensor_id == TELEM_ID_TEXTGEN {
-                            DSM_TELEMETRY.connected = true;
-                            LAST_DSM_TELEM_MS = now_ms;
-                            get_config_engine().process_telem_frame(&telem_buf);
+                let payload = MULTI_PARSER.payload();
+                match pkt_type {
+                    // 0x01: MPM status packet (flags, fw_major, fw_minor, fw_rev, fw_patch)
+                    0x01 if !payload.is_empty() => {
+                        DSM_TELEMETRY.has_module_status = true;
+                        if len >= 5 {
+                            DSM_TELEMETRY.fw_ver =
+                                [payload[1], payload[2], payload[3], payload[4]];
+                        }
+                        let in_bind = (payload[0] & 0x08) != 0;
+                        if in_bind && DSM_BIND_START_MS != 0 && DSM_BINDING {
+                            DSM_BIND_CONFIRMED = true;
+                        } else if !in_bind && DSM_BIND_CONFIRMED && DSM_BINDING {
+                            crate::rf::set_bind_mode(false);
+                            DSM_BINDING = false;
+                            DSM_BIND_CONFIRMED = false;
                         }
                     }
+                    // 0x04: Spektrum 16-byte telemetry frame (raw 16 B or 2-byte MPM header + 16 B)
+                    0x04 if len >= 16 => {
+                        let off = if len >= 18 { 2 } else { 0 };
+                        let mut telem_buf = [0u8; 16];
+                        telem_buf.copy_from_slice(&payload[off..off + 16]);
+                        let sensor_id = telem_buf[0];
+
+                        if decode_spektrum_sensor(&telem_buf, &mut DSM_TELEMETRY) {
+                            LAST_DSM_TELEM_MS = now_ms;
+                        }
+                        #[cfg(feature = "dsm-fwd-prog")]
+                        {
+                            if sensor_id == TELEM_ID_FWD_PROG || sensor_id == TELEM_ID_TEXTGEN {
+                                DSM_TELEMETRY.connected = true;
+                                LAST_DSM_TELEM_MS = now_ms;
+                                get_config_engine().process_telem_frame(&telem_buf);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -832,5 +1095,120 @@ mod tests {
         engine.navigate_back();
         assert_eq!(engine.tx_pending_cmd, Some([0x09, 0x11, 0, 5, 0, 0, 0, 0]));
         assert_eq!(engine.line_count, 0);
+    }
+
+    #[test]
+    fn test_pack_native_dsm_125k_frame() {
+        let mut chs = [1500u16; NUM_CHANNELS];
+        chs[0] = 988; // min -> 0
+        chs[1] = 1500; // center -> ~511
+        chs[2] = 2012; // max -> 1023
+
+        let mut out = [0u8; 14];
+        pack_native_dsm_frame(&chs, DsmSubProtocol::Dsmx22, 9, true, true, &mut out);
+
+        assert_eq!(out[0], 0x18 | 0x80 | 0x20); // DSMX + bind + range check
+        assert_eq!(out[1], 9); // model ID
+        // CH0: id=0, val=0
+        assert_eq!(u16::from_be_bytes([out[2], out[3]]), 0);
+        // CH1: id=1, val~511
+        let w1 = u16::from_be_bytes([out[4], out[5]]);
+        assert_eq!(w1 >> 10, 1);
+        assert!((508..=514).contains(&(w1 & 0x03FF)));
+        // CH2: id=2, val=1023
+        let w2 = u16::from_be_bytes([out[6], out[7]]);
+        assert_eq!(w2 >> 10, 2);
+        assert_eq!(w2 & 0x03FF, 1023);
+
+        // DSM2 header without bind/range
+        pack_native_dsm_frame(&chs, DsmSubProtocol::Dsm2_22, 3, false, false, &mut out);
+        assert_eq!(out[0], 0x10);
+        assert_eq!(out[1], 3);
+    }
+
+    #[test]
+    fn test_decode_spektrum_sensors_full_suite() {
+        let mut telem = DsmTelemetry::default();
+
+        // 1. Variometer (0x40): alt = 142.5 m (1425 dm), delta_250ms = +3 (0.3m/0.25s = +120 cm/s)
+        let mut vario = [0xFFu8; 16];
+        vario[0] = TELEM_ID_VARIO;
+        vario[2..4].copy_from_slice(&1425i16.to_be_bytes());
+        vario[4..6].copy_from_slice(&3i16.to_be_bytes());
+        assert!(decode_spektrum_sensor(&vario, &mut telem));
+        assert_eq!(telem.alt_dm, 1425);
+        assert_eq!(telem.alt_m, 142);
+        assert_eq!(telem.vspeed_cms, 120);
+        assert!(telem.has_vspeed);
+
+        // 2. ESC (0x20): RPM=850*10=8500, Volts=1180 (11.80V -> 11800 mV), Temp=452 (45.2 C), Cur=2450 (24.50 A)
+        let mut esc = [0xFFu8; 16];
+        esc[0] = TELEM_ID_ESC;
+        esc[2..4].copy_from_slice(&850u16.to_be_bytes());
+        esc[4..6].copy_from_slice(&1180u16.to_be_bytes());
+        esc[6..8].copy_from_slice(&452u16.to_be_bytes());
+        esc[8..10].copy_from_slice(&2450u16.to_be_bytes());
+        assert!(decode_spektrum_sensor(&esc, &mut telem));
+        assert_eq!(telem.rpm, 8500);
+        assert_eq!(telem.rx_voltage_mv, 11800);
+        assert_eq!(telem.temp_c_x10, 452);
+        assert_eq!(telem.current_ma, 24500);
+
+        // 3. Smart Battery (0x42): temp=28 C, cur=12500 mA, cap=640 mAh, min_cell=3780 mV
+        let mut sb = [0xFFu8; 16];
+        sb[0] = TELEM_ID_SMART_BATT;
+        sb[3] = 28;
+        sb[4..8].copy_from_slice(&12500u32.to_le_bytes());
+        sb[8..10].copy_from_slice(&640u16.to_le_bytes());
+        sb[10..12].copy_from_slice(&3780u16.to_le_bytes());
+        assert!(decode_spektrum_sensor(&sb, &mut telem));
+        assert_eq!(telem.temp_c_x10, 280);
+        assert_eq!(telem.current_ma, 12500);
+        assert_eq!(telem.capacity_mah, 640);
+        assert_eq!(telem.cell_min_mv, 3780);
+
+        // 4. RPM/Volts/Temp (0x7E): period=10000 us -> 12000 RPM, volts=510 (5100 mV), temp=68 F (20.0 C = 200)
+        let mut rvt = [0xFFu8; 16];
+        rvt[0] = TELEM_ID_RPM_VOLT_TEMP;
+        rvt[2..4].copy_from_slice(&10_000u16.to_be_bytes());
+        rvt[4..6].copy_from_slice(&510u16.to_be_bytes());
+        rvt[6..8].copy_from_slice(&68i16.to_be_bytes());
+        assert!(decode_spektrum_sensor(&rvt, &mut telem));
+        assert_eq!(telem.rpm, 12_000);
+        assert_eq!(telem.rx_voltage_mv, 5100);
+        assert_eq!(telem.temp_c_x10, 200);
+    }
+
+    #[test]
+    fn test_dsm_mpm_status_and_18byte_prefix_telemetry() {
+        set_enabled(false);
+        set_enabled(true);
+        crate::uart::mock::clear();
+
+        // 1. MPM 0x01 status packet: flags=0x07, fw=1.3.4.0
+        crate::uart::mock::push_rx_bytes(&[b'M', b'P', 0x01, 5, 0x07, 1, 3, 4, 0]);
+        poll_telemetry(100);
+        let t = get_telemetry();
+        assert!(t.has_module_status);
+        assert_eq!(t.fw_ver, [1, 3, 4, 0]);
+
+        // 2. 18-byte MPM 0x04 packet (2-byte RSSI/LQI prefix + 16-byte Altitude 0x12 = 95.0 m)
+        let mut pkt = [0xFFu8; 22];
+        pkt[0] = b'M';
+        pkt[1] = b'P';
+        pkt[2] = 0x04;
+        pkt[3] = 18;
+        pkt[4] = 80; // MPM prefix RSSI
+        pkt[5] = 0;  // MPM prefix flags
+        pkt[6] = TELEM_ID_ALTITUDE;
+        pkt[7] = 0x00;
+        pkt[8..10].copy_from_slice(&950i16.to_be_bytes());
+        crate::uart::mock::push_rx_bytes(&pkt);
+        poll_telemetry(200);
+        let t2 = get_telemetry();
+        assert!(t2.connected);
+        assert_eq!(t2.alt_dm, 950);
+        assert_eq!(t2.alt_m, 95);
+        set_enabled(false);
     }
 }
