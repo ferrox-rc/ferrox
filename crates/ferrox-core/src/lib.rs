@@ -49,7 +49,7 @@ pub mod curve;
 pub mod display;
 #[cfg(feature = "rf-dsm")]
 pub mod dsm;
-#[cfg(any(feature = "voice-audio", test))]
+#[cfg(any(feature = "voice-audio", feature = "sd-logging", test))]
 pub mod fat;
 pub mod hal;
 pub mod input;

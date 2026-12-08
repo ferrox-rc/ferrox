@@ -217,7 +217,7 @@ pub fn start(target: PassthroughTarget, current_usb_mode: u8, now_ms: u32) {
         let mode = UsbMode::from_u8(current_usb_mode);
         if mode != UsbMode::Serial && mode != UsbMode::Composite {
             STATE.changed_usb_mode = true;
-            usb::init(UsbMode::Serial as u8);
+            usb::request_init(UsbMode::Serial as u8);
         } else {
             STATE.changed_usb_mode = false;
         }

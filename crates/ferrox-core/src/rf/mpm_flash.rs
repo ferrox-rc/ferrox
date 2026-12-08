@@ -122,6 +122,14 @@ impl HardwareStkTransport {
         let external = !matches!(target, FlashTarget::InternalMulti);
         let sport = matches!(target, FlashTarget::ExternalSport);
 
+        // 0. Silence all RF engines so background hooks (e.g. mpm::pump_if_due during SD reads)
+        // cannot inject RC frames into the 57600 8N1 STK500v1 bootloader stream.
+        crate::rf::set_silenced(true);
+        crate::rf::mpm::set_enabled(false);
+        crate::crsf::set_enabled(false, 0, false);
+        #[cfg(feature = "rf-dsm")]
+        crate::dsm::set_enabled(false);
+
         // 1. Clean power-off for 100 ms with BOOTCMD low (normal Multi-Module STK500 boot)
         crate::uart::configure_passthrough(false, external, sport, 57_600, SerialFraming::Format8N1);
         crate::uart::set_internal_boot_pin(false);
@@ -143,6 +151,7 @@ impl HardwareStkTransport {
         crate::uart::set_module_power(false);
         crate::uart::set_internal_boot_pin(false);
         crate::uart::invalidate_route_cache();
+        crate::rf::set_silenced(false);
     }
 }
 
@@ -158,6 +167,7 @@ impl StkTransport for HardwareStkTransport {
         // Chunk writes so both F4 (polled) and F0 (64B DMA) stay within buffer bounds
         for chunk in data.chunks(64) {
             crate::uart::write_bytes(chunk);
+            crate::watchdog::feed();
         }
     }
 
@@ -175,7 +185,11 @@ impl StkTransport for HardwareStkTransport {
     }
 
     fn clear_rx(&mut self) {
-        while crate::uart::read_byte().is_some() {}
+        for _ in 0..512 {
+            if crate::uart::read_byte().is_none() {
+                break;
+            }
+        }
     }
 
     fn delay_ms(&mut self, ms: u32) {

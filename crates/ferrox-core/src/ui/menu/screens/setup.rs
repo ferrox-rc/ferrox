@@ -917,6 +917,13 @@ pub fn update_rx_setup(
         _ => 1,
     };
 
+    if ctrl.selected_item >= item_count {
+        ctrl.selected_item = item_count.saturating_sub(1);
+    }
+    if ctrl.scroll_offset > ctrl.selected_item {
+        ctrl.scroll_offset = ctrl.selected_item;
+    }
+
     if keys.cancel {
         if ctrl.editing {
             ctrl.editing = false;
@@ -928,7 +935,6 @@ pub fn update_rx_setup(
             storage.active_model.set_mpm_range_check(false);
             crate::rf::set_rf_power(storage.active_model.rf_power);
             crate::rf::set_bind_mode(false);
-            storage::save_active_model(storage);
             buzzer.click();
             return;
         }

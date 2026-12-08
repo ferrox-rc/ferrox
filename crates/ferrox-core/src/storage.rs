@@ -1650,8 +1650,8 @@ impl RadioStorage {
             m.rf_protocol = crate::board::ActiveBoard::DEFAULT_PROTOCOL as u8;
         }
         m.rf_module_target &= 0x03;
-        if m.dsm_sub_proto > 3 {
-            m.dsm_sub_proto = 0;
+        if (m.dsm_sub_proto & 0x7F) > 3 {
+            m.dsm_sub_proto &= 0x80;
         }
         if m.crsf_baud > 4 {
             m.crsf_baud = 2;
@@ -1698,6 +1698,13 @@ impl RadioStorage {
         for addr in m.multiswitch_addresses.iter_mut() {
             if *addr < -1 || *addr > 255 {
                 *addr = -1;
+            }
+        }
+        for slot in m.multiswitch_labels.iter_mut() {
+            for lbl in slot.iter_mut() {
+                if *lbl >= 32 {
+                    *lbl = 0;
+                }
             }
         }
         if m.thr_curve_pts != 5 && m.thr_curve_pts != 7 && m.thr_curve_pts != 9 {
@@ -1748,7 +1755,11 @@ impl RadioStorage {
         if m.servo_rate_hz < 50 || m.servo_rate_hz > 400 {
             m.servo_rate_hz = 50;
         }
-        if m.rx_out_mode > 1 {
+        let max_out_mode = match m.rf_protocol {
+            2 | 4 => 7, // CC2500 / MPM sub-protocol index (0..=7)
+            _ => 1,     // AFHDS 2A PWM (0) / PPM (1)
+        };
+        if m.rx_out_mode > max_out_mode {
             m.rx_out_mode = 0;
         }
         let max_serial_proto = match m.rf_protocol {
@@ -2719,6 +2730,30 @@ mod tests {
         assert_eq!(storage.active_model.rf_module_target(), 0);
         assert_eq!(storage.active_model.mpm_rx_num(), 12);
         assert!(storage.active_model.mpm_range_check());
+
+        // Native DSM serial flag (bit 7 = 0x80) must survive sanitize, while invalid low bits reset
+        storage.active_model.dsm_sub_proto = 0x80 | 2;
+        storage.sanitize();
+        assert_eq!(storage.active_model.dsm_sub_proto, 0x82);
+        storage.active_model.dsm_sub_proto = 0x80 | 7;
+        storage.sanitize();
+        assert_eq!(storage.active_model.dsm_sub_proto, 0x80);
+
+        // MPM/CC2500 sub-protocol index in rx_out_mode (0..=7) must survive sanitize
+        storage.active_model.rf_protocol = 4; // Mpm
+        storage.active_model.rx_out_mode = 5;
+        storage.sanitize();
+        assert_eq!(storage.active_model.rx_out_mode, 5);
+        storage.active_model.rx_out_mode = 8;
+        storage.sanitize();
+        assert_eq!(storage.active_model.rx_out_mode, 0);
+
+        // MultiSwitch preset label IDs >= 32 reset to 0 (AUTO)
+        storage.active_model.multiswitch_labels[0][0] = 31;
+        storage.active_model.multiswitch_labels[0][1] = 32;
+        storage.sanitize();
+        assert_eq!(storage.active_model.multiswitch_labels[0][0], 31);
+        assert_eq!(storage.active_model.multiswitch_labels[0][1], 0);
 
         // Out-of-range protocol / sub-protocol reset safely
         storage.active_model.rf_protocol = 99;
