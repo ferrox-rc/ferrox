@@ -4,12 +4,11 @@
 
 #![allow(static_mut_refs, dead_code)]
 
-use ferrox_core::hal::UsbDriver;
+use ferrox_core::hal::{UsbDriver, UsbLineCoding};
 use ferrox_core::input::Switches;
 use ferrox_core::rf::afhds2a::TelemetryData;
 use ferrox_core::usb::descriptors::{
     config_descriptor, device_descriptor, string_descriptor, CDC_PACKET_SIZE, CONTROL_PACKET_SIZE,
-    LINE_CODING_DEFAULT,
 };
 use ferrox_core::usb::hid;
 use ferrox_core::usb::serial::{ResetAction, SerialHandler};
@@ -57,6 +56,16 @@ static mut CONTROL_DATA: [u8; 128] = [0; 128];
 static mut CONTROL_DATA_LEN: usize = 0;
 static mut CONTROL_DATA_POS: usize = 0;
 static mut CONTROL_ZLP: bool = false;
+static mut PENDING_SET_LINE_CODING: bool = false;
+
+static mut CURRENT_LINE_CODING: UsbLineCoding = UsbLineCoding::DEFAULT;
+static mut LINE_CODING_CHANGED: bool = false;
+static mut PASSTHROUGH_ACTIVE: bool = false;
+
+const PT_RX_CAP: usize = 256;
+static mut PT_RX_BUF: [u8; PT_RX_CAP] = [0; PT_RX_CAP];
+static mut PT_RX_HEAD: usize = 0;
+static mut PT_RX_TAIL: usize = 0;
 
 static mut LAST_REPORT: [u8; hid::REPORT_SIZE] = [0; hid::REPORT_SIZE];
 static mut LAST_HID_POLL_MS: u32 = 0;
@@ -383,6 +392,64 @@ impl UsbDriver for Stm32f0UsbDriver {
     fn is_sim_mode(&self) -> bool {
         unsafe { CURRENT_MODE == UsbMode::Joystick && CONFIG_VALUE != 0 }
     }
+
+    fn is_configured(&self) -> bool {
+        unsafe { CONFIG_VALUE != 0 }
+    }
+
+    fn set_passthrough_mode(&mut self, enabled: bool) {
+        cortex_m::interrupt::free(|_| unsafe {
+            PASSTHROUGH_ACTIVE = enabled;
+            PT_RX_HEAD = 0;
+            PT_RX_TAIL = 0;
+        });
+    }
+
+    fn current_line_coding(&self) -> UsbLineCoding {
+        cortex_m::interrupt::free(|_| unsafe { CURRENT_LINE_CODING })
+    }
+
+    fn take_line_coding_changed(&mut self) -> Option<UsbLineCoding> {
+        cortex_m::interrupt::free(|_| unsafe {
+            if LINE_CODING_CHANGED {
+                LINE_CODING_CHANGED = false;
+                Some(CURRENT_LINE_CODING)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn read_raw(&mut self, buf: &mut [u8]) -> usize {
+        cortex_m::interrupt::free(|_| unsafe {
+            let mut n = 0usize;
+            while n < buf.len() && PT_RX_TAIL != PT_RX_HEAD {
+                buf[n] = PT_RX_BUF[PT_RX_TAIL];
+                PT_RX_TAIL = (PT_RX_TAIL + 1) % PT_RX_CAP;
+                n += 1;
+            }
+            n
+        })
+    }
+
+    fn write_raw(&mut self, data: &[u8]) -> usize {
+        if data.is_empty() {
+            return 0;
+        }
+        cortex_m::interrupt::free(|_| unsafe {
+            if CONFIG_VALUE == 0 {
+                return 0;
+            }
+            let reg = ep_read(2);
+            if ((reg >> 4) & 0x03) == STAT_NAK {
+                let len = data.len().min(CDC_PACKET_SIZE);
+                ep_send(2, EP2_TX_OFF, &data[..len]);
+                len
+            } else {
+                0
+            }
+        })
+    }
 }
 
 #[interrupt]
@@ -456,7 +523,17 @@ unsafe fn on_endpoint_ctr(ep_id: u8) {
             let mut buf = [0u8; CDC_PACKET_SIZE];
             let len = rx_count.min(CDC_PACKET_SIZE);
             pma_read(rx_off, &mut buf[..len]);
-            SERIAL_HANDLER.push_rx(&buf[..len]);
+            if PASSTHROUGH_ACTIVE {
+                for &b in &buf[..len] {
+                    let next = (PT_RX_HEAD + 1) % PT_RX_CAP;
+                    if next != PT_RX_TAIL {
+                        PT_RX_BUF[PT_RX_HEAD] = b;
+                        PT_RX_HEAD = next;
+                    }
+                }
+            } else {
+                SERIAL_HANDLER.push_rx(&buf[..len]);
+            }
             ep_set_stat_rx(2, STAT_VALID);
         }
     }
@@ -471,6 +548,7 @@ unsafe fn on_endpoint_ctr(ep_id: u8) {
 
 unsafe fn on_ep0_rx(is_setup: bool, data: &[u8]) {
     if is_setup {
+        PENDING_SET_LINE_CODING = false;
         if data.len() < 8 {
             ep0_stall();
             return;
@@ -492,6 +570,13 @@ unsafe fn on_ep0_rx(is_setup: bool, data: &[u8]) {
     } else {
         match CONTROL_STAGE {
             ControlStage::DataOut => {
+                if PENDING_SET_LINE_CODING && data.len() >= 7 {
+                    let mut raw = [0u8; 7];
+                    raw.copy_from_slice(&data[..7]);
+                    CURRENT_LINE_CODING = UsbLineCoding::from_bytes(&raw);
+                    LINE_CODING_CHANGED = true;
+                }
+                PENDING_SET_LINE_CODING = false;
                 ep0_send_zlp();
             }
             ControlStage::StatusOut => {
@@ -575,13 +660,15 @@ unsafe fn handle_class_request(
     if (bm_request_type & 0x80) != 0 {
         match b_request {
             0x21 => {
-                ep0_start_in(&LINE_CODING_DEFAULT, w_length);
+                let bytes = CURRENT_LINE_CODING.to_bytes();
+                ep0_start_in(&bytes, w_length);
             }
             _ => ep0_stall(),
         }
     } else {
         match b_request {
             0x20 => {
+                PENDING_SET_LINE_CODING = true;
                 ep0_expect_out(ControlStage::DataOut);
             }
             0x22 => {

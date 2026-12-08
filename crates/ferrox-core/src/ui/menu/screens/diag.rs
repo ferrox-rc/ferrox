@@ -252,6 +252,8 @@ pub fn update_diag_anas(
             let fmt_str = match route.framing {
                 crate::hal::SerialFraming::Format8N1 => "8N1",
                 crate::hal::SerialFraming::Format8E2 => "8E2",
+                crate::hal::SerialFraming::Format8E1 => "8E1",
+                crate::hal::SerialFraming::Format8O1 => "8O1",
             };
             let pol_str = if route.tx_inverted { "INV" } else { "NRM" };
             lcd.draw_str_4x6(2, 31, "FRAME:", false);

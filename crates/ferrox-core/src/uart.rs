@@ -126,6 +126,8 @@ pub fn configure_route(enabled: bool, cfg: SerialRouteConfig) {
     let framing_code = match cfg.framing {
         SerialFraming::Format8N1 => 0u8,
         SerialFraming::Format8E2 => 1u8,
+        SerialFraming::Format8E1 => 2u8,
+        SerialFraming::Format8O1 => 3u8,
     };
     let duplex_code = match cfg.duplex {
         SerialDuplex::FullDuplex => 0u8,
@@ -158,10 +160,48 @@ pub fn configure_route(enabled: bool, cfg: SerialRouteConfig) {
     }
 }
 
+/// Invalidate cached RF route state so the next `configure_route` always re-applies hardware settings.
+pub fn invalidate_route_cache() {
+    ROUTE_CONFIGURED.store(false, Ordering::Relaxed);
+}
+
+/// Configure target UART directly for USB-UART serial passthrough (arbitrary baud + framing).
+pub fn configure_passthrough(
+    enabled: bool,
+    external_bay: bool,
+    half_duplex_sport: bool,
+    baud_rate: u32,
+    framing: SerialFraming,
+) {
+    ROUTE_CONFIGURED.store(false, Ordering::Relaxed);
+    HALF_DUPLEX_ACTIVE.store(half_duplex_sport, Ordering::Relaxed);
+    if let Some(ref mut p) = unsafe { SERIAL_PORT.as_mut() } {
+        p.configure_passthrough(enabled, external_bay, half_duplex_sport, baud_rate, framing);
+    }
+}
+
+/// Drive the internal RF bootloader pin (`INT_RF_BOOTCMD`), if wired on this board.
+pub fn set_internal_boot_pin(high: bool) {
+    if let Some(ref mut p) = unsafe { SERIAL_PORT.as_mut() } {
+        p.set_internal_boot_pin(high);
+    }
+}
+
+/// Returns `true` if this board has a wired internal RF bootloader pin (`INT_RF_BOOTCMD`).
+pub fn has_internal_boot_pin() -> bool {
+    if let Some(p) = unsafe { SERIAL_PORT.as_ref() } {
+        p.has_internal_boot_pin()
+    } else {
+        false
+    }
+}
+
 /// Return the currently configured [`SerialRouteConfig`] for diagnostics display.
 pub fn active_route() -> SerialRouteConfig {
     let framing = match LAST_ROUTE_FRAMING.load(Ordering::Relaxed) {
         1 => SerialFraming::Format8E2,
+        2 => SerialFraming::Format8E1,
+        3 => SerialFraming::Format8O1,
         _ => SerialFraming::Format8N1,
     };
     let duplex = match LAST_ROUTE_DUPLEX.load(Ordering::Relaxed) {
@@ -303,7 +343,7 @@ pub fn encode_softserial_pulses(bytes: &[u8], framing: SerialFraming, out: &mut 
         // so DMA TC -> TIM8 update ISR always has >= 17 us of clean idle margin.
         let stop_ticks = match framing {
             SerialFraming::Format8E2 => 2 * SOFT_SERIAL_BITLEN,
-            SerialFraming::Format8N1 => {
+            SerialFraming::Format8N1 | SerialFraming::Format8E1 | SerialFraming::Format8O1 => {
                 if bi == last_i {
                     2 * SOFT_SERIAL_BITLEN
                 } else {
@@ -524,7 +564,9 @@ mod tests {
                         assert_eq!(parity_one, (byte.count_ones() % 2) == 1);
                         assert!(!bits[10] && !bits[11], "two stop bits must be LOW");
                     }
-                    SerialFraming::Format8N1 => {
+                    SerialFraming::Format8N1
+                    | SerialFraming::Format8E1
+                    | SerialFraming::Format8O1 => {
                         assert_eq!(nbits, 11); // 1 start + 8 data + 2 trailing stop bits
                         assert!(!bits[9] && !bits[10], "stop bits must be LOW");
                     }

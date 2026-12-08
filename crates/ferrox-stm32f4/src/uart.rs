@@ -146,6 +146,154 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         }
     }
 
+    #[inline(always)]
+    const fn framing_cr_bits(framing: SerialFraming) -> (u32, u32) {
+        match framing {
+            SerialFraming::Format8N1 => (0u32, 0u32),
+            SerialFraming::Format8E2 => (
+                (1 << 12) | (1 << 10), // M=1 (9-bit), PCE=1 (even parity)
+                0x02 << 12,            // STOP=2 (2 stop bits)
+            ),
+            SerialFraming::Format8E1 => (
+                (1 << 12) | (1 << 10), // M=1 (9-bit), PCE=1, PS=0 (even parity)
+                0u32,                  // STOP=0 (1 stop bit)
+            ),
+            SerialFraming::Format8O1 => (
+                (1 << 12) | (1 << 10) | (1 << 9), // M=1 (9-bit), PCE=1, PS=1 (odd parity)
+                0u32,                             // STOP=0 (1 stop bit)
+            ),
+        }
+    }
+
+    fn apply_passthrough_config(
+        &mut self,
+        enabled: bool,
+        external_bay: bool,
+        half_duplex_sport: bool,
+        baud_rate: u32,
+        framing: SerialFraming,
+    ) {
+        self.route = u8::from(external_bay);
+        self.last_half_duplex = half_duplex_sport;
+        self.tx_inverted = false;
+        self.framing = framing;
+        self.last_cfg = None;
+
+        let usart1 = unsafe { &*pac::USART1::ptr() };
+        let usart2 = unsafe { &*pac::USART2::ptr() };
+        let usart6 = unsafe { &*pac::USART6::ptr() };
+        let dma2 = unsafe { &*pac::DMA2::ptr() };
+
+        unsafe {
+            Self::stop_tim8_softserial();
+            cortex_m::peripheral::NVIC::mask(pac::Interrupt::USART2);
+            cortex_m::peripheral::NVIC::unpend(pac::Interrupt::USART2);
+            USART2_RX_HEAD.store(0, Ordering::Release);
+            USART2_RX_TAIL.store(0, Ordering::Release);
+            usart1.cr1.write(|w| w.bits(0));
+            usart2.cr1.write(|w| w.bits(0));
+            usart6.cr1.write(|w| w.bits(0));
+            dma2.st[2].cr.write(|w| w.bits(0));
+            dma2.st[1].cr.write(|w| w.bits(0));
+        }
+        Self::set_sport_dir_rx();
+
+        if !enabled {
+            self.active = false;
+            return;
+        }
+
+        let baud = baud_rate.clamp(9_600, 2_000_000);
+        let brr_apb2 = ((84_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let brr_apb1 = ((42_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (cr1_extra, cr2_extra) = Self::framing_cr_bits(framing);
+
+        let mode = if !external_bay {
+            BusMode::InternalUsart1
+        } else if half_duplex_sport {
+            BusMode::ExternalSportUsart2
+        } else {
+            BusMode::ExternalFullUsart6
+        };
+        self.bus_mode = mode;
+
+        unsafe {
+            match mode {
+                BusMode::InternalUsart1 => {
+                    usart1.cr2.write(|w| w.bits(cr2_extra));
+                    usart1.cr3.write(|w| w.bits(1 << 6)); // DMAR, full-duplex
+                    usart1.brr.write(|w| w.bits(brr_apb2));
+
+                    let stream2 = &dma2.st[2];
+                    let mut dma_timeout = 50_000u32;
+                    while (stream2.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                        dma_timeout -= 1;
+                    }
+                    dma2.lifcr.write(|w| w.bits(0x3D << 16));
+                    stream2
+                        .par
+                        .write(|w| w.bits(core::ptr::addr_of!(usart1.dr) as u32));
+                    stream2
+                        .m0ar
+                        .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
+                    stream2.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream2.cr.write(|w| {
+                        w.bits((4 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
+                    });
+
+                    RX_TAIL = 0;
+                    usart1
+                        .cr1
+                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                }
+                BusMode::ExternalSportUsart2 => {
+                    usart2.cr2.write(|w| w.bits(cr2_extra));
+                    usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
+                    usart2.brr.write(|w| w.bits(brr_apb1));
+                    let _ = usart2.sr.read().bits();
+                    let _ = usart2.dr.read().bits();
+                    usart2.cr1.write(|w| {
+                        w.bits((1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra)
+                    });
+                    let mut cp = cortex_m::peripheral::Peripherals::steal();
+                    cp.NVIC.set_priority(pac::Interrupt::USART2, 0x30);
+                    cortex_m::peripheral::NVIC::unpend(pac::Interrupt::USART2);
+                    cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USART2);
+                }
+                BusMode::ExternalFullUsart6 => {
+                    Self::set_pc6_af(8);
+                    usart6.cr2.write(|w| w.bits(cr2_extra));
+                    usart6.cr3.write(|w| w.bits(1 << 6)); // DMAR
+                    usart6.brr.write(|w| w.bits(brr_apb2));
+
+                    let stream1 = &dma2.st[1];
+                    let mut dma_timeout = 50_000u32;
+                    while (stream1.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                        dma_timeout -= 1;
+                    }
+                    dma2.lifcr.write(|w| w.bits(0x3D << 6));
+                    stream1
+                        .par
+                        .write(|w| w.bits(core::ptr::addr_of!(usart6.dr) as u32));
+                    stream1
+                        .m0ar
+                        .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
+                    stream1.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream1.cr.write(|w| {
+                        w.bits((5 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
+                    });
+
+                    RX_TAIL = 0;
+                    usart6
+                        .cr1
+                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                }
+                BusMode::ExternalSplitMpm => {}
+            }
+        }
+        self.active = true;
+    }
+
     fn apply_route_config(
         &mut self,
         enabled: bool,
@@ -198,13 +346,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             7 => (672, 336), // 125000 baud (Native DSM serial TX, exact 0.00% error)
             _ => (210, 105), // fallback 400k
         };
-        let (cr1_extra, cr2_extra) = match cfg.framing {
-            SerialFraming::Format8N1 => (0u32, 0u32),
-            SerialFraming::Format8E2 => (
-                (1 << 12) | (1 << 10), // M=1 (9-bit), PCE=1 (even parity)
-                0x02 << 12,            // STOP=2 (2 stop bits)
-            ),
-        };
+        let (cr1_extra, cr2_extra) = Self::framing_cr_bits(cfg.framing);
 
         let mode = Self::bus_mode_from_route(cfg);
         self.bus_mode = mode;
@@ -604,6 +746,31 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
         }
         self.apply_route_config(enabled, cfg);
         self.set_module_power(enabled);
+    }
+
+    fn configure_passthrough(
+        &mut self,
+        enabled: bool,
+        external_bay: bool,
+        half_duplex_sport: bool,
+        baud_rate: u32,
+        framing: SerialFraming,
+    ) {
+        self.apply_passthrough_config(enabled, external_bay, half_duplex_sport, baud_rate, framing);
+    }
+
+    fn set_internal_boot_pin(&mut self, high: bool) {
+        if let Some(boot) = H::INT_RF_BOOTCMD {
+            if high {
+                boot.set_high();
+            } else {
+                boot.set_low();
+            }
+        }
+    }
+
+    fn has_internal_boot_pin(&self) -> bool {
+        H::INT_RF_BOOTCMD.is_some()
     }
 
     fn set_module_power(&mut self, enabled: bool) {

@@ -73,6 +73,7 @@ impl BoardProfile for I6xSpec {
         RadioSetupItem::LcdContrast,
         RadioSetupItem::BatteryWarn,
         RadioSetupItem::UsbMode,
+        RadioSetupItem::UsbPassthrough,
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::StickMode,
         RadioSetupItem::GimbalType,

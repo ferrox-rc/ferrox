@@ -39,6 +39,8 @@ pub enum MenuState {
     OutputEdit,
     RadioSetup,
     HardwareSetup,
+    UsbPassthrough,
+    MultiFlash,
     InputSetup,
     TelemSetup,
     VarioSetup,
@@ -159,6 +161,9 @@ impl MenuController {
 
     /// Close the menu immediately and return to the flight dashboard.
     pub fn close(&mut self, buzzer: &mut Buzzer) {
+        if crate::usb::passthrough::is_active() {
+            crate::usb::passthrough::stop();
+        }
         if self.state != MenuState::Closed {
             self.state = MenuState::Closed;
             self.editing = false;
@@ -499,6 +504,18 @@ impl MenuController {
             }
             MenuState::HardwareSetup => {
                 screens::setup::update_hardware_setup(self, lcd, &nav_keys, storage, buzzer);
+            }
+            MenuState::UsbPassthrough => {
+                screens::setup::update_usb_passthrough(self, lcd, &nav_keys, storage, buzzer);
+            }
+            MenuState::MultiFlash => {
+                #[cfg(any(feature = "sd-logging", test))]
+                screens::setup::update_multi_flash(self, lcd, &nav_keys, buzzer);
+                #[cfg(not(any(feature = "sd-logging", test)))]
+                {
+                    let _ = (lcd, &nav_keys, buzzer);
+                    self.state = MenuState::RadioSetup;
+                }
             }
             MenuState::InputSetup => {
                 screens::setup::update_input_setup(self, lcd, &nav_keys, storage, buzzer);

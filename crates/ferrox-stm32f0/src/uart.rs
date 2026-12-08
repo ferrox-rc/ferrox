@@ -1,8 +1,18 @@
 //! Hardware USART drivers for CRSF / ExpressLRS on STM32F072.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use ferrox_core::hal::SerialPort;
+use ferrox_core::hal::{SerialFraming, SerialPort};
 use stm32f0xx_hal::pac::{self, interrupt};
+
+#[inline(always)]
+const fn f0_framing_cr_bits(framing: SerialFraming) -> (u32, u32) {
+    match framing {
+        SerialFraming::Format8N1 => (0u32, 0u32),
+        SerialFraming::Format8E2 => ((1 << 12) | (1 << 10), 2 << 12),
+        SerialFraming::Format8E1 => ((1 << 12) | (1 << 10), 0u32),
+        SerialFraming::Format8O1 => ((1 << 12) | (1 << 10) | (1 << 9), 0u32),
+    }
+}
 
 const RX_BUF_SIZE: usize = 256;
 const TX_BUF_SIZE: usize = 64;
@@ -208,6 +218,32 @@ impl SerialPort for I6xSerialPort {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
             };
             usart2.cr1.write(|w| w.bits(cr1_flags));
+        }
+    }
+
+    fn configure_passthrough(
+        &mut self,
+        enabled: bool,
+        _external_bay: bool,
+        half_duplex_sport: bool,
+        baud_rate: u32,
+        framing: SerialFraming,
+    ) {
+        self.set_uart_enabled(enabled, 0, half_duplex_sport);
+        if !enabled {
+            return;
+        }
+        let baud = baud_rate.clamp(9_600, 2_000_000);
+        let brr = ((48_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (cr1_extra, cr2_extra) = f0_framing_cr_bits(framing);
+        unsafe {
+            let usart2 = &*pac::USART2::ptr();
+            usart2.cr1.write(|w| w.bits(0));
+            usart2.brr.write(|w| w.bits(brr));
+            usart2.cr2.write(|w| w.bits(cr2_extra));
+            usart2
+                .cr1
+                .write(|w| w.bits((1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra));
         }
     }
 
@@ -469,6 +505,32 @@ impl SerialPort for I6sSerialPort {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
             };
             usart1.cr1.write(|w| w.bits(cr1_flags));
+        }
+    }
+
+    fn configure_passthrough(
+        &mut self,
+        enabled: bool,
+        _external_bay: bool,
+        half_duplex_sport: bool,
+        baud_rate: u32,
+        framing: SerialFraming,
+    ) {
+        self.set_uart_enabled(enabled, 0, half_duplex_sport);
+        if !enabled {
+            return;
+        }
+        let baud = baud_rate.clamp(9_600, 2_000_000);
+        let brr = ((48_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (cr1_extra, cr2_extra) = f0_framing_cr_bits(framing);
+        unsafe {
+            let usart1 = &*pac::USART1::ptr();
+            usart1.cr1.write(|w| w.bits(0));
+            usart1.brr.write(|w| w.bits(brr));
+            usart1.cr2.write(|w| w.bits(cr2_extra));
+            usart1
+                .cr1
+                .write(|w| w.bits((1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra));
         }
     }
 

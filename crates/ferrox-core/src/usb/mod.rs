@@ -4,9 +4,10 @@
 
 pub mod descriptors;
 pub mod hid;
+pub mod passthrough;
 pub mod serial;
 
-use crate::hal::UsbDriver;
+use crate::hal::{UsbDriver, UsbLineCoding};
 use crate::input::Switches;
 use crate::rf::afhds2a::TelemetryData;
 
@@ -73,6 +74,58 @@ pub fn is_sim_mode() -> bool {
         driver.is_sim_mode()
     } else {
         false
+    }
+}
+
+/// Returns true if USB enumeration (`SET_CONFIGURATION`) has completed.
+pub fn is_configured() -> bool {
+    if let Some(driver) = unsafe { USB_DRIVER.as_ref() } {
+        driver.is_configured()
+    } else {
+        false
+    }
+}
+
+/// Enable or disable raw CDC-ACM passthrough mode on the active USB driver.
+pub fn set_passthrough_mode(enabled: bool) {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.set_passthrough_mode(enabled);
+    }
+}
+
+/// Return current host-configured CDC-ACM line coding.
+pub fn current_line_coding() -> UsbLineCoding {
+    if let Some(driver) = unsafe { USB_DRIVER.as_ref() } {
+        driver.current_line_coding()
+    } else {
+        UsbLineCoding::DEFAULT
+    }
+}
+
+/// Consume any pending `SET_LINE_CODING` update from the USB host.
+pub fn take_line_coding_changed() -> Option<UsbLineCoding> {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.take_line_coding_changed()
+    } else {
+        None
+    }
+}
+
+/// Read raw CDC-ACM OUT bytes during passthrough mode.
+pub fn read_raw(buf: &mut [u8]) -> usize {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.read_raw(buf)
+    } else {
+        0
+    }
+}
+
+/// Write raw CDC-ACM IN bytes during passthrough mode.
+pub fn write_raw(data: &[u8]) -> usize {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.write_raw(data)
+    } else {
+        0
     }
 }
 

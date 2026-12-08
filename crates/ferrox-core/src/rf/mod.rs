@@ -7,6 +7,8 @@ pub mod a7105;
 pub mod afhds2a;
 pub mod cc2500;
 pub mod mpm;
+#[cfg(any(feature = "sd-logging", test))]
+pub mod mpm_flash;
 pub mod spi;
 
 use crate::mixer::SAFE_IDLE_CHANNELS;
