@@ -1,8 +1,8 @@
 use crate::buzzer::Buzzer;
 use crate::display::St7567;
-use crate::multiswitch::label_text;
-use crate::storage::{self, RadioStorage, MULTISWITCH_LABEL_LEN};
-use crate::ui::format::{self, next_ascii, prev_ascii, SignMode};
+use crate::multiswitch::{label_text, MULTISWITCH_PRESET_LABELS};
+use crate::storage::{self, RadioStorage};
+use crate::ui::format::{self, SignMode};
 use crate::ui::menu::{MenuController, MenuState, NavKeys};
 use crate::ui::widgets;
 
@@ -134,11 +134,9 @@ pub fn update(
                         72,
                     );
                 } else {
-                    let mut buf = [0u8; MULTISWITCH_LABEL_LEN];
                     let label = label_text(
-                        &storage.active_model.multiswitch_labels[ctrl.page_idx][row - 1],
+                        storage.active_model.multiswitch_labels[ctrl.page_idx][row - 1],
                         (row - 1) as u8,
-                        &mut buf,
                     );
                     let prefix = [b'F', b'0' + row as u8, b':'];
                     widgets::draw_list_row(
@@ -164,21 +162,20 @@ pub fn update(
         }
         MenuState::MultiSwitchButtonSetup => {
             let button = ctrl.edit_val as usize;
+            let preset_count = MULTISWITCH_PRESET_LABELS.len() as u8;
             if ctrl.editing {
-                if keys.cancel {
+                if keys.cancel || keys.ok {
                     ctrl.editing = false;
                     ctrl.waiting_release = true;
                     buzzer.click();
-                } else if keys.ok {
-                    ctrl.sub_idx = (ctrl.sub_idx + 1) % MULTISWITCH_LABEL_LEN;
-                    buzzer.click();
                 } else if keys.up || keys.down {
-                    let ch = &mut storage.active_model.multiswitch_labels[ctrl.page_idx][button]
-                        [ctrl.sub_idx];
-                    *ch = if keys.up {
-                        next_ascii(*ch)
+                    let id = &mut storage.active_model.multiswitch_labels[ctrl.page_idx][button];
+                    *id = if keys.up {
+                        (*id + 1) % preset_count
+                    } else if *id == 0 {
+                        preset_count - 1
                     } else {
-                        prev_ascii(*ch)
+                        *id - 1
                     };
                     ctrl.multiswitch_dirty = true;
                     buzzer.click();
@@ -203,14 +200,6 @@ pub fn update(
                 if keys.ok {
                     if ctrl.selected_item == 0 {
                         ctrl.editing = true;
-                        ctrl.sub_idx = 0;
-                        let label =
-                            &mut storage.active_model.multiswitch_labels[ctrl.page_idx][button];
-                        for ch in label {
-                            if *ch == 0 {
-                                *ch = b' ';
-                            }
-                        }
                     } else {
                         storage.active_model.multiswitch_momentary[ctrl.page_idx] ^= 1 << button;
                         ctrl.multiswitch_dirty = true;
@@ -220,31 +209,16 @@ pub fn update(
                 }
             }
             widgets::draw_header(lcd, "MULTISWITCH BUTTON");
-            let label = &storage.active_model.multiswitch_labels[ctrl.page_idx][button];
-            let mut buf = [0u8; MULTISWITCH_LABEL_LEN];
-            let text = if ctrl.editing {
-                format::ascii_as_str(label)
-            } else {
-                label_text(label, button as u8, &mut buf)
-            };
+            let preset_id = storage.active_model.multiswitch_labels[ctrl.page_idx][button];
+            let text = label_text(preset_id, button as u8);
             widgets::draw_list_row(
                 lcd,
                 0,
-                ctrl.selected_item == 0 && !ctrl.editing,
-                "Text:",
+                ctrl.selected_item == 0,
+                "Label:",
                 Some(text),
                 48,
             );
-            if ctrl.editing {
-                let x = 48 + ctrl.sub_idx as i32 * 6;
-                lcd.fill_rect(x - 1, 14, 8, 9, true);
-                lcd.draw_str_6x10(
-                    x,
-                    14,
-                    format::ascii_as_str(&label[ctrl.sub_idx..ctrl.sub_idx + 1]),
-                    true,
-                );
-            }
             let momentary =
                 storage.active_model.multiswitch_momentary[ctrl.page_idx] & (1 << button) != 0;
             widgets::draw_list_row(
@@ -319,7 +293,7 @@ mod tests {
         keys = nav();
         keys.up = true;
         update(&mut ctrl, &mut lcd, &keys, &mut storage, &mut buzzer);
-        assert_eq!(storage.active_model.multiswitch_labels[2][7][0], b'T');
+        assert_eq!(storage.active_model.multiswitch_labels[2][7], 1);
         keys = nav();
         keys.cancel = true;
         update(&mut ctrl, &mut lcd, &keys, &mut storage, &mut buzzer);

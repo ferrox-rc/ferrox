@@ -5,15 +5,22 @@
 //! `crate::uart::try_write_bytes` without ever stalling the flight control loop.
 
 use crate::crsf::protocol::{build_set4, CRSF_SET4_FRAME_SIZE};
-use crate::storage::{
-    ModelConfig, MULTISWITCH_LABEL_LEN, NUM_MULTISWITCH_SLOTS, NUM_MULTISWITCH_SWITCHES,
-};
+use crate::storage::{ModelConfig, NUM_MULTISWITCH_SLOTS, NUM_MULTISWITCH_SWITCHES};
 
 /// Periodic keep-alive retransmission interval for active MultiSwitch slots (ms).
 pub const MULTISWITCH_KEEPALIVE_MS: u32 = 500;
 pub const SWITCH_COUNT: u8 = NUM_MULTISWITCH_SWITCHES as u8;
 pub const MAX_PAGES: usize = NUM_MULTISWITCH_SLOTS;
 pub type Addresses = [i16; MAX_PAGES];
+
+/// Preset 4-character MultiSwitch button labels (`0` = automatic `"SW1"`..`"SW8"`).
+pub const MULTISWITCH_PRESET_LABELS: [&str; 32] = [
+    "AUTO", "NAV", "HEAD", "TAIL", "FOG", "BEAC", "STRB", "DECK", "CABN", "SPOT", "WORK", "HORN",
+    "SIRN", "BELL", "ENG", "PUMP", "BILG", "ANCH", "WNCH", "CRAN", "HOOK", "RAMP", "DOOR", "DROP",
+    "BOMB", "SMOK", "FAN", "AUX1", "AUX2", "AUX3", "AUX4", "ON",
+];
+
+const DEFAULT_SW_LABELS: [&str; 8] = ["SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "SW7", "SW8"];
 
 pub const fn enabled_count(addresses: &Addresses) -> usize {
     let mut count = 0;
@@ -62,18 +69,15 @@ pub fn switch_at_point(x: i32, y: i32) -> Option<usize> {
     None
 }
 
-pub fn label_text<'a>(
-    label: &[u8; MULTISWITCH_LABEL_LEN],
-    index: u8,
-    buf: &'a mut [u8; MULTISWITCH_LABEL_LEN],
-) -> &'a str {
-    for (out, &c) in buf.iter_mut().zip(label) {
-        *out = if (32..=126).contains(&c) { c } else { b' ' };
+/// Resolve a MultiSwitch button preset ID (`0..32`) to its display label.
+/// Preset `0` (`AUTO`) renders `"SW1"`..`"SW8"` based on `index`.
+pub const fn label_text(preset_id: u8, index: u8) -> &'static str {
+    let id = preset_id as usize;
+    if id == 0 || id >= MULTISWITCH_PRESET_LABELS.len() {
+        DEFAULT_SW_LABELS[(index as usize) & 7]
+    } else {
+        MULTISWITCH_PRESET_LABELS[id]
     }
-    if buf.iter().all(|&c| c == b' ') {
-        buf[0] = b'1' + index;
-    }
-    crate::ui::format::ascii_as_str(buf).trim()
 }
 
 /// Per-model live MultiSwitch output state and non-blocking CRSF Set4 scheduler.

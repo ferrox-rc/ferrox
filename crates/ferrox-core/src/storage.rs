@@ -56,7 +56,8 @@ pub const NUM_MODELS: usize = 20;
 
 /// 8-byte framing envelope magic ("FX" in little-endian = 0x58, 0x46 -> 0x4658)
 pub const SLOT_MAGIC: u16 = 0x4658;
-pub const SCHEMA_VERSION: u8 = 2;
+pub const SCHEMA_VERSION_V2: u8 = 2;
+pub const SCHEMA_VERSION: u8 = 3;
 pub const HEADER_SIZE: usize = 8;
 
 pub const PAGE_SIZE: usize = 64;
@@ -650,14 +651,11 @@ impl LogicalSwitch {
 
 pub const NUM_MULTISWITCH_SLOTS: usize = 4;
 pub const NUM_MULTISWITCH_SWITCHES: usize = 8;
-pub const MULTISWITCH_LABEL_LEN: usize = 4;
 
-/// Default 4-char ASCII switch labels for a MultiSwitch slot (`"SW1 "`..`"SW8 "`).
-pub const fn default_multiswitch_labels() -> [[[u8; MULTISWITCH_LABEL_LEN]; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS] {
-    let slot = [
-        *b"SW1 ", *b"SW2 ", *b"SW3 ", *b"SW4 ", *b"SW5 ", *b"SW6 ", *b"SW7 ", *b"SW8 ",
-    ];
-    [slot; NUM_MULTISWITCH_SLOTS]
+/// Default 1-byte preset label IDs for all MultiSwitch buttons (`0` = automatic `"SW1"`..`"SW8"`).
+pub const fn default_multiswitch_labels() -> [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS]
+{
+    [[0u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS]
 }
 
 /// Complete profile for an individual aircraft/model (SCHEMA_VERSION = 2, exactly 760 bytes).
@@ -725,15 +723,15 @@ pub struct ModelConfig {
     pub mixes: [MixLine; NUM_MIX_LINES],                                    // 256 B
     pub logical_switches: [LogicalSwitch; NUM_LOGICAL_SWITCHES],            // 48 B
 
-    // --- PR #37 MultiSwitch (132 B) ---
+    // --- PR #37 MultiSwitch (36 B) ---
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
-    pub multiswitch_labels: [[[u8; MULTISWITCH_LABEL_LEN]; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 128 B
+    pub multiswitch_labels: [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 32 B (preset label IDs)
 
-    // --- Reserved v1.x extension tail (10 B -> 7 B) ---
+    // --- Reserved v1.x extension tail (106 B -> 103 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
     pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
     pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
-    pub _reserved: [u8; 7],
+    pub _reserved: [u8; 103],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -835,7 +833,7 @@ impl ModelConfig {
             telem_reset_src: 0,
             rssi_warn_low: 0,
             rssi_warn_crit: 0,
-            _reserved: [0; 7],
+            _reserved: [0; 103],
         }
     }
 
@@ -2062,6 +2060,121 @@ pub fn load_slot<T: Copy>(addr: u16, dst: &mut T) -> Result<(), StorageError> {
     }
 }
 
+/// Migrate a `SCHEMA_VERSION = 2` (rc12–rc14) `ModelConfig` byte image (760 B) into
+/// `SCHEMA_VERSION = 3` (760 B), preserving all fields before `multiswitch_labels` as well
+/// as `telem_reset_src`, `rssi_warn_low`, and `rssi_warn_crit`.
+pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>()]) -> ModelConfig {
+    let mut dst = ModelConfig::default_for_index(0);
+    let prefix_len = core::mem::offset_of!(ModelConfig, multiswitch_labels);
+    let dst_bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            &mut dst as *mut ModelConfig as *mut u8,
+            core::mem::size_of::<ModelConfig>(),
+        )
+    };
+    dst_bytes[..prefix_len].copy_from_slice(&v2_bytes[..prefix_len]);
+    dst.multiswitch_labels = default_multiswitch_labels();
+    // In v2, multiswitch_labels occupied 128 B immediately followed by telem_reset_src, rssi_warn_low, rssi_warn_crit.
+    let v2_tail = prefix_len + 128;
+    if v2_tail + 3 <= v2_bytes.len() {
+        dst.telem_reset_src = v2_bytes[v2_tail];
+        dst.rssi_warn_low = v2_bytes[v2_tail + 1];
+        dst.rssi_warn_crit = v2_bytes[v2_tail + 2];
+    }
+    dst._reserved = [0u8; 103];
+    dst
+}
+
+/// Load a `RadioConfig` slot, transparently accepting and upgrading `SCHEMA_VERSION = 2`
+/// (identical binary layout) to `SCHEMA_VERSION = 3` so stick calibration is never lost.
+pub fn load_radio_slot(addr: u16, dst: &mut RadioConfig) -> Result<(), StorageError> {
+    #[cfg(test)]
+    {
+        let _ = (addr, dst);
+        Err(StorageError::EmptySlot)
+    }
+
+    #[cfg(not(test))]
+    {
+        let mut hdr_bytes = [0u8; HEADER_SIZE];
+        EepromI2c::read(addr, &mut hdr_bytes)?;
+        let hdr = SlotHeader::parse(&hdr_bytes);
+
+        let expected_size = core::mem::size_of::<RadioConfig>();
+        if hdr.magic != SLOT_MAGIC || hdr.flags != 0 {
+            return Err(StorageError::EmptySlot);
+        }
+        if hdr.version != SCHEMA_VERSION && hdr.version != SCHEMA_VERSION_V2 {
+            return Err(StorageError::VersionMismatch(hdr.version));
+        }
+        if hdr.len as usize != expected_size {
+            return Err(StorageError::LengthMismatch(hdr.len));
+        }
+
+        let dst_bytes = unsafe {
+            core::slice::from_raw_parts_mut(dst as *mut RadioConfig as *mut u8, expected_size)
+        };
+        EepromI2c::read(addr + HEADER_SIZE as u16, dst_bytes)?;
+        if crc16(dst_bytes) != hdr.crc16 {
+            return Err(StorageError::CrcMismatch);
+        }
+
+        if hdr.version == SCHEMA_VERSION_V2 {
+            let _ = save_slot(addr, dst);
+        }
+        Ok(())
+    }
+}
+
+/// Load a `ModelConfig` slot, automatically migrating `SCHEMA_VERSION = 2` (rc12–rc14)
+/// slots in-place to `SCHEMA_VERSION = 3` and re-saving them.
+pub fn load_model_slot(addr: u16, dst: &mut ModelConfig) -> Result<(), StorageError> {
+    #[cfg(test)]
+    {
+        let _ = (addr, dst);
+        Err(StorageError::EmptySlot)
+    }
+
+    #[cfg(not(test))]
+    {
+        let mut hdr_bytes = [0u8; HEADER_SIZE];
+        EepromI2c::read(addr, &mut hdr_bytes)?;
+        let hdr = SlotHeader::parse(&hdr_bytes);
+
+        let expected_size = core::mem::size_of::<ModelConfig>();
+        if hdr.magic != SLOT_MAGIC || hdr.flags != 0 {
+            return Err(StorageError::EmptySlot);
+        }
+        if hdr.len as usize != expected_size {
+            return Err(StorageError::LengthMismatch(hdr.len));
+        }
+
+        if hdr.version == SCHEMA_VERSION {
+            let dst_bytes = unsafe {
+                core::slice::from_raw_parts_mut(dst as *mut ModelConfig as *mut u8, expected_size)
+            };
+            EepromI2c::read(addr + HEADER_SIZE as u16, dst_bytes)?;
+            if crc16(dst_bytes) != hdr.crc16 {
+                return Err(StorageError::CrcMismatch);
+            }
+            return Ok(());
+        }
+
+        if hdr.version == SCHEMA_VERSION_V2 {
+            let mut v2_buf = [0u8; core::mem::size_of::<ModelConfig>()];
+            EepromI2c::read(addr + HEADER_SIZE as u16, &mut v2_buf)?;
+            if crc16(&v2_buf) != hdr.crc16 {
+                return Err(StorageError::CrcMismatch);
+            }
+            *dst = migrate_model_v2_to_v3(&v2_buf);
+            let _ = save_slot(addr, dst);
+            return Ok(());
+        }
+
+        Err(StorageError::VersionMismatch(hdr.version))
+    }
+}
+
 /// Helper to write a raw C struct into an EEPROM slot with 8-byte framing and CRC16.
 pub fn save_slot<T: Copy>(addr: u16, src: &T) -> Result<(), StorageError> {
     #[cfg(test)]
@@ -2174,14 +2287,14 @@ pub fn load_storage_into(storage: &mut RadioStorage) {
     {
         EepromI2c::init();
 
-        // 1. Try loading RadioConfig from Primary Slot A
+        // 1. Try loading RadioConfig from Primary Slot A (auto-upgrades v2 -> v3)
         let mut radio_loaded = false;
-        if load_slot(RADIO_SLOT_A_ADDR, &mut storage.radio).is_ok() {
+        if load_radio_slot(RADIO_SLOT_A_ADDR, &mut storage.radio).is_ok() {
             radio_loaded = true;
             unsafe {
                 EEPROM_STATUS.read_ok = true;
             }
-        } else if load_slot(RADIO_SLOT_B_ADDR, &mut storage.radio).is_ok() {
+        } else if load_radio_slot(RADIO_SLOT_B_ADDR, &mut storage.radio).is_ok() {
             // Primary Slot A failed, but Backup Slot B succeeded!
             radio_loaded = true;
             unsafe {
@@ -2203,10 +2316,10 @@ pub fn load_storage_into(storage: &mut RadioStorage) {
             return;
         }
 
-        // 2. Load only the active model into the active-model SRAM cache
+        // 2. Load only the active model into the active-model SRAM cache (auto-migrates v2 -> v3)
         let active_idx = (storage.radio.active_model as usize).min(NUM_MODELS - 1);
         if let Some(addr) = model_slot_addr(active_idx) {
-            if load_slot(addr, &mut storage.active_model).is_err() {
+            if load_model_slot(addr, &mut storage.active_model).is_err() {
                 storage.active_model = ModelConfig::default_for_index(active_idx);
             }
         } else {
@@ -2217,11 +2330,11 @@ pub fn load_storage_into(storage: &mut RadioStorage) {
     }
 }
 
-/// Load a specific model slot into .
+/// Load a specific model slot into active-model cache (auto-migrating v2 -> v3).
 pub fn load_active_model(storage: &mut RadioStorage) -> bool {
     let active_idx = (storage.radio.active_model as usize).min(NUM_MODELS - 1);
     if let Some(addr) = model_slot_addr(active_idx) {
-        if load_slot(addr, &mut storage.active_model).is_ok() {
+        if load_model_slot(addr, &mut storage.active_model).is_ok() {
             storage.sanitize();
             return true;
         }
@@ -2841,5 +2954,45 @@ mod tests {
         assert_eq!(storage.active_model.mixes[1].switch, 0);
         assert_eq!(storage.active_model.multiswitch_addresses[0], 16);
         assert_eq!(storage.active_model.multiswitch_addresses[1], -1);
+    }
+
+    #[test]
+    fn test_migrate_model_v2_to_v3() {
+        let mut src = ModelConfig::default_for_index(3);
+        src.name = *b"F5J GLIDER";
+        src.rf_protocol = 1;
+        src.channels[0].subtrim = -7;
+        src.channels[0].min = -85;
+        src.channels[0].max = 92;
+        src.multiswitch_momentary = [0x01, 0x02, 0x04, 0x08];
+
+        // Construct a v2 760-byte image (same prefix up to multiswitch_labels,
+        // 128 B legacy ASCII labels, then telem_reset_src/rssi_warn_low/rssi_warn_crit)
+        let prefix_len = core::mem::offset_of!(ModelConfig, multiswitch_labels);
+        let mut v2_buf = [0u8; core::mem::size_of::<ModelConfig>()];
+        let src_bytes = unsafe {
+            core::slice::from_raw_parts(
+                &src as *const ModelConfig as *const u8,
+                core::mem::size_of::<ModelConfig>(),
+            )
+        };
+        v2_buf[..prefix_len].copy_from_slice(&src_bytes[..prefix_len]);
+        v2_buf[prefix_len..prefix_len + 4].copy_from_slice(b"NAV ");
+        v2_buf[prefix_len + 128] = 17; // telem_reset_src = SH^
+        v2_buf[prefix_len + 129] = 42; // rssi_warn_low
+        v2_buf[prefix_len + 130] = 33; // rssi_warn_crit
+
+        let migrated = migrate_model_v2_to_v3(&v2_buf);
+        assert_eq!(migrated.name, *b"F5J GLIDER");
+        assert_eq!(migrated.rf_protocol, 1);
+        assert_eq!(migrated.channels[0].subtrim, -7);
+        assert_eq!(migrated.channels[0].min, -85);
+        assert_eq!(migrated.channels[0].max, 92);
+        assert_eq!(migrated.multiswitch_momentary, [0x01, 0x02, 0x04, 0x08]);
+        assert_eq!(migrated.multiswitch_labels, [[0u8; 8]; 4]);
+        assert_eq!(migrated.telem_reset_src, 17);
+        assert_eq!(migrated.rssi_warn_low, 42);
+        assert_eq!(migrated.rssi_warn_crit, 33);
+        assert_eq!(migrated._reserved, [0u8; 103]);
     }
 }
