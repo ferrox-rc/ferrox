@@ -295,6 +295,7 @@ impl FlightPipeline {
                         now,
                         &rf_chs,
                         spec,
+                        active_model.rx_out_mode,
                         active_model.mpm_rx_num,
                         active_model.mpm_freq_tune(),
                         rf::is_binding(),
@@ -305,6 +306,8 @@ impl FlightPipeline {
                         } else {
                             0
                         },
+                        active_model.motor_mask,
+                        active_model.bidir_mask,
                     );
                     rf::mpm::poll_telemetry(now);
                     rf::set_channels(&rf_chs);

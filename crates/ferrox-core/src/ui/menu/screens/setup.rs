@@ -792,22 +792,27 @@ pub fn update_rx_setup(
     const HAS_EXT_BAY: bool = ActiveBoard::HAS_EXTERNAL_MODULE_BAY;
     let has_ext_bay = HAS_EXT_BAY;
     let ext_off = usize::from(HAS_EXT_BAY);
-    let has_d16_opt = HAS_EXT_BAY
-        && match current_proto {
-            #[cfg(feature = "rf-mpm")]
-            RfProtocol::Mpm => crate::rf::mpm::is_d16_protocol(
-                crate::rf::mpm::MpmProtocol::from_u8(storage.active_model.rx_serial_proto)
-                    .mpm_proto_id(),
-            ),
-            #[cfg(feature = "rf-cc2500")]
-            RfProtocol::Cc2500 => crate::rf::mpm::is_d16_protocol(
-                crate::rf::cc2500::Cc2500Protocol::from_u8(storage.active_model.rx_serial_proto)
-                    .mpm_proto_id(),
-            ),
-            _ => false,
-        };
-
-    let has_fs_thr = HAS_EXT_BAY && storage.active_model.failsafe_mode != 0;
+    let active_mpm_spec: Option<&'static crate::rf::mpm::MultiProtoSpec> = match current_proto {
+        #[cfg(feature = "rf-mpm")]
+        RfProtocol::Mpm => Some(
+            crate::rf::mpm::MpmProtocol::from_u8(storage.active_model.rx_serial_proto).spec(),
+        ),
+        #[cfg(feature = "rf-cc2500")]
+        RfProtocol::Cc2500 => Some(
+            crate::rf::cc2500::Cc2500Protocol::from_u8(storage.active_model.rx_serial_proto).spec(),
+        ),
+        _ => None,
+    };
+    let mpm_subs: &'static [&'static str] = match active_mpm_spec {
+        Some(spec) => crate::rf::mpm::sub_protocols_for(spec.wire_id),
+        None => &[],
+    };
+    let has_sub_opt = mpm_subs.len() > 1;
+    let has_d16_opt = match active_mpm_spec {
+        Some(spec) => crate::rf::mpm::is_d16_protocol(spec.wire_id),
+        None => false,
+    };
+    let has_fs_thr = storage.active_model.failsafe_mode != 0;
 
     #[derive(Copy, Clone, PartialEq, Eq)]
     enum MpmRow {
@@ -815,6 +820,7 @@ pub fn update_rx_setup(
         Module,
         Status,
         Mode,
+        Sub,
         ChMode,
         BindOpt,
         Bind,
@@ -827,60 +833,44 @@ pub fn update_rx_setup(
         FailsafeThr,
     }
 
-    #[inline(always)]
-    const fn mpm_row_at_const(
-        idx: usize,
-        has_ext: bool,
-        has_d16: bool,
-        has_fs_thr: bool,
-    ) -> Option<MpmRow> {
-        if !has_ext {
-            match idx {
-                0 => Some(MpmRow::Proto),
-                1 => Some(MpmRow::Mode),
-                2 => Some(MpmRow::Bind),
-                3 => Some(MpmRow::RxNum),
-                4 => Some(MpmRow::FreqTune),
-                5 => Some(MpmRow::RangeCheck),
-                _ => None,
-            }
-        } else if has_d16 {
-            match idx {
-                0 => Some(MpmRow::Proto),
-                1 => Some(MpmRow::Module),
-                2 => Some(MpmRow::Status),
-                3 => Some(MpmRow::Mode),
-                4 => Some(MpmRow::ChMode),
-                5 => Some(MpmRow::BindOpt),
-                6 => Some(MpmRow::Bind),
-                7 => Some(MpmRow::RxNum),
-                8 => Some(MpmRow::FreqTune),
-                9 => Some(MpmRow::AutoBind),
-                10 => Some(MpmRow::LowPower),
-                11 => Some(MpmRow::RangeCheck),
-                12 => Some(MpmRow::Failsafe),
-                13 if has_fs_thr => Some(MpmRow::FailsafeThr),
-                _ => None,
-            }
-        } else {
-            match idx {
-                0 => Some(MpmRow::Proto),
-                1 => Some(MpmRow::Module),
-                2 => Some(MpmRow::Status),
-                3 => Some(MpmRow::Mode),
-                4 => Some(MpmRow::Bind),
-                5 => Some(MpmRow::RxNum),
-                6 => Some(MpmRow::FreqTune),
-                7 => Some(MpmRow::AutoBind),
-                8 => Some(MpmRow::LowPower),
-                9 => Some(MpmRow::RangeCheck),
-                10 => Some(MpmRow::Failsafe),
-                11 if has_fs_thr => Some(MpmRow::FailsafeThr),
-                _ => None,
-            }
+    let mut mpm_rows = [MpmRow::Proto; 15];
+    let mut mpm_row_count = 0usize;
+    {
+        let mut push = |r: MpmRow| {
+            mpm_rows[mpm_row_count] = r;
+            mpm_row_count += 1;
+        };
+        push(MpmRow::Proto);
+        if HAS_EXT_BAY {
+            push(MpmRow::Module);
+        }
+        push(MpmRow::Status);
+        push(MpmRow::Mode);
+        if has_sub_opt {
+            push(MpmRow::Sub);
+        }
+        if has_d16_opt {
+            push(MpmRow::ChMode);
+            push(MpmRow::BindOpt);
+        }
+        push(MpmRow::Bind);
+        push(MpmRow::RxNum);
+        push(MpmRow::FreqTune);
+        push(MpmRow::AutoBind);
+        push(MpmRow::LowPower);
+        push(MpmRow::RangeCheck);
+        push(MpmRow::Failsafe);
+        if has_fs_thr {
+            push(MpmRow::FailsafeThr);
         }
     }
-    let mpm_row_at = |idx: usize| mpm_row_at_const(idx, HAS_EXT_BAY, has_d16_opt, has_fs_thr);
+    let mpm_row_at = |idx: usize| -> Option<MpmRow> {
+        if idx < mpm_row_count {
+            Some(mpm_rows[idx])
+        } else {
+            None
+        }
+    };
 
     let item_count = match current_proto {
         #[cfg(feature = "rf-afhds2a")]
@@ -888,15 +878,7 @@ pub fn update_rx_setup(
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf => 5 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
-        RfProtocol::Cc2500 | RfProtocol::Mpm => {
-            if !has_ext_bay {
-                6
-            } else if has_d16_opt {
-                13 + usize::from(has_fs_thr)
-            } else {
-                11 + usize::from(has_fs_thr)
-            }
-        }
+        RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
@@ -1111,17 +1093,17 @@ pub fn update_rx_setup(
                     }
                 }
                 (RfProtocol::Cc2500 | RfProtocol::Mpm, idx) => match mpm_row_at(idx) {
-                    Some(MpmRow::Mode | MpmRow::RxNum | MpmRow::FreqTune) => {
+                    Some(MpmRow::Mode | MpmRow::Sub | MpmRow::RxNum | MpmRow::FreqTune) => {
                         ctrl.editing = true;
                         buzzer.click();
                     }
-                    Some(MpmRow::ChMode) if has_ext_bay => {
+                    Some(MpmRow::ChMode) => {
                         buzzer.click();
                         let next = !storage.active_model.mpm_ch8_mode();
                         storage.active_model.set_mpm_ch8_mode(next);
                         storage::save_active_model(storage);
                     }
-                    Some(MpmRow::BindOpt) if has_ext_bay => {
+                    Some(MpmRow::BindOpt) => {
                         buzzer.click();
                         let next_opt = (storage.active_model.mpm_d16_bind_opt() + 1) & 0x03;
                         storage.active_model.set_mpm_d16_bind_opt(next_opt);
@@ -1132,13 +1114,13 @@ pub fn update_rx_setup(
                         let next_bind = !crate::rf::is_binding();
                         crate::rf::set_bind_mode(next_bind);
                     }
-                    Some(MpmRow::AutoBind) if has_ext_bay => {
+                    Some(MpmRow::AutoBind) => {
                         buzzer.click();
                         let next = !storage.active_model.mpm_autobind();
                         storage.active_model.set_mpm_autobind(next);
                         storage::save_active_model(storage);
                     }
-                    Some(MpmRow::LowPower) if has_ext_bay => {
+                    Some(MpmRow::LowPower) => {
                         buzzer.click();
                         let next = !storage.active_model.mpm_low_power();
                         storage.active_model.set_mpm_low_power(next);
@@ -1205,10 +1187,14 @@ pub fn update_rx_setup(
                         storage.active_model.rx_serial_proto,
                     );
                     if keys.up {
-                        storage.active_model.rx_serial_proto = cur.next().as_u8();
+                        let next = cur.next();
+                        storage.active_model.rx_serial_proto = next.as_u8();
+                        storage.active_model.rx_out_mode = next.default_sub_proto();
                         buzzer.play_tone(2200, 30);
                     } else if keys.down {
-                        storage.active_model.rx_serial_proto = cur.prev().as_u8();
+                        let prev = cur.prev();
+                        storage.active_model.rx_serial_proto = prev.as_u8();
+                        storage.active_model.rx_out_mode = prev.default_sub_proto();
                         buzzer.play_tone(2200, 30);
                     }
                 }
@@ -1218,10 +1204,27 @@ pub fn update_rx_setup(
                         storage.active_model.rx_serial_proto,
                     );
                     if keys.up {
-                        storage.active_model.rx_serial_proto = cur.next() as u8;
+                        let next = cur.next();
+                        storage.active_model.rx_serial_proto = next as u8;
+                        storage.active_model.rx_out_mode = next.default_sub_proto();
                         buzzer.play_tone(2200, 30);
                     } else if keys.down {
-                        storage.active_model.rx_serial_proto = cur.prev() as u8;
+                        let prev = cur.prev();
+                        storage.active_model.rx_serial_proto = prev as u8;
+                        storage.active_model.rx_out_mode = prev.default_sub_proto();
+                        buzzer.play_tone(2200, 30);
+                    }
+                }
+            }
+            idx if is_mpm_family && mpm_row_at(idx) == Some(MpmRow::Sub) => {
+                let n = mpm_subs.len() as u8;
+                if n > 1 {
+                    let cur = storage.active_model.rx_out_mode % n;
+                    if keys.up {
+                        storage.active_model.rx_out_mode = (cur + 1) % n;
+                        buzzer.play_tone(2200, 30);
+                    } else if keys.down {
+                        storage.active_model.rx_out_mode = (cur + n - 1) % n;
                         buzzer.play_tone(2200, 30);
                     }
                 }
@@ -1365,7 +1368,7 @@ pub fn update_rx_setup(
                             Some(target_str),
                         );
                     }
-                    MpmRow::Status if has_ext_bay => {
+                    MpmRow::Status => {
                         let mt = crate::rf::mpm::get_telemetry();
                         let mut buf = [0u8; 16];
                         let status_str = if mt.has_module_status {
@@ -1435,7 +1438,37 @@ pub fn update_rx_setup(
                             Some(val_str),
                         );
                     }
-                    MpmRow::ChMode if has_ext_bay => {
+                    MpmRow::Sub => {
+                        let sub_idx = if let Some(spec) = active_mpm_spec {
+                            crate::rf::mpm::resolve_sub_proto(
+                                spec,
+                                storage.active_model.rx_out_mode,
+                                false,
+                            ) as usize
+                        } else {
+                            0
+                        };
+                        let sub_name = mpm_subs.get(sub_idx).copied().unwrap_or("Default");
+                        let mut buf = [0u8; 16];
+                        let val_str = if ctrl.editing && idx == ctrl.selected_item {
+                            let s = sub_name.as_bytes();
+                            let len = s.len().min(14);
+                            buf[0] = b'[';
+                            buf[1..1 + len].copy_from_slice(&s[..len]);
+                            buf[1 + len] = b']';
+                            core::str::from_utf8(&buf[..2 + len]).unwrap_or(sub_name)
+                        } else {
+                            sub_name
+                        };
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
+                            "Sub:",
+                            Some(val_str),
+                        );
+                    }
+                    MpmRow::ChMode => {
                         let ch_str = if storage.active_model.mpm_ch8_mode() {
                             "CH_8 (1-8)"
                         } else {
@@ -1449,7 +1482,7 @@ pub fn update_rx_setup(
                             Some(ch_str),
                         );
                     }
-                    MpmRow::BindOpt if has_ext_bay => {
+                    MpmRow::BindOpt => {
                         let opt_str = crate::rf::mpm::d16_bind_opt_name(
                             storage.active_model.mpm_d16_bind_opt(),
                         );
@@ -1536,7 +1569,7 @@ pub fn update_rx_setup(
                             Some(val_str),
                         );
                     }
-                    MpmRow::AutoBind if has_ext_bay => {
+                    MpmRow::AutoBind => {
                         let ab_str = if storage.active_model.mpm_autobind() {
                             "ON"
                         } else {
@@ -1550,7 +1583,7 @@ pub fn update_rx_setup(
                             Some(ab_str),
                         );
                     }
-                    MpmRow::LowPower if has_ext_bay => {
+                    MpmRow::LowPower => {
                         let lp_str = if storage.active_model.mpm_low_power() {
                             "ON"
                         } else {
@@ -1578,7 +1611,7 @@ pub fn update_rx_setup(
                             Some(pwr_str),
                         );
                     }
-                    MpmRow::Failsafe if HAS_EXT_BAY => {
+                    MpmRow::Failsafe => {
                         let fs_str = if storage.active_model.failsafe_mode != 0 {
                             "Custom"
                         } else {
@@ -1592,7 +1625,7 @@ pub fn update_rx_setup(
                             Some(fs_str),
                         );
                     }
-                    MpmRow::FailsafeThr if HAS_EXT_BAY => {
+                    MpmRow::FailsafeThr => {
                         let thr = storage.active_model.failsafe_thr.clamp(988, 2012);
                         let mut buf = [0u8; 10];
                         let mut pos = 0;
