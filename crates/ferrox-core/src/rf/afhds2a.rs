@@ -47,15 +47,20 @@ enum SubState {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TelemetryData {
     pub connected: bool,
-    pub rssi: u8,           // 0..100%
-    pub rx_voltage_mv: u16, // in millivolts (e.g. 5000 for 5.00V)
-    pub alt_m: i16,         // in meters (e.g. 150 for 150m)
-    pub alt_dm: i16,        // in decimeters (0.1m, e.g. 1500 for 150.0m)
-    pub vspeed_cms: i16,    // in cm/s (e.g. +120 for +1.2 m/s)
-    pub has_vspeed: bool,   // true if explicit vertical speed is reported by telemetry
-    pub rpm: u32,           // RPM decoded from sensor 0x02
-    pub temp_c_x10: i16,    // Temperature in 0.1 deg C decoded from sensor 0x01
+    pub rssi: u8,               // 0..100%
+    pub rx_voltage_mv: u16,     // in millivolts (e.g. 5000 for 5.00V)
+    pub current_ma: u16,        // current in mA (clamped to u16::MAX)
+    pub capacity_mah: u32,      // consumed capacity in mAh
+    pub alt_m: i16,             // in meters (e.g. 150 for 150m)
+    pub alt_dm: i16,            // in decimeters (0.1m, e.g. 1500 for 150.0m)
+    pub vspeed_cms: i16,        // in cm/s (e.g. +120 for +1.2 m/s)
+    pub has_vspeed: bool,       // true if explicit vertical speed is reported by telemetry
+    pub rpm: u32,               // RPM decoded from sensor 0x02
+    pub temp_c_x10: i16,        // Temperature in 0.1 deg C decoded from sensor 0x01
+    pub gps_satellites: u8,     // GPS satellite count
+    pub gps_speed_kmh_x10: u16, // Groundspeed in 0.1 km/h
     pub last_rx_voltage_ms: u32,
+    pub last_current_ms: u32,
     pub last_alt_ms: u32,
     pub last_vspd_ms: u32,
     pub last_rpm_ms: u32,
@@ -76,13 +81,18 @@ impl TelemetryData {
             connected: false,
             rssi: 0,
             rx_voltage_mv: 0,
+            current_ma: 0,
+            capacity_mah: 0,
             alt_m: 0,
             alt_dm: 0,
             vspeed_cms: 0,
             has_vspeed: false,
             rpm: 0,
             temp_c_x10: 0,
+            gps_satellites: 0,
+            gps_speed_kmh_x10: 0,
             last_rx_voltage_ms: 0,
+            last_current_ms: 0,
             last_alt_ms: 0,
             last_vspd_ms: 0,
             last_rpm_ms: 0,
@@ -97,13 +107,18 @@ impl TelemetryData {
             connected: ct.connected,
             rssi: ct.uplink_link_quality,
             rx_voltage_mv: ct.rx_battery_mv,
+            current_ma: ct.rx_current_ma,
+            capacity_mah: ct.rx_capacity_mah,
             alt_m: ct.baro_alt_m,
             alt_dm: ct.baro_alt_dm,
             vspeed_cms: ct.vspeed_cms,
             has_vspeed: ct.has_vspeed,
             rpm: ct.rpm,
             temp_c_x10: ct.temp_c_x10,
+            gps_satellites: ct.gps_satellites,
+            gps_speed_kmh_x10: ct.gps_groundspeed_kmh_x10,
             last_rx_voltage_ms: ct.last_vbat_ms,
+            last_current_ms: ct.last_vbat_ms,
             last_alt_ms: ct.last_alt_ms,
             last_vspd_ms: ct.last_vspd_ms,
             last_rpm_ms: ct.last_rpm_ms,
@@ -130,6 +145,7 @@ impl TelemetryData {
             last_temp_ms: mt.last_temp_ms,
             packets_sent: mt.packets_sent as u32,
             packets_received: mt.packets_received as u32,
+            ..Self::new()
         }
     }
 
@@ -173,6 +189,10 @@ pub struct Afhds2a {
     pub rx_out_mode: u8,
     pub rx_serial_proto: u8,
     pub rf_power_idx: u8,
+    pub failsafe_mode: u8,
+    pub failsafe_thr: u16,
+    pub motor_mask: u32,
+    pub bidir_mask: u32,
 }
 
 impl Afhds2a {
@@ -199,16 +219,40 @@ impl Afhds2a {
             rx_out_mode: 0,
             rx_serial_proto: 0,
             rf_power_idx: 0,
+            failsafe_mode: 1,
+            failsafe_thr: FAILSAFE_THROTTLE_US,
+            motor_mask: 1 << 2,
+            bidir_mask: 0,
         }
     }
 
     /// Set RF output power level (0: HIGH [100mW], 1: MID [10mW], 2: LOW [1mW], 3: TEST [100uW]).
     pub fn set_rf_power(&mut self, power_idx: u8) {
         let valid_idx = if power_idx <= 3 { power_idx } else { 0 };
+        if valid_idx == self.rf_power_idx {
+            return;
+        }
         self.rf_power_idx = valid_idx;
         #[cfg(not(test))]
         if self.mode != RadioMode::Binding {
             a7105::set_power(a7105::power_from_index(valid_idx));
+        }
+    }
+
+    /// Configure failsafe mode (`0`: Hold last, `1`: Custom motor cutoff), motor failsafe pulse,
+    /// and 18-bit motor / bidirectional motor masks.
+    pub fn set_failsafe_config(&mut self, mode: u8, thr_us: u16, motor_mask: u32, bidir_mask: u32) {
+        let clamped_thr = thr_us.clamp(CHANNEL_MIN_US, CHANNEL_MAX_US);
+        if self.failsafe_mode != mode
+            || self.failsafe_thr != clamped_thr
+            || self.motor_mask != motor_mask
+            || self.bidir_mask != bidir_mask
+        {
+            self.failsafe_mode = mode;
+            self.failsafe_thr = clamped_thr;
+            self.motor_mask = motor_mask;
+            self.bidir_mask = bidir_mask;
+            self.next_packet_type = PacketType::Failsafe;
         }
     }
 
@@ -445,15 +489,20 @@ impl Afhds2a {
         out[1..5].copy_from_slice(&self.tx_id.to_le_bytes());
         out[5..9].copy_from_slice(&self.rx_id.to_le_bytes());
 
-        // AFHDS 2A failsafe packets carry 14 channels (each 16 bits = 28 bytes filling bytes 9..36)
+        // AFHDS 2A failsafe packets carry 14 channels (each 16 bits = 28 bytes filling bytes 9..36).
+        // 0xFFFF = Hold last position; otherwise microsecond failsafe pulse width.
         for ch in 0..14 {
-            if ch == 2 {
-                // CH3 (Throttle): failsafe cutoff to FAILSAFE_THROTTLE_US (motor stop)
-                let fs_bytes = FAILSAFE_THROTTLE_US.to_le_bytes();
+            let bit = 1u32 << ch;
+            if self.failsafe_mode != 0 && (self.motor_mask & bit) != 0 {
+                let fs_us = if (self.bidir_mask & bit) != 0 {
+                    CHANNEL_CENTER_US
+                } else {
+                    self.failsafe_thr.clamp(CHANNEL_MIN_US, CHANNEL_MAX_US)
+                };
+                let fs_bytes = fs_us.to_le_bytes();
                 out[9 + ch * 2] = fs_bytes[0];
                 out[10 + ch * 2] = fs_bytes[1];
             } else {
-                // All other channels: Hold last position (0xFFFF)
                 out[9 + ch * 2] = 0xFF;
                 out[10 + ch * 2] = 0xFF;
             }
@@ -600,6 +649,25 @@ impl Afhds2a {
                             self.telemetry.rpm = val_u32;
                             self.telemetry.last_rpm_ms = now_ms;
                         }
+                        0x05 => {
+                            // Current sensor (0.01 A units -> mA)
+                            self.telemetry.current_ma =
+                                (val_u32.saturating_mul(10)).min(u16::MAX as u32) as u16;
+                            self.telemetry.last_current_ms = now_ms;
+                        }
+                        0x06 => {
+                            // Battery capacity / fuel (mAh)
+                            self.telemetry.capacity_mah = val_u32;
+                        }
+                        0x0B => {
+                            // GPS status: low byte = fix, second byte = satellite count
+                            self.telemetry.gps_satellites = ((val_u32 >> 8) & 0xFF) as u8;
+                        }
+                        0x13 => {
+                            // Ground speed (cm/s -> 0.1 km/h: cm/s * 36 / 100)
+                            self.telemetry.gps_speed_kmh_x10 =
+                                ((val_u32.saturating_mul(36)) / 100).min(u16::MAX as u32) as u16;
+                        }
                         0x09 => {
                             self.telemetry.vspeed_cms = (val_i32.saturating_mul(10))
                                 .clamp(i16::MIN as i32, i16::MAX as i32)
@@ -659,6 +727,24 @@ impl Afhds2a {
                             // External battery voltage
                             self.telemetry.rx_voltage_mv = val.saturating_mul(10);
                             self.telemetry.last_rx_voltage_ms = now_ms;
+                        }
+                        0x05 => {
+                            // Current sensor (0.01 A units -> mA)
+                            self.telemetry.current_ma = val.saturating_mul(10);
+                            self.telemetry.last_current_ms = now_ms;
+                        }
+                        0x06 => {
+                            // Battery capacity / fuel (mAh)
+                            self.telemetry.capacity_mah = val as u32;
+                        }
+                        0x0B => {
+                            // GPS status: high byte = satellite count
+                            self.telemetry.gps_satellites = (val >> 8) as u8;
+                        }
+                        0x13 => {
+                            // Ground speed (cm/s -> 0.1 km/h)
+                            self.telemetry.gps_speed_kmh_x10 =
+                                ((val as u32 * 36) / 100).min(u16::MAX as u32) as u16;
                         }
                         0x09 => {
                             // Climb / Vertical speed (signed 16-bit in 0.1 m/s = 10 cm/s units)
@@ -1028,5 +1114,68 @@ mod tests {
         assert_eq!(radio.telemetry.alt_m, 123);
         assert_eq!(radio.telemetry.rx_voltage_mv, 5120);
         assert_eq!(radio.telemetry.rpm, 12000);
+    }
+
+    #[test]
+    fn test_afhds2a_configurable_failsafe_hold_and_bidir_motor() {
+        let mut radio = Afhds2a::new(0x1122_3344);
+        let mut packet = [0u8; TX_PACKET_SIZE];
+
+        // 1. Hold mode (mode=0): all 14 channels = 0xFFFF
+        radio.set_failsafe_config(0, 1000, 1 << 2, 0);
+        assert_eq!(radio.next_packet_type, PacketType::Failsafe);
+        radio.build_failsafe_packet(&mut packet);
+        for ch in 0..14 {
+            let val = u16::from_le_bytes([packet[9 + ch * 2], packet[10 + ch * 2]]);
+            assert_eq!(val, 0xFFFF, "Hold mode must set CH{} to 0xFFFF", ch + 1);
+        }
+
+        // 2. Custom mode with CH3 unidirectional (1020 us) and CH4 bidirectional (1500 us neutral)
+        radio.set_failsafe_config(1, 1020, (1 << 2) | (1 << 3), 1 << 3);
+        radio.build_failsafe_packet(&mut packet);
+        assert_eq!(u16::from_le_bytes([packet[9 + 4], packet[10 + 4]]), 1020);
+        assert_eq!(
+            u16::from_le_bytes([packet[9 + 6], packet[10 + 6]]),
+            CHANNEL_CENTER_US
+        );
+        assert_eq!(u16::from_le_bytes([packet[9], packet[10]]), 0xFFFF);
+    }
+
+    #[test]
+    fn test_afhds2a_ibus_current_capacity_and_gps_sensors() {
+        crate::time::set_millis(12_000);
+        let mut radio = Afhds2a::new(0x1234_5678);
+        radio.rx_id = 0x9ABC_DEF0;
+
+        let mut rx_buf = [0u8; RX_PACKET_SIZE];
+        rx_buf[0] = 0xAA;
+        rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
+        rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
+
+        // 0x05 Current: 1234 (12.34 A -> 12340 mA)
+        rx_buf[10] = 0x05;
+        rx_buf[11] = 0x01;
+        rx_buf[12..14].copy_from_slice(&1234u16.to_le_bytes());
+
+        // 0x06 Capacity: 850 mAh
+        rx_buf[14] = 0x06;
+        rx_buf[15] = 0x01;
+        rx_buf[16..18].copy_from_slice(&850u16.to_le_bytes());
+
+        // 0x0B GPS Status: fix=3 (lo), sats=11 (hi) -> 0x0B03
+        rx_buf[18] = 0x0B;
+        rx_buf[19] = 0x01;
+        rx_buf[20..22].copy_from_slice(&0x0B03u16.to_le_bytes());
+
+        // 0x13 Ground speed: 1000 cm/s (10 m/s = 36.0 km/h -> 360 in 0.1 km/h)
+        rx_buf[22] = 0x13;
+        rx_buf[23] = 0x01;
+        rx_buf[24..26].copy_from_slice(&1000u16.to_le_bytes());
+
+        radio.process_rx_packet(&rx_buf);
+        assert_eq!(radio.telemetry.current_ma, 12340);
+        assert_eq!(radio.telemetry.capacity_mah, 850);
+        assert_eq!(radio.telemetry.gps_satellites, 11);
+        assert_eq!(radio.telemetry.gps_speed_kmh_x10, 360);
     }
 }

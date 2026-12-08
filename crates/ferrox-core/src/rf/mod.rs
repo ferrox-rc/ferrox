@@ -259,6 +259,12 @@ pub fn set_rx_settings(rate: u16, out_mode: u8, serial_proto: u8) {
     with_driver_mut(|d| d.set_rx_settings(rate, out_mode, serial_proto));
 }
 
+/// Configure AFHDS 2A failsafe behavior (`mode`: 0=Hold, 1=Custom motor cutoff, `thr_us`: motor pulse,
+/// `motor_mask` / `bidir_mask`: 18-bit motor channel masks).
+pub fn set_failsafe_config(mode: u8, thr_us: u16, motor_mask: u32, bidir_mask: u32) {
+    with_driver_mut(|d| d.set_failsafe_config(mode, thr_us, motor_mask, bidir_mask));
+}
+
 /// Query whether binding has completed.
 pub fn is_bound() -> bool {
     with_driver(|d| d.bind_done || (d.rx_id != 0 && d.rx_id != 0xFFFF_FFFF)).unwrap_or(false)
