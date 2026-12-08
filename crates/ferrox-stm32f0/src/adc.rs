@@ -108,10 +108,39 @@ impl AdcDriver for Stm32f0AdcDriver {
                 gpioc.pupdr.modify(|r, w| w.bits(r.bits() & !0x0000_0FF3));
             }
 
-            // 4. ADC Clock Selection: Synchronous PCLK/4 (CKMODE = 10 in CFGR2)
+            // 4. Stop any in-progress conversion and disable ADC + DMA before reconfiguring
+            //    CHSELR / NDTR (RM0091 §13.12.8: writes to CHSELR are ignored while ADSTART=1).
+            if adc.cr.read().adstart().bit_is_set() {
+                adc.cr.modify(|_, w| w.adstp().set_bit());
+                let mut t = 100_000u32;
+                while adc.cr.read().adstart().bit_is_set() && t > 0 {
+                    t -= 1;
+                }
+            }
+            if adc.cr.read().aden().bit_is_set() {
+                adc.cr.modify(|_, w| w.addis().set_bit());
+                let mut t = 100_000u32;
+                while adc.cr.read().aden().bit_is_set() && t > 0 {
+                    t -= 1;
+                }
+            }
+
+            let ch1 = &dma.ch1;
+            ch1.cr.write(|w| w.bits(0));
+            dma.ifcr.write(|w| w.cgif1().set_bit());
+
+            // 5. ADC Clock Selection: Synchronous PCLK/4 (CKMODE = 10 in CFGR2)
             adc.cfgr2.write(|w| w.ckmode().bits(0b10));
 
-            // 5. Enable ADC1 with timeout protection
+            // 6. Calibrate ADC while ADEN=0 (RM0091 §13.4.1)
+            adc.cfgr1.modify(|_, w| w.dmaen().clear_bit());
+            adc.cr.modify(|_, w| w.adcal().set_bit());
+            let mut cal_t = 100_000u32;
+            while adc.cr.read().adcal().bit_is_set() && cal_t > 0 {
+                cal_t -= 1;
+            }
+
+            // 7. Enable ADC1 with timeout protection
             adc.isr.write(|w| w.adrdy().set_bit());
             adc.cr.modify(|_, w| w.aden().set_bit());
             let mut timeout = 100_000u32;
@@ -119,18 +148,16 @@ impl AdcDriver for Stm32f0AdcDriver {
                 timeout -= 1;
             }
 
-            // 6. Configure Channels
+            // 8. Configure Channels
             adc.chselr.write(|w| w.bits(chselr));
 
-            // 7. Sampling Time: 239.5 ADC cycles (SMPR = 0b111)
+            // 9. Sampling Time: 239.5 ADC cycles (SMPR = 0b111)
             adc.smpr.write(|w| w.smp().bits(0b111));
 
-            // 8. Configure ADC CFGR1
+            // 10. Configure ADC CFGR1
             adc.cfgr1.write(|w| w.dmaen().set_bit());
 
-            // 9. Configure DMA1 Channel 1:
-            let ch1 = &dma.ch1;
-            ch1.cr.write(|w| w.bits(0));
+            // 11. Configure DMA1 Channel 1:
             ch1.par
                 .write(|w| w.bits(core::ptr::addr_of!((*pac::ADC::ptr()).dr) as u32));
             ch1.mar.write(|w| w.bits(ADC_RAW_BUFFER.0.get() as u32));

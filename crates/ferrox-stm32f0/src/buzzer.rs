@@ -55,14 +55,14 @@ impl ToneOutput for Tim1Buzzer {
                 w.bits((val & !0x7F) | (6 << 4) | (1 << 3))
             });
 
-            // Enable Channel 1 output with active low polarity in CCER (CC1E | CC1P)
+            // Enable Channel 1 output with active-high polarity (CC1E=1, CC1P=0) so idle state is LOW
             tim1.ccer.modify(|r, w| {
                 let val = r.bits();
-                w.bits(val | (1 << 1) | (1 << 0))
+                w.bits((val & !(1 << 1)) | (1 << 0))
             });
 
-            // Main Output Enable (MOE) in BDTR (bit 15: MOE)
-            tim1.bdtr.modify(|r, w| w.bits(r.bits() | (1 << 15)));
+            // Keep Main Output Enable (MOE) cleared until on()
+            tim1.bdtr.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
         }
     }
 
@@ -82,7 +82,8 @@ impl ToneOutput for Tim1Buzzer {
                     tim1.cnt.write(|w| w.bits(0));
                 }
 
-                // Start counter: CEN (bit 0) | ARPE (bit 7)
+                // Enable MOE and start counter: CEN (bit 0) | ARPE (bit 7)
+                tim1.bdtr.modify(|r, w| w.bits(r.bits() | (1 << 15)));
                 tim1.cr1
                     .modify(|r, w| w.bits(r.bits() | (1 << 7) | (1 << 0)));
             }
@@ -94,6 +95,7 @@ impl ToneOutput for Tim1Buzzer {
         let tim1 = unsafe { &*pac::TIM1::ptr() };
 
         unsafe {
+            tim1.bdtr.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
             tim1.cr1.write(|w| w.bits(0));
             tim1.cnt.write(|w| w.bits(0));
             tim1.sr.write(|w| w.bits(0));

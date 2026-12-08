@@ -375,6 +375,7 @@ impl Qx7HalDescriptor for Qx7Hal {
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::B, 1));
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 5);
     const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const TELEMETRY_DIR_TX_HIGH: bool = false;
 }
 
 /// Jumper T-Pro V2 HAL Descriptor.

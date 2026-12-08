@@ -34,11 +34,12 @@ impl St7567ParallelBus {
                 gpiob.bsrr.write(|w| w.bits(1 << (3 + 16)));
             }
 
-            gpioe
-                .odr
-                .modify(|r, w| w.bits((r.bits() & !0xFF) | (byte as u32)));
+            // Atomic 8-bit write to GPIOE.ODR[7:0] avoids racing RF ISR pins PE8..PE12.
+            core::ptr::write_volatile(gpioe.odr.as_ptr() as *mut u8, byte);
 
             gpiod.bsrr.write(|w| w.bits(1 << 7));
+            cortex_m::asm::nop();
+            cortex_m::asm::nop();
             cortex_m::asm::nop();
             gpiod.bsrr.write(|w| w.bits(1 << (7 + 16)));
         }

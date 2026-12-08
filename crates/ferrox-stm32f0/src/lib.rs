@@ -122,18 +122,19 @@ fn detect_evolution() -> bool {
             // Digital input mode (MODER = 0b00)
             $port.moder.modify(|r, w| w.bits(r.bits() & !mask));
 
-            // Pull-up (PUPDR = 0b01) -> reads HIGH if floating
+            // Pull-up (PUPDR = 0b01) -> reads HIGH if floating (64,000 cycles ~= 8 ms @ 8 MHz HSI
+            // so 10..100 nF PCB ADC filter capacitors settle across the 40 kOhm internal pull-up).
             $port
                 .pupdr
                 .modify(|r, w| w.bits((r.bits() & !mask) | (0b01 << shift)));
-            cortex_m::asm::delay(800);
+            cortex_m::asm::delay(64_000);
             let high = ($port.idr.read().bits() & bit) != 0;
 
             // Pull-down (PUPDR = 0b10) -> reads LOW if floating
             $port
                 .pupdr
                 .modify(|r, w| w.bits((r.bits() & !mask) | (0b10 << shift)));
-            cortex_m::asm::delay(800);
+            cortex_m::asm::delay(64_000);
             let low = ($port.idr.read().bits() & bit) == 0;
 
             // Restore floating state before ADC init
@@ -153,12 +154,19 @@ fn detect_evolution() -> bool {
             .modify(|r, w| w.bits(r.bits() | (1 << 17) | (1 << 18) | (1 << 21)));
         let _ = rcc.ahbenr.read().bits();
 
+        // Latch PB15 soft-power HIGH immediately before the multi-ms probe so warm resets
+        // cannot drop board power while PA7/PB1 settle.
+        gpiob.bsrr.write(|w| w.bs15().set_bit());
+        gpiob
+            .moder
+            .modify(|r, w| w.bits((r.bits() & !(0b11 << 30)) | (0b01 << 30)));
+
         // 1. Check PE10 (RF0) hardware pulldown
         gpioe.moder.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
         gpioe
             .pupdr
             .modify(|r, w| w.bits((r.bits() & !(0b11 << 20)) | (0b01 << 20)));
-        cortex_m::asm::delay(800);
+        cortex_m::asm::delay(8_000);
         let pe10_pulled_down = (gpioe.idr.read().bits() & (1 << 10)) == 0;
         gpioe.pupdr.modify(|r, w| w.bits(r.bits() & !(0b11 << 20)));
 

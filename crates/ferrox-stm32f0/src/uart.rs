@@ -256,9 +256,12 @@ impl SerialPort for I6xSerialPort {
             let usart2 = &*pac::USART2::ptr();
             let dma = &*pac::DMA1::ptr();
 
-            let mut timeout = 20_000u32;
+            let mut timeout = 200_000u32;
             while I6X_TX_BUSY.load(Ordering::Acquire) && timeout > 0 {
                 timeout -= 1;
+            }
+            if I6X_TX_BUSY.load(Ordering::Acquire) {
+                return;
             }
 
             I6X_TX_BUSY.store(true, Ordering::Release);

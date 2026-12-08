@@ -70,7 +70,10 @@ pub const fn resolve_serial_route(
             external_bay,
             baud_idx: if crsf_baud_idx <= 4 { crsf_baud_idx } else { 2 },
             framing: SerialFraming::Format8N1,
-            duplex: if external_bay && crsf_half_duplex {
+            duplex: if (external_bay
+                || !<crate::board::ActiveBoard as crate::board::BoardProfile>::HAS_EXTERNAL_MODULE_BAY)
+                && crsf_half_duplex
+            {
                 SerialDuplex::HalfDuplexSport
             } else {
                 SerialDuplex::FullDuplex
@@ -430,15 +433,21 @@ mod tests {
 
     #[test]
     fn test_resolve_serial_route_exhaustive_matrix() {
-        // Internal CRSF -> FullDuplex 8N1 normal polarity at selected baud
+        // Internal CRSF -> FullDuplex on dual-bay boards, HalfDuplexSport on single-UART boards (i6X/i6S)
         let int_crsf = resolve_serial_route(RfProtocol::Crsf, false, true, 3);
+        let expected_int_duplex =
+            if <crate::board::ActiveBoard as crate::board::BoardProfile>::HAS_EXTERNAL_MODULE_BAY {
+                SerialDuplex::FullDuplex
+            } else {
+                SerialDuplex::HalfDuplexSport
+            };
         assert_eq!(
             int_crsf,
             SerialRouteConfig {
                 external_bay: false,
                 baud_idx: 3,
                 framing: SerialFraming::Format8N1,
-                duplex: SerialDuplex::FullDuplex,
+                duplex: expected_int_duplex,
                 tx_inverted: false,
             }
         );

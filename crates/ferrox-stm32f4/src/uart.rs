@@ -814,7 +814,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             BusMode::InternalUsart1 => {
                 let usart1 = unsafe { &*pac::USART1::ptr() };
                 for &b in bytes {
-                    let mut timeout = 50_000;
+                    let mut timeout = 300_000;
                     while (usart1.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
@@ -839,7 +839,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 }
                 Self::set_sport_dir_tx();
                 for &b in bytes {
-                    let mut timeout = 50_000;
+                    let mut timeout = 300_000;
                     while (usart2.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
@@ -859,7 +859,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                     }
                 }
                 // Wait for Transmit Complete (TC, bit 6) before releasing Pin 5 back to RX
-                let mut tc_timeout = 50_000;
+                let mut tc_timeout = 600_000;
                 while (usart2.sr.read().bits() & (1 << 6)) == 0 && tc_timeout > 0 {
                     tc_timeout -= 1;
                 }
@@ -884,7 +884,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             BusMode::ExternalFullUsart6 | BusMode::ExternalSplitMpm => {
                 let usart6 = unsafe { &*pac::USART6::ptr() };
                 for &b in bytes {
-                    let mut timeout = 50_000;
+                    let mut timeout = 300_000;
                     while (usart6.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }

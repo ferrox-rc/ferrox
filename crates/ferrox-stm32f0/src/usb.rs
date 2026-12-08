@@ -428,6 +428,11 @@ impl UsbDriver for Stm32f0UsbDriver {
                 PT_RX_TAIL = (PT_RX_TAIL + 1) % PT_RX_CAP;
                 n += 1;
             }
+            let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
+            let free = (PT_RX_CAP - 1).saturating_sub(used);
+            if PASSTHROUGH_ACTIVE && free >= CDC_PACKET_SIZE {
+                ep_set_stat_rx(2, STAT_VALID);
+            }
             n
         })
     }
@@ -531,10 +536,15 @@ unsafe fn on_endpoint_ctr(ep_id: u8) {
                         PT_RX_HEAD = next;
                     }
                 }
+                let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
+                let free = (PT_RX_CAP - 1).saturating_sub(used);
+                if free >= CDC_PACKET_SIZE {
+                    ep_set_stat_rx(2, STAT_VALID);
+                }
             } else {
                 SERIAL_HANDLER.push_rx(&buf[..len]);
+                ep_set_stat_rx(2, STAT_VALID);
             }
-            ep_set_stat_rx(2, STAT_VALID);
         }
     }
 

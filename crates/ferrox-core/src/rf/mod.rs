@@ -188,6 +188,9 @@ pub fn set_silenced(silenced: bool) {
         if silenced {
             RF_SILENCED.store(true, Ordering::Release);
             cortex_m::interrupt::free(|_| {
+                // 0. Mask A7105 GIO2 EXTI before sleeping so the GIO2 falling edge on
+                // STROBE_SLEEP cannot fire on_gio2_event() and strobe A7105 back awake (A7105 §10).
+                spi::disable_gio2_irq();
                 // 1. Disable external PA and LNA frontend
                 spi::set_tx_rx_mode(spi::RF_MODE_OFF);
                 // 2. Strobe A7105 into deep power-down sleep (< 1 µA, XTAL off)
