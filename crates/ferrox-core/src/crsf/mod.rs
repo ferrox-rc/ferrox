@@ -827,7 +827,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                     opt_slice_len = unit_end.saturating_sub(unit_start);
                 }
             }
-        } else if p_type == protocol::CRSF_TYPE_FLOAT {
+        } else if cfg!(any(feature = "crsf-full", test)) && p_type == protocol::CRSF_TYPE_FLOAT {
             // Wire layout: value(i32 BE), min(i32 BE), max(i32 BE), default(i32 BE),
             // decimal_point(u8), step(i32 BE), unit\0
             if rest_start + 16 <= chunk.len() {
@@ -939,7 +939,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
             }
             opt_slice_start = rest_start;
             opt_slice_len = info_end.saturating_sub(rest_start);
-        } else if p_type == protocol::CRSF_TYPE_STRING {
+        } else if cfg!(any(feature = "crsf-full", test)) && p_type == protocol::CRSF_TYPE_STRING {
             // Support both TBS/ELRS spec `[value\0, max_len]` and `[max_len, value\0]` layouts.
             let first = chunk[rest_start];
             if first < 0x20 && first != 0 && rest_start + 1 < chunk.len() {

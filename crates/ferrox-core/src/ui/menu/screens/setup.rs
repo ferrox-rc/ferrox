@@ -1142,6 +1142,7 @@ pub fn update_rx_setup(
                         buzzer.click();
                     }
                 }
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
                 (RfProtocol::Cc2500 | RfProtocol::Mpm, idx) => match mpm_row_at(idx) {
                     Some(MpmRow::Mode | MpmRow::Sub | MpmRow::RxNum | MpmRow::FreqTune) => {
                         ctrl.editing = true;
@@ -1204,7 +1205,8 @@ pub fn update_rx_setup(
         }
     } else {
         // Editing Phase
-        let is_mpm_family = matches!(current_proto, RfProtocol::Cc2500 | RfProtocol::Mpm);
+        let is_mpm_family = cfg!(any(feature = "rf-cc2500", feature = "rf-mpm"))
+            && matches!(current_proto, RfProtocol::Cc2500 | RfProtocol::Mpm);
         match ctrl.selected_item {
             0 => {
                 if keys.up {
@@ -1378,6 +1380,7 @@ pub fn update_rx_setup(
             };
             widgets::draw_footer(lcd, footer);
         }
+        #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         RfProtocol::Cc2500 | RfProtocol::Mpm => {
             for slot in 0..4 {
                 let idx = ctrl.scroll_offset + slot;
