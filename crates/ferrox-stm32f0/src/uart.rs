@@ -1,10 +1,13 @@
 //! Hardware USART drivers for CRSF / ExpressLRS on STM32F072.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use ferrox_core::hal::{SerialFraming, SerialPort};
+#[cfg(feature = "usb-passthrough")]
+use ferrox_core::hal::SerialFraming;
+use ferrox_core::hal::SerialPort;
 use stm32f0xx_hal::pac::{self, interrupt};
 
 #[inline(always)]
+#[cfg(feature = "usb-passthrough")]
 const fn f0_framing_cr_bits(framing: SerialFraming) -> (u32, u32) {
     match framing {
         SerialFraming::Format8N1 => (0u32, 0u32),
@@ -221,6 +224,7 @@ impl SerialPort for I6xSerialPort {
         }
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn configure_passthrough(
         &mut self,
         enabled: bool,
@@ -511,6 +515,7 @@ impl SerialPort for I6sSerialPort {
         }
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn configure_passthrough(
         &mut self,
         enabled: bool,

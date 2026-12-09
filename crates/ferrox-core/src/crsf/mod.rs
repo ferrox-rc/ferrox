@@ -281,7 +281,7 @@ impl Parameter {
             min_value: 0,
             max_value: 0,
             status: 0,
-            step: 1,
+            step: 0, // Zeroed so CONFIG_ENGINE stays in .bss (float_step() clamps to >= 1)
             name_offset: 0,
             name_len: 0,
             options_offset: 0,

@@ -397,6 +397,7 @@ impl UsbDriver for Stm32f0UsbDriver {
         unsafe { CONFIG_VALUE != 0 }
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn set_passthrough_mode(&mut self, enabled: bool) {
         cortex_m::interrupt::free(|_| unsafe {
             PASSTHROUGH_ACTIVE = enabled;
@@ -405,10 +406,12 @@ impl UsbDriver for Stm32f0UsbDriver {
         });
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn current_line_coding(&self) -> UsbLineCoding {
         cortex_m::interrupt::free(|_| unsafe { CURRENT_LINE_CODING })
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn take_line_coding_changed(&mut self) -> Option<UsbLineCoding> {
         cortex_m::interrupt::free(|_| unsafe {
             if LINE_CODING_CHANGED {
@@ -420,6 +423,7 @@ impl UsbDriver for Stm32f0UsbDriver {
         })
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn read_raw(&mut self, buf: &mut [u8]) -> usize {
         cortex_m::interrupt::free(|_| unsafe {
             let mut n = 0usize;
@@ -437,6 +441,7 @@ impl UsbDriver for Stm32f0UsbDriver {
         })
     }
 
+    #[cfg(feature = "usb-passthrough")]
     fn write_raw(&mut self, data: &[u8]) -> usize {
         if data.is_empty() {
             return 0;
