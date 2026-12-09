@@ -9,6 +9,7 @@
 use crate::board::{ActiveBoard, BoardIdleHook, BoardProfile};
 use crate::buzzer::Buzzer;
 use crate::calib::CalibWizard;
+#[cfg(feature = "rf-crsf")]
 use crate::crsf;
 use crate::display::St7567;
 #[cfg(feature = "rf-dsm")]
@@ -103,9 +104,11 @@ impl FlightPipeline {
         self.pkts_rx_zero = raw_pkts_rx;
 
         match proto {
+            #[cfg(feature = "rf-crsf")]
             crate::board::RfProtocol::Crsf => crsf::reset_telemetry(),
             #[cfg(feature = "rf-dsm")]
             crate::board::RfProtocol::Dsm => dsm::reset_telemetry(),
+            #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
             crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                 rf::mpm::reset_telemetry()
             }
@@ -259,13 +262,17 @@ impl FlightPipeline {
             crate::uart::configure_route(serial_active, serial_route);
         }
 
+        #[cfg(feature = "rf-crsf")]
         crsf::set_enabled(
             is_crsf && rf_active,
             active_model.crsf_baud,
             active_model.crsf_half_duplex != 0,
         );
+        #[cfg(not(feature = "rf-crsf"))]
+        let _ = is_crsf;
         #[cfg(feature = "rf-dsm")]
         dsm::set_enabled(proto == crate::board::RfProtocol::Dsm && rf_active);
+        #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         rf::mpm::set_enabled(
             matches!(
                 proto,
@@ -276,6 +283,7 @@ impl FlightPipeline {
 
         if rf_active {
             match proto {
+                #[cfg(feature = "rf-crsf")]
                 crate::board::RfProtocol::Crsf => {
                     crsf::send_model_id(storage.radio.active_model, model_changed);
                     let arm_mode_switch = active_model.crsf_arm_mode != 0;
@@ -284,6 +292,8 @@ impl FlightPipeline {
                     let _ = self.multiswitch.tick(now, active_model, true);
                     crsf::poll_telemetry(now);
                 }
+                #[cfg(not(feature = "rf-crsf"))]
+                crate::board::RfProtocol::Crsf => {}
                 #[cfg(feature = "rf-dsm")]
                 crate::board::RfProtocol::Dsm => {
                     dsm::set_bind_mode(rf::is_binding());
@@ -306,11 +316,22 @@ impl FlightPipeline {
                 }
                 #[cfg(not(feature = "rf-dsm"))]
                 crate::board::RfProtocol::Dsm => {}
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
-                    let spec = if proto == crate::board::RfProtocol::Mpm {
-                        rf::mpm::MpmProtocol::from_u8(active_model.rx_serial_proto).spec()
-                    } else {
-                        rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto).spec()
+                    let spec = {
+                        #[cfg(feature = "rf-mpm")]
+                        {
+                            if proto == crate::board::RfProtocol::Mpm {
+                                rf::mpm::MpmProtocol::from_u8(active_model.rx_serial_proto).spec()
+                            } else {
+                                rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto)
+                                    .spec()
+                            }
+                        }
+                        #[cfg(not(feature = "rf-mpm"))]
+                        {
+                            rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto).spec()
+                        }
                     };
                     rf::mpm::update_link(
                         now,
@@ -333,6 +354,8 @@ impl FlightPipeline {
                     rf::mpm::poll_telemetry(now);
                     rf::set_channels(&rf_chs);
                 }
+                #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
+                crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {}
                 crate::board::RfProtocol::Afhds2a => {
                     rf::set_failsafe_config(
                         active_model.failsafe_mode,
@@ -353,9 +376,11 @@ impl FlightPipeline {
 
         // 7. Map telemetry data based on active protocol
         let mut telem = match proto {
+            #[cfg(feature = "rf-crsf")]
             crate::board::RfProtocol::Crsf => TelemetryData::from_crsf(&crsf::get_telemetry()),
             #[cfg(feature = "rf-dsm")]
             crate::board::RfProtocol::Dsm => TelemetryData::from_dsm(&dsm::get_telemetry(), now),
+            #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
             crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                 TelemetryData::from_mpm(&rf::mpm::get_telemetry())
             }
@@ -1628,6 +1653,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     usb::init(storage.radio.usb_mode);
 
     // Initialize CRSF / ExpressLRS expansion bay peripheral
+    #[cfg(feature = "rf-crsf")]
     crsf::init(storage.radio.ext_module_pwr == 0);
 
     // Initialize Trainer / PPM subsystem (PPM Out generator and Student PPM In capture)

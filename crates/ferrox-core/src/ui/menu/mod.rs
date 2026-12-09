@@ -542,7 +542,12 @@ impl MenuController {
                 screens::setup::update_rx_setup(self, lcd, &nav_keys, storage, buzzer);
             }
             MenuState::CrsfSetup => {
+                #[cfg(feature = "rf-crsf")]
                 screens::crsf::update(self, lcd, &nav_keys, buzzer);
+                #[cfg(not(feature = "rf-crsf"))]
+                {
+                    self.state = MenuState::RxSetup;
+                }
             }
             MenuState::DsmSetup => {
                 #[cfg(feature = "dsm-fwd-prog")]

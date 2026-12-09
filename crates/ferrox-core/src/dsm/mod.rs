@@ -618,13 +618,12 @@ pub fn poll_telemetry(now_ms: u32) {
                         let off = if len >= 18 { 2 } else { 0 };
                         let mut telem_buf = [0u8; 16];
                         telem_buf.copy_from_slice(&payload[off..off + 16]);
-                        let sensor_id = telem_buf[0];
-
                         if decode_spektrum_sensor(&telem_buf, &mut DSM_TELEMETRY) {
                             LAST_DSM_TELEM_MS = now_ms;
                         }
                         #[cfg(feature = "dsm-fwd-prog")]
                         {
+                            let sensor_id = telem_buf[0];
                             if sensor_id == TELEM_ID_FWD_PROG || sensor_id == TELEM_ID_TEXTGEN {
                                 DSM_TELEMETRY.connected = true;
                                 LAST_DSM_TELEM_MS = now_ms;
