@@ -703,10 +703,10 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                     0x0600..=0x060F => {
                         telem.capacity_mah = val_u32;
                     }
-                    // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000)
+                    // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000 ~= * 1214 >> 16)
                     0x0830..=0x083F => {
                         telem.gps_speed_kmh_x10 =
-                            ((val_u32 as u64 * 1852) / 100_000).min(u16::MAX as u64) as u16;
+                            ((val_u32.min(3_500_000) * 1214) >> 16).min(u16::MAX as u32) as u16;
                     }
                     _ => {}
                 }

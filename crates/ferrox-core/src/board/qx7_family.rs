@@ -476,9 +476,10 @@ macro_rules! impl_qx7_board_profile {
                 if raw == 0 {
                     return 0;
                 }
-                let mv = (raw as u64 * 3300 * 659) / (4095 * 160);
+                // Exact GCD-reduced form of (raw * 3300 * 659) / (4095 * 160) (GCD = 300)
+                let mv = (raw as u32 * 7249) / 2184;
                 let drop = if raw > 100 { 250 } else { 0 };
-                (mv as u32 + drop) as u16
+                (mv + drop) as u16
             }
 
             #[inline]

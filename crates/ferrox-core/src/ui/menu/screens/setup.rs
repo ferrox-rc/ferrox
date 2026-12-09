@@ -2230,7 +2230,7 @@ mod multi_flash_ui {
         lcd.draw_str_4x6(28, 15, target.as_str(), false);
 
         let pct = if total > 0 {
-            ((done as u64 * 100) / total as u64).min(100) as u32
+            (done.saturating_mul(100) / total).min(100)
         } else {
             0
         };
