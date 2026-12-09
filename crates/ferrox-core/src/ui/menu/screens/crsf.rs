@@ -299,11 +299,11 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 let cur = STR_EDIT_CURSOR.min(len - 1);
                                 if keys.up {
                                     let c = STR_EDIT_BUF[cur];
-                                    STR_EDIT_BUF[cur] = if c >= b'~' || c < b' ' { b' ' } else { c + 1 };
+                                    STR_EDIT_BUF[cur] = if !(b' '..b'~').contains(&c) { b' ' } else { c + 1 };
                                     buzzer.click();
                                 } else if keys.down {
                                     let c = STR_EDIT_BUF[cur];
-                                    STR_EDIT_BUF[cur] = if c <= b' ' || c > b'~' { b'~' } else { c - 1 };
+                                    STR_EDIT_BUF[cur] = if !(b'!'..=b'~').contains(&c) { b'~' } else { c - 1 };
                                     buzzer.click();
                                 } else if keys.ok {
                                     if cur + 1 < len {
@@ -649,14 +649,15 @@ fn render_param_row(
                 let win_start = cur.saturating_sub(6);
                 let win_end = (win_start + 12).min(len);
                 let mut pos = 0usize;
-                for i in win_start..win_end {
+                for (offset, &ch) in STR_EDIT_BUF[win_start..win_end].iter().enumerate() {
+                    let i = win_start + offset;
                     if i == cur && pos + 3 <= ed_buf.len() {
                         ed_buf[pos] = b'[';
-                        ed_buf[pos + 1] = STR_EDIT_BUF[i];
+                        ed_buf[pos + 1] = ch;
                         ed_buf[pos + 2] = b']';
                         pos += 3;
                     } else if pos < ed_buf.len() {
-                        ed_buf[pos] = STR_EDIT_BUF[i];
+                        ed_buf[pos] = ch;
                         pos += 1;
                     }
                 }

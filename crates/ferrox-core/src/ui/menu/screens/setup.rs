@@ -2238,11 +2238,7 @@ mod multi_flash_ui {
         lcd.draw_str_4x6(4, 15, "BAY:", false);
         lcd.draw_str_4x6(28, 15, target.as_str(), false);
 
-        let pct = if total > 0 {
-            (done.saturating_mul(100) / total).min(100)
-        } else {
-            0
-        };
+        let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
         let mut pbuf = [0u8; 10];
         let pstr = format_u32_dec(pct, &mut pbuf);
         lcd.draw_str_4x6(4, 26, "PROG:", false);
