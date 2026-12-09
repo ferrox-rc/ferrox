@@ -73,6 +73,7 @@ impl BoardProfile for I6xSpec {
         RadioSetupItem::LcdContrast,
         RadioSetupItem::BatteryWarn,
         RadioSetupItem::UsbMode,
+        #[cfg(feature = "usb-passthrough")]
         RadioSetupItem::UsbPassthrough,
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::StickMode,

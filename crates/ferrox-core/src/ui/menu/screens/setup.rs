@@ -116,10 +116,14 @@ pub fn update_radio_setup(
                 crate::usb::request_init(storage.radio.usb_mode);
             }
             RadioSetupItem::UsbPassthrough => {
-                buzzer.click();
-                ctrl.state = MenuState::UsbPassthrough;
-                ctrl.sub_idx = crate::usb::passthrough::PassthroughTarget::default_for_board() as usize;
-                return;
+                #[cfg(any(feature = "usb-passthrough", test))]
+                {
+                    buzzer.click();
+                    ctrl.state = MenuState::UsbPassthrough;
+                    ctrl.sub_idx =
+                        crate::usb::passthrough::PassthroughTarget::default_for_board() as usize;
+                    return;
+                }
             }
             RadioSetupItem::FlashMulti => {
                 buzzer.click();
@@ -2029,6 +2033,7 @@ fn render_crsf_row(
     }
 }
 
+#[cfg(any(feature = "usb-passthrough", test))]
 fn format_u32_dec(mut val: u32, buf: &mut [u8; 10]) -> &str {
     if val == 0 {
         buf[0] = b'0';
@@ -2043,6 +2048,7 @@ fn format_u32_dec(mut val: u32, buf: &mut [u8; 10]) -> &str {
     core::str::from_utf8(&buf[i..]).unwrap_or("0")
 }
 
+#[cfg(any(feature = "usb-passthrough", test))]
 pub fn update_usb_passthrough(
     ctrl: &mut MenuController,
     lcd: &mut St7567,

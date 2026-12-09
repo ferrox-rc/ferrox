@@ -4,7 +4,19 @@
 
 pub mod descriptors;
 pub mod hid;
+#[cfg(any(feature = "usb-passthrough", test))]
 pub mod passthrough;
+#[cfg(not(any(feature = "usb-passthrough", test)))]
+pub mod passthrough {
+    #[inline(always)]
+    pub fn is_active() -> bool {
+        false
+    }
+    #[inline(always)]
+    pub fn tick(_now_ms: u32) {}
+    #[inline(always)]
+    pub fn stop() {}
+}
 pub mod serial;
 
 use crate::hal::{UsbDriver, UsbLineCoding};

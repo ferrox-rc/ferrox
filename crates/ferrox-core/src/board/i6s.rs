@@ -77,6 +77,7 @@ impl BoardProfile for I6sSpec {
         RadioSetupItem::LcdContrast,
         RadioSetupItem::BatteryWarn,
         RadioSetupItem::UsbMode,
+        #[cfg(feature = "usb-passthrough")]
         RadioSetupItem::UsbPassthrough,
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::RearLeftFunc,

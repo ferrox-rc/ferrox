@@ -506,7 +506,12 @@ impl MenuController {
                 screens::setup::update_hardware_setup(self, lcd, &nav_keys, storage, buzzer);
             }
             MenuState::UsbPassthrough => {
+                #[cfg(any(feature = "usb-passthrough", test))]
                 screens::setup::update_usb_passthrough(self, lcd, &nav_keys, storage, buzzer);
+                #[cfg(not(any(feature = "usb-passthrough", test)))]
+                {
+                    self.state = MenuState::RadioSetup;
+                }
             }
             MenuState::MultiFlash => {
                 #[cfg(any(feature = "sd-logging", test))]
