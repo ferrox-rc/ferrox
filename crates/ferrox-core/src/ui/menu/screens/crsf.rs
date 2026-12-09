@@ -9,9 +9,13 @@ use crate::display::St7567;
 use crate::menu::widgets;
 use crate::menu::{MenuController, MenuState, NavKeys};
 
+#[cfg(feature = "crsf-full")]
 const MAX_STR_EDIT_LEN: usize = 32;
+#[cfg(feature = "crsf-full")]
 static mut STR_EDIT_BUF: [u8; MAX_STR_EDIT_LEN] = [b' '; MAX_STR_EDIT_LEN];
+#[cfg(feature = "crsf-full")]
 static mut STR_EDIT_LEN: usize = 0;
+#[cfg(feature = "crsf-full")]
 static mut STR_EDIT_CURSOR: usize = 0;
 
 /// Helper to exit back to the previous radio setup menu.
@@ -265,7 +269,11 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 buzzer.click();
                             }
                         } else if p.is_integer() || p.is_float() {
-                            let step = if p.is_float() { p.float_step() } else { 1 };
+                            let step = if cfg!(feature = "crsf-full") && p.is_float() {
+                                p.float_step()
+                            } else {
+                                1
+                            };
                             if keys.up {
                                 if ctrl.edit_val < p.max_value {
                                     ctrl.edit_val = ctrl.edit_val.saturating_add(step).min(p.max_value);
@@ -285,6 +293,7 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 buzzer.click();
                             }
                         } else if p_type == crsf::protocol::CRSF_TYPE_STRING {
+                            #[cfg(feature = "crsf-full")]
                             unsafe {
                                 let len = STR_EDIT_LEN.clamp(1, MAX_STR_EDIT_LEN);
                                 let cur = STR_EDIT_CURSOR.min(len - 1);
@@ -346,19 +355,22 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                                 ctrl.edit_val = p.value;
                                 buzzer.click();
                             } else if p_type == crsf::protocol::CRSF_TYPE_STRING {
-                                // Enter inline character editor for STRING
-                                let existing = p.info_str(&engine.string_pool).as_bytes();
-                                let max_len = (p.max_value.clamp(1, MAX_STR_EDIT_LEN as i32) as usize)
-                                    .max(existing.len().min(MAX_STR_EDIT_LEN));
-                                unsafe {
-                                    STR_EDIT_BUF = [b' '; MAX_STR_EDIT_LEN];
-                                    let copy_len = existing.len().min(max_len);
-                                    STR_EDIT_BUF[..copy_len].copy_from_slice(&existing[..copy_len]);
-                                    STR_EDIT_LEN = max_len;
-                                    STR_EDIT_CURSOR = 0;
+                                #[cfg(feature = "crsf-full")]
+                                {
+                                    // Enter inline character editor for STRING
+                                    let existing = p.info_str(&engine.string_pool).as_bytes();
+                                    let max_len = (p.max_value.clamp(1, MAX_STR_EDIT_LEN as i32) as usize)
+                                        .max(existing.len().min(MAX_STR_EDIT_LEN));
+                                    unsafe {
+                                        STR_EDIT_BUF = [b' '; MAX_STR_EDIT_LEN];
+                                        let copy_len = existing.len().min(max_len);
+                                        STR_EDIT_BUF[..copy_len].copy_from_slice(&existing[..copy_len]);
+                                        STR_EDIT_LEN = max_len;
+                                        STR_EDIT_CURSOR = 0;
+                                    }
+                                    ctrl.editing = true;
+                                    buzzer.click();
                                 }
-                                ctrl.editing = true;
-                                buzzer.click();
                             } else if p_type == crsf::protocol::CRSF_TYPE_COMMAND {
                                 crsf::trigger_command(actual_idx);
                                 buzzer.play_tone(2400, 80);
@@ -627,6 +639,7 @@ fn render_param_row(
         lcd.draw_str_6x10(6, y, c_str, is_sel);
     } else if p_type == crsf::protocol::CRSF_TYPE_INFO || p_type == crsf::protocol::CRSF_TYPE_STRING
     {
+        #[cfg(feature = "crsf-full")]
         if p_type == crsf::protocol::CRSF_TYPE_STRING && is_sel && editing {
             // Render inline string editor with active character bracketed: ...[X]...
             let mut ed_buf = [b' '; 20];
@@ -655,7 +668,9 @@ fn render_param_row(
             let name_disp = &name[..name.len().min(max_name_chars)];
             lcd.draw_str_6x10(4, y, name_disp, is_sel);
             lcd.draw_str_4x6(val_x, y + 2, ed_str, is_sel);
-        } else {
+            return;
+        }
+        {
             let info = p.info_str(&engine.string_pool);
             if info.is_empty() {
                 let max_n_chars = 19usize;
@@ -682,7 +697,7 @@ fn render_param_row(
     } else if p.is_integer() || p.is_float() {
         let mut num_buf = [0u8; 16];
         let val_to_show = if is_sel && editing { edit_val } else { p.value };
-        let num_str = if p.is_float() && p.decimal_point() > 0 {
+        let num_str = if cfg!(feature = "crsf-full") && p.is_float() && p.decimal_point() > 0 {
             crate::ui::format::format_fixed(
                 val_to_show,
                 p.decimal_point(),

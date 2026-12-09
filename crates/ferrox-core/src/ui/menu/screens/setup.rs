@@ -826,10 +826,13 @@ pub fn update_rx_setup(
         ),
         _ => None,
     };
+    #[cfg(any(feature = "rf-mpm", feature = "rf-cc2500"))]
     let mpm_subs: &'static [&'static str] = match active_mpm_spec {
         Some(spec) => crate::rf::mpm::sub_protocols_for(spec.wire_id),
         None => &[],
     };
+    #[cfg(not(any(feature = "rf-mpm", feature = "rf-cc2500")))]
+    let mpm_subs: &'static [&'static str] = &[];
     let has_sub_opt = mpm_subs.len() > 1;
     let has_d16_opt = match active_mpm_spec {
         Some(spec) => crate::rf::mpm::is_d16_protocol(spec.wire_id),
