@@ -142,6 +142,7 @@ impl BoardProfile for I6sSpec {
 
     const AUX_SOURCES: &'static [u8] = &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+        58,
     ];
 
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[

@@ -1717,7 +1717,7 @@ impl RadioStorage {
         if m.crsf_arm_mode > 1 {
             m.crsf_arm_mode = 0;
         }
-        if m.timer_source > 31 {
+        if m.timer_source > 47 {
             m.timer_source = 0;
         }
         if m.timer_secs > 3600 {
@@ -1736,7 +1736,7 @@ impl RadioStorage {
             if timer.secs > 3600 {
                 timer.secs = 0;
             }
-            if timer.start_src > 31 {
+            if timer.start_src > 47 {
                 timer.start_src = 0;
             }
             if timer.stop_src > 44 {

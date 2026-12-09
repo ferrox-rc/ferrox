@@ -131,7 +131,8 @@ impl BoardProfile for I6xSpec {
     const ADAPTIVE_CH_NAMES: &'static [&'static str] =
         &["A", "B", "C", "D", "1", "2", "3", "4", "5", "6"];
 
-    const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 35, 36, 37, 38];
+    const AUX_SOURCES: &'static [u8] =
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 35, 36, 37, 38, 58];
 
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[
         #[cfg(feature = "rf-afhds2a")]
