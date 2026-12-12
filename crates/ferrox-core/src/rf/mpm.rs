@@ -14,7 +14,7 @@ pub use crate::rf::cc2500::{Cc2500Protocol, MultiProtoSpec};
 /// UART baud index for 100,000 baud 8E2 (Even Parity, 2 Stop Bits) MULTI-Module stream.
 pub const BAUD_IDX_MULTI_100K_8E2: u8 = crate::uart::BAUD_IDX_MULTI_100K_8E2;
 
-/// MULTI-Module Wire Protocol IDs (per DIY-Multiprotocol-TX-Module `Multiprotocol.h`):
+/// MULTI-Module Wire Protocol IDs (authoritative per DIY-Multiprotocol-TX-Module `Multiprotocol.h`):
 pub const MPM_PROTO_FLYSKY: u8 = 1;
 pub const MPM_PROTO_HUBSAN: u8 = 2;
 pub const MPM_PROTO_FRSKY_D: u8 = 3;
@@ -29,38 +29,76 @@ pub const MPM_PROTO_SLT: u8 = 11;
 pub const MPM_PROTO_CX10: u8 = 12;
 pub const MPM_PROTO_BAYANG: u8 = 14;
 pub const MPM_PROTO_FRSKY_X: u8 = 15;
+pub const MPM_PROTO_ESKY: u8 = 16;
+pub const MPM_PROTO_MT99XX: u8 = 17;
 pub const MPM_PROTO_MJXQ: u8 = 18;
 pub const MPM_PROTO_SFHSS: u8 = 21;
+pub const MPM_PROTO_FQ777: u8 = 23;
 pub const MPM_PROTO_ASSAN: u8 = 24;
 pub const MPM_PROTO_FRSKY_V: u8 = 25;
 pub const MPM_PROTO_AFHDS2A: u8 = 28;
-pub const MPM_PROTO_ESKY: u8 = 29;
-pub const MPM_PROTO_FQ777: u8 = 31;
-pub const MPM_PROTO_CORONA: u8 = 36;
+pub const MPM_PROTO_WK2X01: u8 = 30;
+pub const MPM_PROTO_Q303: u8 = 31;
+pub const MPM_PROTO_CABELL: u8 = 34;
+pub const MPM_PROTO_ESKY150: u8 = 35;
+pub const MPM_PROTO_H8_3D: u8 = 36;
+pub const MPM_PROTO_CORONA: u8 = 37;
 pub const MPM_PROTO_HITEC: u8 = 39;
+pub const MPM_PROTO_WFLY: u8 = 40;
+pub const MPM_PROTO_BUGS: u8 = 41;
+pub const MPM_PROTO_TRAXXAS: u8 = 43;
 pub const MPM_PROTO_E01X: u8 = 45;
+pub const MPM_PROTO_V911S: u8 = 46;
+pub const MPM_PROTO_GD00X: u8 = 47;
 pub const MPM_PROTO_V761: u8 = 48;
 pub const MPM_PROTO_KF606: u8 = 49;
 pub const MPM_PROTO_REDPINE: u8 = 50;
-pub const MPM_PROTO_FRSKY_R9: u8 = 55;
-pub const MPM_PROTO_ESKY150: u8 = 56;
 pub const MPM_PROTO_HOTT: u8 = 57;
+pub const MPM_PROTO_FX: u8 = 58;
 pub const MPM_PROTO_PELIKAN: u8 = 60;
+pub const MPM_PROTO_EAZYRC: u8 = 61;
+pub const MPM_PROTO_XK: u8 = 62;
 pub const MPM_PROTO_FRSKY_X2: u8 = 64;
-pub const MPM_PROTO_XK: u8 = 66;
-pub const MPM_PROTO_RLINK: u8 = 67;
-pub const MPM_PROTO_E016HV2: u8 = 68;
-pub const MPM_PROTO_SKYARTEC: u8 = 70;
+pub const MPM_PROTO_FRSKY_R9: u8 = 65;
+pub const MPM_PROTO_FRSKYL: u8 = 67;
+pub const MPM_PROTO_SKYARTEC: u8 = 68;
+pub const MPM_PROTO_ESKY150V2: u8 = 69;
 pub const MPM_PROTO_JJRC345: u8 = 71;
 pub const MPM_PROTO_Q90C: u8 = 72;
+pub const MPM_PROTO_KYOSHO: u8 = 73;
 pub const MPM_PROTO_RADIOLINK: u8 = 74;
-pub const MPM_PROTO_OMP: u8 = 76;
-pub const MPM_PROTO_MLINK: u8 = 77;
-pub const MPM_PROTO_FRSKYL: u8 = 79;
-pub const MPM_PROTO_KYOSHO: u8 = 83;
+pub const MPM_PROTO_RLINK: u8 = 74;
+pub const MPM_PROTO_OMP: u8 = 77;
+pub const MPM_PROTO_MLINK: u8 = 78;
+pub const MPM_PROTO_WFLY2: u8 = 79;
+pub const MPM_PROTO_E016HV2: u8 = 80;
+pub const MPM_PROTO_LOLI: u8 = 82;
+pub const MPM_PROTO_E129: u8 = 83;
+pub const MPM_PROTO_JOYSWAY: u8 = 84;
+pub const MPM_PROTO_E016H: u8 = 85;
+pub const MPM_PROTO_LOSI: u8 = 89;
+pub const MPM_PROTO_MT99XX2: u8 = 92;
+pub const MPM_PROTO_KYOSHO2: u8 = 93;
+pub const MPM_PROTO_SCORPIO: u8 = 94;
+pub const MPM_PROTO_BLUEFLY: u8 = 95;
+pub const MPM_PROTO_BUMBLEB: u8 = 96;
+pub const MPM_PROTO_SGF22: u8 = 97;
+pub const MPM_PROTO_KYOSHO3: u8 = 98;
+pub const MPM_PROTO_XK2: u8 = 99;
+pub const MPM_PROTO_YUXIANG: u8 = 100;
+pub const MPM_PROTO_UDIRC: u8 = 101;
+pub const MPM_PROTO_JIABAILE: u8 = 102;
+pub const MPM_PROTO_H36: u8 = 103;
+pub const MPM_PROTO_KAMTOM: u8 = 104;
+pub const MPM_PROTO_SHENQI2: u8 = 105;
+pub const MPM_PROTO_WL91X: u8 = 106;
+pub const MPM_PROTO_WPL: u8 = 107;
+pub const MPM_PROTO_ARES: u8 = 108;
+pub const MPM_PROTO_MOFLY: u8 = 109;
+pub const MPM_PROTO_FRSKY_A: u8 = 112;
 
-/// Authoritative 4-in-1 MPM protocol table (45 entries across CC2500/A7105/CYRF6936/NRF24L01).
-/// Indices `0..25` are preserved in exact order for backward compatibility with saved models.
+/// Authoritative 4-in-1 MPM protocol table across CC2500/A7105/CYRF6936/NRF24L01.
+/// Indices `0..46` are preserved in exact order for backward compatibility with saved models.
 pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_X, default_sub: 0, name: "FrSkyX" },
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_X, default_sub: 2, name: "FrSkyX LBT" },
@@ -87,7 +125,7 @@ pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_OMP, default_sub: 0, name: "OMP" },
     MultiProtoSpec { wire_id: MPM_PROTO_SKYARTEC, default_sub: 0, name: "Skyartec" },
     MultiProtoSpec { wire_id: MPM_PROTO_RLINK, default_sub: 0, name: "RLINK" },
-    // Extended 4-in-1 protocols (indices 25..45)
+    // Extended 4-in-1 protocols (indices 25..46)
     MultiProtoSpec { wire_id: MPM_PROTO_HISKY, default_sub: 0, name: "HiSky" },
     MultiProtoSpec { wire_id: MPM_PROTO_V2X2, default_sub: 0, name: "V2x2" },
     MultiProtoSpec { wire_id: MPM_PROTO_YD717, default_sub: 0, name: "YD717" },
@@ -109,6 +147,46 @@ pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_Q90C, default_sub: 0, name: "Q90C" },
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKYL, default_sub: 0, name: "FrSkyL" },
     MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO, default_sub: 0, name: "Kyosho" },
+    // Latest MPM v1.3.4+ protocols (indices 46+)
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_A, default_sub: 0, name: "FrSkyA" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_A, default_sub: 2, name: "FrSkyA LBT" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MT99XX, default_sub: 0, name: "MT99xx" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WK2X01, default_sub: 0, name: "WK2x01" },
+    MultiProtoSpec { wire_id: MPM_PROTO_Q303, default_sub: 0, name: "Q303" },
+    MultiProtoSpec { wire_id: MPM_PROTO_CABELL, default_sub: 0, name: "Cabell" },
+    MultiProtoSpec { wire_id: MPM_PROTO_H8_3D, default_sub: 0, name: "H8_3D" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WFLY, default_sub: 0, name: "Wfly" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BUGS, default_sub: 0, name: "Bugs" },
+    MultiProtoSpec { wire_id: MPM_PROTO_TRAXXAS, default_sub: 0, name: "Traxxas" },
+    MultiProtoSpec { wire_id: MPM_PROTO_V911S, default_sub: 0, name: "V911S" },
+    MultiProtoSpec { wire_id: MPM_PROTO_GD00X, default_sub: 0, name: "GD00x" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FX, default_sub: 0, name: "FX" },
+    MultiProtoSpec { wire_id: MPM_PROTO_EAZYRC, default_sub: 0, name: "EazyRC" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ESKY150V2, default_sub: 0, name: "ESky150V2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WFLY2, default_sub: 0, name: "Wfly2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_LOLI, default_sub: 0, name: "LoLi" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E129, default_sub: 0, name: "E129" },
+    MultiProtoSpec { wire_id: MPM_PROTO_JOYSWAY, default_sub: 0, name: "Joysway" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E016H, default_sub: 0, name: "E016H" },
+    MultiProtoSpec { wire_id: MPM_PROTO_LOSI, default_sub: 0, name: "Losi" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MT99XX2, default_sub: 0, name: "MT99xx2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO2, default_sub: 0, name: "Kyosho2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SCORPIO, default_sub: 0, name: "Scorpio" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BLUEFLY, default_sub: 0, name: "BlueFly" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BUMBLEB, default_sub: 0, name: "BumbleB" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SGF22, default_sub: 0, name: "SGF22" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO3, default_sub: 0, name: "Kyosho3" },
+    MultiProtoSpec { wire_id: MPM_PROTO_XK2, default_sub: 0, name: "XK2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_YUXIANG, default_sub: 0, name: "YuXiang" },
+    MultiProtoSpec { wire_id: MPM_PROTO_UDIRC, default_sub: 0, name: "UdiRC" },
+    MultiProtoSpec { wire_id: MPM_PROTO_JIABAILE, default_sub: 0, name: "JiaBaiLe" },
+    MultiProtoSpec { wire_id: MPM_PROTO_H36, default_sub: 0, name: "H36" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KAMTOM, default_sub: 0, name: "KamTom" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SHENQI2, default_sub: 0, name: "ShenQi2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WL91X, default_sub: 0, name: "WL91x" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WPL, default_sub: 0, name: "WPL" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ARES, default_sub: 0, name: "Ares" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MOFLY, default_sub: 0, name: "MoFly" },
 ];
 
 /// Return the ordered MPM sub-protocol labels for `wire_id`, or an empty slice if the protocol
@@ -130,6 +208,7 @@ pub const fn sub_protocols_for(wire_id: u8) -> &'static [&'static str] {
         MPM_PROTO_FRSKY_X | MPM_PROTO_FRSKY_X2 => {
             &["CH_16", "CH_8", "EU_16", "EU_8", "Cloned", "Cloned8"]
         }
+        MPM_PROTO_FRSKY_A => &["CH_16", "CH_8", "EU_16", "EU_8"],
         MPM_PROTO_MJXQ => &["WLH08", "X600", "X800", "H26D", "E010", "H26WH", "Phoenix"],
         MPM_PROTO_AFHDS2A => &[
             "PWM+iBUS", "PPM+iBUS", "PWM+SBUS", "PPM+SBUS", "PWM+iB16", "PPM+iB16",
@@ -499,6 +578,18 @@ pub fn update_link(
                 &mut frame,
             );
             crate::uart::write_bytes(&frame[..len]);
+            #[cfg(feature = "dsm-fwd-prog")]
+            if spec.wire_id == MPM_PROTO_DSM {
+                let engine = crate::dsm::get_config_engine();
+                engine.poll_tick(now_ms);
+                if let Some(cmd) = engine.tx_pending_cmd.take() {
+                    let mut ext_frame = [0u8; 10];
+                    ext_frame[0] = 0x54;
+                    ext_frame[1] = 0x70;
+                    ext_frame[2..10].copy_from_slice(&cmd);
+                    crate::uart::write_bytes(&ext_frame);
+                }
+            }
             MPM_TELEM.packets_sent = MPM_TELEM.packets_sent.wrapping_add(1);
         }
     }
@@ -819,11 +910,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
         }
         // 0x04: Spektrum DSM Flight Log telemetry via MPM (16-byte or 2+16-byte payload)
         0x04 if payload.len() >= 16 => {
-            let off = if payload.len() >= 18 && (payload[2] == 0x7F || payload[2] == 0xFE) {
-                2
-            } else {
-                0
-            };
+            let off = if payload.len() >= 18 { 2 } else { 0 };
             let frame = &payload[off..off + 16];
             if frame[0] == 0x7F || frame[0] == 0xFE {
                 let frame_losses = u16::from_be_bytes([frame[8], frame[9]]);
@@ -847,6 +934,16 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                     telem.last_rx_batt_ms = now_ms;
                 }
                 telem.packets_received = telem.packets_received.wrapping_add(1);
+            }
+            #[cfg(feature = "dsm-fwd-prog")]
+            if frame[0] == crate::dsm::TELEM_ID_FWD_PROG
+                || frame[0] == crate::dsm::TELEM_ID_TEXTGEN
+            {
+                let mut telem_buf = [0u8; 16];
+                telem_buf.copy_from_slice(frame);
+                telem.connected = true;
+                telem.packets_received = telem.packets_received.wrapping_add(1);
+                crate::dsm::get_config_engine().process_telem_frame(&telem_buf);
             }
         }
         // 0x06 / 0x0C: FlySky AFHDS 2A telemetry via MPM
@@ -1366,14 +1463,72 @@ mod tests {
         assert_eq!(frame[26], 0x40 | 0x08);
         assert_eq!(frame[27], 1);
 
-        // Verify expanded MpmProtocol table bounds & cycling (46 entries)
-        assert_eq!(MpmProtocol::COUNT, 46);
+        // Verify expanded MpmProtocol table bounds & cycling (85 entries, preserving 0..45)
+        assert_eq!(MpmProtocol::COUNT, 85);
         let mut m = MpmProtocol::from_u8(0);
         for _ in 0..MpmProtocol::COUNT {
             assert!(!m.name().is_empty());
             m = m.next();
         }
         assert_eq!(m.as_u8(), 0);
+
+        // Verify MPM v1.3.4+ high wire ID framing: FrSkyA (wire_id = 112 = 0x70 = 0x40 | 0x20 | 0x10)
+        // bit 5 (0x20) selects 0x54 header; bits 7:6 (0x40) go into byte 26; bits 4:0 (0x10) go into byte 1.
+        let frsky_a = MpmProtocol::from_u8(46);
+        assert_eq!(frsky_a.name(), "FrSkyA");
+        assert_eq!(frsky_a.spec().wire_id, MPM_PROTO_FRSKY_A);
+        let len_a = pack_mpm_frame(
+            &chs,
+            frsky_a.spec(),
+            2, // EU_16
+            3,
+            0,
+            false,
+            false,
+            true,
+            0,
+            false,
+            false,
+            false,
+            1000,
+            1 << 2,
+            0,
+            &mut frame,
+        );
+        assert_eq!(len_a, 27);
+        assert_eq!(frame[0], 0x54);
+        assert_eq!(frame[1], 112 & 0x1F);
+        assert_eq!(frame[2], (2 << 4) | 3);
+        assert_eq!(frame[26], 0x40 | 0x08);
+    }
+
+    #[cfg(feature = "dsm-fwd-prog")]
+    #[test]
+    fn test_mpm_dsm_forward_prog_rx_forwarding() {
+        let mut telem = MpmTelemetry::new();
+        let mut state = RxParseState::Idle;
+        let mut buf = [0u8; 40];
+
+        crate::dsm::start_forward_prog();
+        // MPM 0x04 packet: 2-byte MPM header + 16-byte Spektrum 0x09 Forward Programming reply
+        let mut pkt = [0u8; 22];
+        pkt[0] = b'M';
+        pkt[1] = b'P';
+        pkt[2] = 0x04;
+        pkt[3] = 18;
+        pkt[4] = 0x00; // MPM RSSI byte A
+        pkt[5] = 0x00; // MPM RSSI byte B
+        pkt[6] = crate::dsm::TELEM_ID_FWD_PROG; // 0x09
+        pkt[7] = 0x00;
+        pkt[8] = 0x09; // length
+        pkt[9] = 0x01; // Version response cmd
+        pkt[10] = 0x01;
+        pkt[11] = 0x02;
+        for &b in &pkt {
+            feed_telemetry_byte(b, 2000, &mut telem, &mut state, &mut buf);
+        }
+        assert!(telem.connected);
+        assert_eq!(telem.packets_received, 1);
     }
 
     #[test]

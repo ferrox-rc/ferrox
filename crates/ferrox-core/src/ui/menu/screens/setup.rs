@@ -903,6 +903,14 @@ pub fn update_rx_setup(
         None => false,
     };
     let has_fs_thr = storage.active_model.failsafe_mode != 0;
+    #[cfg(feature = "dsm-fwd-prog")]
+    let has_mpm_dsm_tools = current_proto == RfProtocol::Mpm
+        && matches!(
+            active_mpm_spec,
+            Some(spec) if spec.wire_id == crate::rf::mpm::MPM_PROTO_DSM
+        );
+    #[cfg(not(feature = "dsm-fwd-prog"))]
+    let has_mpm_dsm_tools = false;
 
     #[derive(Copy, Clone, PartialEq, Eq)]
     enum MpmRow {
@@ -921,9 +929,11 @@ pub fn update_rx_setup(
         RangeCheck,
         Failsafe,
         FailsafeThr,
+        #[cfg(feature = "dsm-fwd-prog")]
+        DsmTools,
     }
 
-    let mut mpm_rows = [MpmRow::Proto; 15];
+    let mut mpm_rows = [MpmRow::Proto; 16];
     let mut mpm_row_count = 0usize;
     {
         let mut push = |r: MpmRow| {
@@ -953,6 +963,11 @@ pub fn update_rx_setup(
         if has_fs_thr {
             push(MpmRow::FailsafeThr);
         }
+        #[cfg(feature = "dsm-fwd-prog")]
+        if has_mpm_dsm_tools {
+            push(MpmRow::DsmTools);
+        }
+        let _ = has_mpm_dsm_tools;
     }
     let mpm_row_at = |idx: usize| -> Option<MpmRow> {
         if idx < mpm_row_count {
@@ -1257,6 +1272,17 @@ pub fn update_rx_setup(
                     Some(MpmRow::FailsafeThr) => {
                         ctrl.editing = true;
                         buzzer.click();
+                    }
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    Some(MpmRow::DsmTools) => {
+                        ctrl.state = MenuState::DsmSetup;
+                        ctrl.return_state = MenuState::RxSetup;
+                        ctrl.selected_item = 0;
+                        ctrl.scroll_offset = 0;
+                        ctrl.waiting_release = true;
+                        crate::dsm::start_forward_prog();
+                        buzzer.click();
+                        return;
                     }
                     _ => {}
                 },
@@ -1769,19 +1795,37 @@ pub fn update_rx_setup(
                             Some(val_str),
                         );
                     }
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    MpmRow::DsmTools => {
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
+                            "DSM Tools:",
+                            Some("[Fwd Prog]"),
+                        );
+                    }
                     _ => {}
                 }
             }
             let footer = if ctrl.editing {
                 "[OK] Save   [UP/DN] Change"
-            } else if has_ext_bay && ctrl.selected_item == 1 {
-                "[OK] Toggle Module [ESC] Exit"
-            } else if ctrl.selected_item == 2 + ext_off {
-                "[OK] Start Bind   [ESC] Exit"
-            } else if ctrl.selected_item == 5 + ext_off {
-                "[OK] Toggle       [ESC] Exit"
             } else {
-                "[OK] Edit         [ESC] Exit"
+                match mpm_row_at(ctrl.selected_item) {
+                    Some(MpmRow::Module) => "[OK] Toggle Module [ESC] Exit",
+                    Some(MpmRow::Bind) => "[OK] Start Bind   [ESC] Exit",
+                    Some(
+                        MpmRow::ChMode
+                        | MpmRow::BindOpt
+                        | MpmRow::AutoBind
+                        | MpmRow::LowPower
+                        | MpmRow::RangeCheck
+                        | MpmRow::Failsafe,
+                    ) => "[OK] Toggle       [ESC] Exit",
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    Some(MpmRow::DsmTools) => "[OK] Open FwdProg [ESC] Exit",
+                    _ => "[OK] Edit         [ESC] Exit",
+                }
             };
             widgets::draw_footer(lcd, footer);
         }
