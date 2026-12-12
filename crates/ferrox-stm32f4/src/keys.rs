@@ -101,6 +101,9 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
                 led.enable_clock_and_output(false);
             }
         }
+        if H::HAS_WS2812_SWITCH_LEDS {
+            crate::descriptor::ws2812::init();
+        }
     }
 
     fn scan_keys(&mut self) -> u16 {
@@ -231,7 +234,14 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
     }
 
     fn set_func_switch_leds(&mut self, mask: u8) {
-        if let Some(leds) = H::FUNC_SW_LED_PINS {
+        if H::HAS_WS2812_SWITCH_LEDS {
+            let sa_sd = if H::HAS_PCA9555_SWITCHES {
+                crate::descriptor::pca9555::read_sa_sd_led_bits()
+            } else {
+                0
+            };
+            crate::descriptor::ws2812::update((mask & 0x3F) | sa_sd);
+        } else if let Some(leds) = H::FUNC_SW_LED_PINS {
             for (i, led) in leds.iter().enumerate() {
                 if (mask & (1u8 << i)) != 0 {
                     led.set_high();

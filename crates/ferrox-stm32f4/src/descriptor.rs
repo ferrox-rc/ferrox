@@ -289,6 +289,9 @@ pub trait Qx7HalDescriptor: 'static {
     /// True if switches SA..SH and SW1..SW6 are attached to PCA9555/TCA9539 I2C2 expanders on PB10/PB11 (GX12).
     const HAS_PCA9555_SWITCHES: bool = false;
 
+    /// Whether switch/function-button indicator LEDs are driven via WS2812 strip on `PA8` (`TIM1_CH1` + `DMA2_Stream5` Ch 6, e.g. GX12).
+    const HAS_WS2812_SWITCH_LEDS: bool = false;
+
     /// Status LED pin.
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::E, 2));
 
@@ -580,6 +583,7 @@ impl Qx7HalDescriptor for Gx12Hal {
     const IS_OLED_SSD1309: bool = true;
     const OLED_VCC_CS: Option<PinDef> = Some(PinDef::new(Port::D, 11)); // OLED VCC enable (EdgeTX hal.h:697)
     const HAS_PCA9555_SWITCHES: bool = true;
+    const HAS_WS2812_SWITCH_LEDS: bool = true; // 8-LED WS2812 strip on PA8 (TIM1_CH1 + DMA2_Stream5 Ch6)
     const HAS_PA5_EXTRA_ADC: bool = true; // SL2 slider on PA5 (ADC1_IN5)
     const HAS_FLYSKY_HALL_GIMBALS: bool = true; // UART4 PA0/PA1 + HALL_SYNC PE7
     const EXT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
@@ -851,5 +855,189 @@ pub mod pca9555 {
     pub fn read_func_switches() -> u8 {
         let ports = unsafe { CACHED_FS_PORTS };
         ((!ports) & 0x3F) as u8
+    }
+
+    /// Return GX12 illuminated toggle switch bits for WS2812 indices 6 (`SD`, `PIN_1`) and 7 (`SA`, `PIN_14`).
+    pub fn read_sa_sd_led_bits() -> u8 {
+        let ports = unsafe { CACHED_SW_PORTS };
+        let mut bits = 0u8;
+        if ((ports >> 1) & 1) == 0 {
+            bits |= 1 << 6; // SD active (cfs_idx = 6)
+        }
+        if ((ports >> 14) & 1) == 0 {
+            bits |= 1 << 7; // SA active (cfs_idx = 7)
+        }
+        bits
+    }
+}
+
+/// GX12 8-LED WS2812 switch strip driver on `PA8` (`TIM1_CH1` AF1 + `DMA2_Stream5` Ch 6).
+///
+/// Verified against STM32F407 RM0090 (Table 43, §10.3.17, §17.4) and EdgeTX `gx12.json` /
+/// `stm32_rgbleds.cpp` (`RGB_LEDS_900NS` @ 168 MHz APB2 timer clock, `RGBLEDS_GRB` byte order):
+/// - Period: `154` ticks (`ARR = 153`) = `916.7 ns` (spec `917 ns`)
+/// - Bit `1` high: `98` ticks = `583.3 ns` (spec `583 ns`)
+/// - Bit `0` high: `42` ticks = `250.0 ns` (spec `250 ns`)
+/// - Indices `0..5`: `SW1..SW6`; index `6`: `SD`; index `7`: `SA`.
+pub mod ws2812 {
+    use core::sync::atomic::{fence, Ordering};
+    use stm32f4::stm32f407 as pac;
+
+    const LED_COUNT: usize = 8;
+    const LEAD_ZERO_SLOTS: usize = 2;
+    const TRAIL_ZERO_SLOTS: usize = 4;
+    const FRAME_SLOTS: usize = LEAD_ZERO_SLOTS + (LED_COUNT * 24) + TRAIL_ZERO_SLOTS;
+
+    const TIM1_ARR: u32 = 153; // 154 ticks @ 168 MHz = 916.7 ns
+    const T1H_TICKS: u16 = 98; // 583.3 ns
+    const T0H_TICKS: u16 = 42; // 250.0 ns
+
+    static mut DMA_BUF: [u16; FRAME_SLOTS] = [0; FRAME_SLOTS];
+    static mut INITIALIZED: bool = false;
+    static mut LAST_MASK: u16 = 0xFFFF; // Sentinel forces initial flush after boot
+
+    /// Initialize `PA8` (AF1, pull-down, high-speed), `TIM1_CH1` PWM1 (CCR1=0), and `DMA2` clock.
+    /// Keeps `PA8` actively driven LOW (`CCR1 = 0`) between frames so the WS2812 reset latch holds.
+    pub fn init() {
+        unsafe {
+            let rcc = &*pac::RCC::ptr();
+            let gpioa = &*pac::GPIOA::ptr();
+            let tim1 = &*pac::TIM1::ptr();
+
+            // 1. Enable GPIOA (bit 0) + DMA2 (bit 22) and TIM1 (APB2 bit 0) clocks (ES0182 §2.1.13)
+            rcc.ahb1enr
+                .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 22)));
+            let _ = rcc.ahb1enr.read().bits();
+            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
+            let _ = rcc.apb2enr.read().bits();
+
+            // 2. Configure PA8: AF1 (TIM1_CH1), push-pull, very high speed, pull-down
+            gpioa
+                .moder
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
+            gpioa.otyper.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+            gpioa
+                .ospeedr
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x03 << 16)));
+            gpioa
+                .pupdr
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
+            gpioa
+                .afrh
+                .modify(|r, w| w.bits((r.bits() & !0x0F) | 0x01));
+
+            // 3. Configure TIM1_CH1 in PWM Mode 1 with preload and CCR1 = 0 (constant LOW)
+            tim1.cr1.write(|w| w.bits(0));
+            tim1.dier.write(|w| w.bits(0));
+            tim1.psc.write(|w| w.bits(0));
+            tim1.arr.write(|w| w.bits(TIM1_ARR));
+            tim1.ccr1().write(|w| w.bits(0));
+            tim1.ccmr1_output()
+                .write(|w| w.bits((0b110 << 4) | (1 << 3))); // OC1M=PWM1, OC1PE=1
+            tim1.ccer.write(|w| w.bits(1 << 0)); // CC1E=1, active high
+            tim1.bdtr.write(|w| w.bits((1 << 15) | (1 << 11))); // MOE=1, OSSR=1
+            tim1.egr.write(|w| w.bits(1 << 0)); // UG=1 to load shadow regs
+            tim1.sr.write(|w| w.bits(0));
+            tim1.cr1.write(|w| w.bits((1 << 7) | (1 << 0))); // ARPE=1, CEN=1
+
+            INITIALIZED = true;
+            LAST_MASK = 0xFFFF;
+        }
+    }
+
+    #[inline]
+    fn encode_byte(dst: *mut u16, offset: usize, mut val: u8) {
+        for bit in 0..8 {
+            let ticks = if (val & 0x80) != 0 {
+                T1H_TICKS
+            } else {
+                T0H_TICKS
+            };
+            unsafe {
+                core::ptr::write_volatile(dst.add(offset + bit), ticks);
+            }
+            val <<= 1;
+        }
+    }
+
+    /// Update the 8 GX12 switch LEDs (`bits 0..5 = SW1..SW6`, `bit 6 = SD`, `bit 7 = SA`).
+    /// Non-blocking: skips if a 180 us DMA frame is still in flight and retries on the next tick.
+    pub fn update(mask: u8) {
+        unsafe {
+            if !INITIALIZED {
+                return;
+            }
+            let dma2 = &*pac::DMA2::ptr();
+            let tim1 = &*pac::TIM1::ptr();
+            let stream5 = &dma2.st[5];
+
+            // If previous DMA frame is still active, retry on the next tick.
+            if (stream5.cr.read().bits() & 1) != 0 {
+                return;
+            }
+
+            // DMA completed: disable UDE request source so TIM1 stays quiet with CCR1 = 0.
+            tim1.dier.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+
+            if LAST_MASK == mask as u16 {
+                return;
+            }
+
+            // Fill DMA buffer (GRB byte order, 2 leading + 4 trailing zero slots)
+            let buf_ptr = core::ptr::addr_of_mut!(DMA_BUF) as *mut u16;
+            for i in 0..LEAD_ZERO_SLOTS {
+                core::ptr::write_volatile(buf_ptr.add(i), 0);
+            }
+            for led in 0..LED_COUNT {
+                let on = (mask & (1u8 << led)) != 0;
+                let (r, g, b): (u8, u8, u8) = if !on {
+                    (0, 0, 0)
+                } else if led < 6 {
+                    // SW1..SW6: crisp cyan-white
+                    (0, 48, 64)
+                } else if led == 6 {
+                    // SD (cfs_idx 6): emerald green
+                    (0, 56, 20)
+                } else {
+                    // SA (cfs_idx 7): warm amber/rust
+                    (64, 24, 0)
+                };
+                let base = LEAD_ZERO_SLOTS + (led * 24);
+                encode_byte(buf_ptr, base, g);
+                encode_byte(buf_ptr, base + 8, r);
+                encode_byte(buf_ptr, base + 16, b);
+            }
+            let trail_start = LEAD_ZERO_SLOTS + (LED_COUNT * 24);
+            for i in 0..TRAIL_ZERO_SLOTS {
+                core::ptr::write_volatile(buf_ptr.add(trail_start + i), 0);
+            }
+
+            fence(Ordering::Release);
+            cortex_m::asm::dsb();
+
+            // Clear DMA2 Stream 5 flags (HIFCR bits 11:6 = 0x3D << 6, RM0090 §10.5.4)
+            dma2.hifcr.write(|w| w.bits(0x3D << 6));
+            stream5.par.write(|w| w.bits(tim1.ccr1().as_ptr() as u32));
+            stream5.m0ar.write(|w| w.bits(buf_ptr as u32));
+            stream5.ndtr.write(|w| w.bits(FRAME_SLOTS as u32));
+            stream5.cr.write(|w| {
+                w.bits(
+                    (6 << 25) // CHSEL = 6 (TIM1_UP, RM0090 Table 43)
+                        | (2 << 16) // PL = High
+                        | (1 << 13) // MSIZE = 16-bit
+                        | (1 << 11) // PSIZE = 16-bit
+                        | (1 << 10) // MINC = 1
+                        | (1 << 6) // DIR = Memory-to-Peripheral
+                        | (1 << 0), // EN = 1
+                )
+            });
+
+            // Start frame on next TIM1 update event
+            tim1.cnt.write(|w| w.bits(0));
+            tim1.sr.write(|w| w.bits(0));
+            tim1.dier.modify(|r, w| w.bits(r.bits() | (1 << 8))); // UDE = 1
+
+            LAST_MASK = mask as u16;
+        }
     }
 }

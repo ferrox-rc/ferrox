@@ -19,7 +19,7 @@ This document tracks the verification status, physical control support, RF routi
 | **RadioMaster Pocket** | **Experimental** | STM32F407 / 128×64 LCD + Roller | 4 sticks, `SA–SE`, `S1` | ELRS / CC2500 (`USART1`) | Nano 8-pin | Pinout verified vs. EdgeTX `pocket.json`; awaiting field verification |
 | **RadioMaster Zorro** | **Experimental** | STM32F407 / 128×64 LCD + Roller | 4 sticks, `SA–SH`, `S1/S2` | ELRS / CC2500 / 4-in-1 MPM (`USART1`) | Nano 8-pin | Pinout verified vs. EdgeTX `zorro.json`; awaiting field verification |
 | **RadioMaster Boxer** | **Experimental** | STM32F407 / 128×64 LCD + Roller | 4 sticks, `SA–SF`, `S1/S2`, **6-pos push-button block (`PA5` / `6P`)** | ELRS / CC2500 / 4-in-1 MPM (`USART1`) | Full JR 5-pin | Pinout + `PA5` 6-pos ladder verified vs. EdgeTX `boxer.json`; awaiting field verification |
-| **RadioMaster GX12** | **Experimental** | STM32F407 / 128×64 SSD1309 OLED + Roller | FlySky serial Hall gimbals (`UART4`), `SA–SH` + `SW1–SW6` (dual PCA9555), `P1/P2/SL1/SL2` | ELRS Gemini (`USART1`, `PC4` PWR) | Nano 8-pin (`PE0` PWR) | OLED `PD11` VCC, dual PCA9555 + `PE15` reset, `UART4` Hall gimbals wired vs. EdgeTX `gx12.json`; awaiting field verification |
+| **RadioMaster GX12** | **Experimental** | STM32F407 / 128×64 SSD1309 OLED + Roller | FlySky serial Hall gimbals (`UART4`), `SA–SH` + `SW1–SW6` (dual PCA9555) + **WS2812 switch LEDs (`PA8`)**, `P1/P2/SL1/SL2` | ELRS Gemini (`USART1`, `PC4` PWR) | Nano 8-pin (`PE0` PWR) | OLED `PD11` VCC, dual PCA9555 + `PE15` reset, `UART4` Hall gimbals, and 8-LED WS2812 strip (`SW1–SW6`, `SD`, `SA`) wired vs. EdgeTX `gx12.json`; awaiting field verification |
 | **Jumper T12 / T12 Pro** | **Experimental** | STM32F407 / 128×64 LCD | 4 sticks, `SA–SF`, `S1/S2` | CC2500 / 4-in-1 MPM (`USART3`, `PC6` PWR) | Full JR 5-pin (`PA7` TIM8_CH1N) | Internal `USART3` + EEPROM `PB6/PB7` aligned to EdgeTX; awaiting field verification |
 | **FrSky Taranis Q X7 / X7S ACCESS** | **Experimental** | STM32F407 / 128×64 LCD + Roller | 4 sticks, `SA–SD`, `SF`, `SH`, `S1/S2` | Internal UART (`USART1`, `PC5` PWR) | Full JR 5-pin (inverted S.Port dir) | Awaiting field verification |
 | **FrSky Taranis X9D / X9D+** | **Experimental** | STM32F407 / 212×64 Wide LCD | 4 sticks, `SA–SH`, `S1/S2` | Internal UART (`USART1`) | Full JR 5-pin | STM32F407 (`2019`) target; awaiting field verification |
@@ -34,7 +34,7 @@ Every radio's physical switches, potentiometers/sliders, and 6-button arrays are
 
 - **Per-input direction reverse (`NORM` / `REV`)**: Available on every physical switch (`SA–SH`), potentiometer/slider (`S1`, `S2`, `SL1`, `SL2`, `6P`), and 6-button function switch array (`SW1–SW6`). Reversing a switch flips `Up ↔ Down`; reversing a pot negates its travel; reversing `6-POS` mirrors positions `1..6 → 6..1`.
 - **6-Button Function Switch Array (`SW1–SW6` on T-Pro V2 & GX12)**:
-  - **`6-POS`** *(factory default)* — Mutually-exclusive 6-position group (lights active LED `PF5–PF0` on T-Pro V2; feeds the `6POS` channel/mix source and `FS1–FS6` switch conditions).
+  - **`6-POS`** *(factory default)* — Mutually-exclusive 6-position group (lights active LED `PF5–PF0` on T-Pro V2 and WS2812 switch LEDs on GX12 `PA8`; feeds the `6POS` channel/mix source and `FS1–FS6` switch conditions).
   - **`MOMENT`** — Each button acts as an independent momentary switch (`FS1–FS6`).
   - **`LATCH`** — Pressing a button toggles its independent latched state (`FS1–FS6`).
 - **Boxer 6-Position Block (`6P`)**: Connected to `PA5` (`ADC1_IN5`), defaults to `6-POS` mode and feeds both `VRC` (`6P`) and `6POS` / `FS1–FS6`.
@@ -55,5 +55,4 @@ The following hardware features are intentionally deferred beyond `v1.0.0` so th
 
 - **Internal Bluetooth Module (`v1.1.0+`, board-gated)**: Optional internal BT modules on Pocket, Boxer, GX12, and Taranis radios are planned alongside the `v1.1.0` wireless Trainer screen.
 - **Protocol-Specific Receiver Config Modules (post-`v1.0.0` optional custom builds)**: Native replacements for EdgeTX Lua receiver scripts (FrSky SxR/SRx gyro calibration, HoTT, Futaba, and ACCESS receiver tools) are planned as optional custom-build modules rather than blocking `v1.0.0`.
-- **GX12 RGB Switch LEDs (`v1.1.0+`)**: GX12's WS2812/TIM1 addressable RGB switch ring LEDs on `PA8` are not yet driven in `v1.0.0` (the 6 switches `SW1–SW6` and all 8 toggle switches `SA–SH` work via PCA9555).
 - **X9E Secondary Top LCD & ADC3 Extra Sliders (`v1.1.0+`)**: Only the main 212×64 display and primary ADC1 inputs are wired in `v1.0.0`.
