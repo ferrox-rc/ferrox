@@ -175,6 +175,24 @@ impl SwitchDef {
     }
 }
 
+/// Internal RF UART peripheral & pin mapping for STM32F407 targets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InternalRfUart {
+    /// `USART1` on `PB6` (TX) / `PB7` (RX), APB2 (84 MHz), `DMA2_Stream2` Ch 4.
+    Usart1Pb6Pb7,
+    /// `USART3` on `PB10` (TX) / `PB11` (RX), APB1 (42 MHz), `DMA1_Stream1` Ch 4 (Jumper T-Pro V2 / T12).
+    Usart3Pb10Pb11,
+}
+
+/// External module bay Pin 1 TX hardware mapping for STM32F407 targets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExternalRfTxPin {
+    /// `PC6` (`USART6_TX` AF8 / `TIM8_CH1` AF3) + `PC7` (`USART6_RX` AF8).
+    Usart6Pc6Pc7,
+    /// `PA7` (`TIM8_CH1N` AF3); no `USART6` (frees `PC6` for `INT_RF_PWR` on Jumper T-Pro V2 / T12).
+    Tim8Ch1nPa7,
+}
+
 /// Shared trait defining hardware pinouts and inversions for STM32F407 Q X7 family boards.
 pub trait Qx7HalDescriptor: 'static {
     /// Invert stick axes: `[RV, RH, LV, LH]`.
@@ -265,9 +283,13 @@ pub trait Qx7HalDescriptor: 'static {
     /// Internal RF power and bootloader control pins.
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 4);
     const INT_RF_BOOTCMD: Option<PinDef> = Some(PinDef::new(Port::B, 1));
+    /// Internal RF module UART peripheral & pin mapping.
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart1Pb6Pb7;
 
-    /// External RF module bay power switch pin (`PD8` on most STM32F4 radios).
+    /// External RF module bay power switch pin (`PD8` on most STM32F4 radios, `PE0` on GX12).
     const EXT_RF_PWR: PinDef = PinDef::new(Port::D, 8);
+    /// External RF bay Pin 1 TX hardware mapping.
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Usart6Pc6Pc7;
 
     /// External S.Port (`PD4`) direction polarity: `true` = HIGH for TX / LOW for RX (RadioMaster/Jumper),
     /// `false` = LOW for TX / HIGH for RX (FrSky Q X7 ACCESS / X9D+ 2019).
@@ -415,7 +437,9 @@ impl Qx7HalDescriptor for TProV2Hal {
     const SW_SH: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 9));
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::B, 1));
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 6);
-    const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const INT_RF_BOOTCMD: Option<PinDef> = Some(PinDef::new(Port::F, 11));
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart3Pb10Pb11;
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Tim8Ch1nPa7;
 }
 
 /// Jumper T12 HAL Descriptor.
@@ -428,8 +452,15 @@ impl Qx7HalDescriptor for T12Hal {
     const S2_INVERT: bool = false;
     const LCD_VERT_INVERT: bool = true;
     const LCD_HORIZ_INVERT: bool = false;
+    const EEPROM_SCL: PinDef = PinDef::new(Port::B, 6);
+    const EEPROM_SDA: PinDef = PinDef::new(Port::B, 7);
+    const EEPROM_WP: PinDef = PinDef::new(Port::B, 9);
     const SW_SE: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::E, 14));
     const SW_SF: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::E, 1));
+    const INT_RF_PWR: PinDef = PinDef::new(Port::C, 6);
+    const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart3Pb10Pb11;
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Tim8Ch1nPa7;
 }
 
 /// FrSky Taranis X9D+ HAL Descriptor.
@@ -518,7 +549,7 @@ impl Qx7HalDescriptor for Gx12Hal {
     const HAS_PCA9555_SWITCHES: bool = true;
     const PWR_ON_PIN: PinDef = PinDef::new(Port::D, 1);
     const PWR_SWITCH_PIN: PinDef = PinDef::new(Port::D, 0);
-    const INT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
+    const EXT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
     const KEY_ENTER: PinDef = PinDef::new(Port::A, 10);
     const SW_SA: SwitchDef = SwitchDef::None;
     const SW_SB: SwitchDef = SwitchDef::None;

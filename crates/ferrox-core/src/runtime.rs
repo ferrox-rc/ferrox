@@ -520,9 +520,9 @@ pub struct BackgroundIdleManager {
     pub telem_was_seen: bool,
     pub vbat_alarm_timer_ms: u32,
     pub rssi_alarm_timer_ms: u32,
-    #[cfg(any(feature = "voice-audio", test))]
+    #[cfg(any(feature = "sd-logging", test))]
     pub telemetry_logger: crate::telemetry_log::TelemetryLogger,
-    #[cfg(any(feature = "voice-audio", test))]
+    #[cfg(any(feature = "sd-logging", test))]
     pub last_telem_log_ms: u32,
     #[cfg(feature = "voice-audio")]
     pub audio_callouts: crate::audio::CalloutScheduler,
@@ -600,9 +600,9 @@ impl BackgroundIdleManager {
             telem_was_seen: false,
             vbat_alarm_timer_ms: 0,
             rssi_alarm_timer_ms: 0,
-            #[cfg(any(feature = "voice-audio", test))]
+            #[cfg(any(feature = "sd-logging", test))]
             telemetry_logger: crate::telemetry_log::TelemetryLogger::new(),
-            #[cfg(any(feature = "voice-audio", test))]
+            #[cfg(any(feature = "sd-logging", test))]
             last_telem_log_ms: 0,
             #[cfg(feature = "voice-audio")]
             audio_callouts: crate::audio::CalloutScheduler::new(),

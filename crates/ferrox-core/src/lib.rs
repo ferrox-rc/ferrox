@@ -67,11 +67,11 @@ pub mod storage;
 pub mod time;
 pub mod timer;
 pub use timer::{TimerBank, TimerConfig};
-#[cfg(any(feature = "voice-audio", test))]
+#[cfg(any(feature = "sd-logging", test))]
 pub mod telemetry_log;
 pub mod trainer;
 pub mod trim;
-#[cfg(any(feature = "voice-audio", test))]
+#[cfg(any(feature = "sd-logging", test))]
 pub use telemetry_log::{FlightLogFrame, TelemetryLogger};
 pub mod ui;
 pub use ui::menu;

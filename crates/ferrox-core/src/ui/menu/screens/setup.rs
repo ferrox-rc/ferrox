@@ -2036,7 +2036,7 @@ fn render_crsf_row(
     }
 }
 
-#[cfg(any(feature = "usb-passthrough", test))]
+#[cfg(any(feature = "usb-passthrough", feature = "sd-logging", test))]
 fn format_u32_dec(mut val: u32, buf: &mut [u8; 10]) -> &str {
     if val == 0 {
         buf[0] = b'0';

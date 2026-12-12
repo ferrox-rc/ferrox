@@ -4,7 +4,9 @@ use ferrox_core::hal::{SerialFraming, SerialPort};
 use stm32f4::stm32f407 as pac;
 use stm32f4::stm32f407::interrupt;
 
-use crate::descriptor::{PinDef, PocketHal, Port, Qx7HalDescriptor};
+use crate::descriptor::{
+    ExternalRfTxPin, InternalRfUart, PinDef, PocketHal, Port, Qx7HalDescriptor,
+};
 
 const RX_BUF_SIZE: usize = 256;
 static mut RX_DMA_BUF: [u8; RX_BUF_SIZE] = [0; RX_BUF_SIZE];
@@ -28,6 +30,8 @@ const TELEMETRY_DIR_PIN: PinDef = PinDef::new(Port::D, 4);
 enum BusMode {
     /// Internal RF module: `USART1` (`PB6` TX / `PB7` RX), DMA2 Stream 2 Ch 4, `INT_RF_PWR`.
     InternalUsart1,
+    /// Internal RF module: `USART3` (`PB10` TX / `PB11` RX), DMA1 Stream 1 Ch 4, `INT_RF_PWR` (T-Pro V2 / T12).
+    InternalUsart3,
     /// External JR/Nano bay CRSF Half-Duplex (Pins 3, 4, 5 `S.Port`):
     /// `USART2` (`PD5` TX / `PD6` RX) + `PD4` hardware direction toggle, `EXT_RF_PWR`.
     ExternalSportUsart2,
@@ -35,16 +39,16 @@ enum BusMode {
     /// `USART6` (`PC6` TX / `PC7` RX), DMA2 Stream 1 Ch 5, `EXT_RF_PWR`.
     ExternalFullUsart6,
     /// External JR/Nano bay MPM 4-in-1 / CC2500 / DSM (Pin 1 TX + Pin 5 RX):
-    /// Inverted TX on `PC6` via `TIM8_CH1` + `DMA2_Stream1` Ch 7 (or `USART6` if non-inverted),
-    /// plus `USART2` RX on `PD6` (`PD4` held in RX mode), `EXT_RF_PWR`.
+    /// Inverted TX on `PC6` (`TIM8_CH1`) or `PA7` (`TIM8_CH1N`) + `DMA2_Stream1` Ch 7
+    /// (or `USART6` on `PC6` if non-inverted), plus `USART2` RX on `PD6` (`PD4` held in RX mode).
     ExternalSplitMpm,
 }
 
 /// Multi-bus serial port driver for STM32F407 radios.
 ///
-/// Supports internal RF (`USART1`) and all 5-pin JR/Nano external module bay configurations
+/// Supports internal RF (`USART1` or `USART3`) and all 5-pin JR/Nano external module bay configurations
 /// (`USART2` Pin 5 S.Port half-duplex with `PD4` direction control, `USART6` Pin 1/2 full-duplex,
-/// and split `TIM8_CH1` inverted TX on Pin 1 + `USART2` RX on Pin 5 for 4-in-1 / CC2500 / DSM).
+/// and split `TIM8_CH1`/`TIM8_CH1N` inverted TX on Pin 1 + `USART2` RX on Pin 5 for 4-in-1 / CC2500 / DSM).
 pub struct Stm32f4SerialPort<H: Qx7HalDescriptor = PocketHal> {
     active: bool,
     route: u8,
@@ -65,7 +69,10 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         Self {
             active: false,
             route: 0,
-            bus_mode: BusMode::InternalUsart1,
+            bus_mode: match H::INT_RF_UART {
+                InternalRfUart::Usart1Pb6Pb7 => BusMode::InternalUsart1,
+                InternalRfUart::Usart3Pb10Pb11 => BusMode::InternalUsart3,
+            },
             tx_inverted: false,
             framing: SerialFraming::Format8N1,
             active_high_polarity: true,
@@ -97,8 +104,12 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
     }
 
     /// Switch `PC6` alternate function between `AF3` (`TIM8_CH1`) and `AF8` (`USART6_TX`).
+    /// No-op on boards where `PC6` is `INT_RF_PWR` (`ExternalRfTxPin::Tim8Ch1nPa7`).
     #[inline(always)]
     unsafe fn set_pc6_af(af: u32) {
+        if H::EXT_RF_TX != ExternalRfTxPin::Usart6Pc6Pc7 {
+            return;
+        }
         let gpioc = &*pac::GPIOC::ptr();
         gpioc.afrl.modify(|r, w| {
             let mask = 0x0Fu32 << 24;
@@ -106,7 +117,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         });
     }
 
-    /// Stop `TIM8` soft-serial TX and `DMA2_Stream1`, holding `PC6` in `FORCED_INACTIVE` (`LOW`).
+    /// Stop `TIM8` soft-serial TX and `DMA2_Stream1`, holding TX pin in `FORCED_INACTIVE`.
     unsafe fn stop_tim8_softserial() {
         cortex_m::peripheral::NVIC::mask(pac::Interrupt::DMA2_STREAM1);
         cortex_m::peripheral::NVIC::mask(pac::Interrupt::TIM8_UP_TIM13);
@@ -116,7 +127,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
 
         tim8.cr1.write(|w| w.bits(0));
         tim8.dier.write(|w| w.bits(0));
-        // OC1M = 0b100 (Forced Inactive -> OC1Ref = 0 -> PC6 LOW), OC1PE = 1
+        // OC1M = 0b100 (Forced Inactive -> OC1Ref = 0), OC1PE = 1
         tim8.ccmr1_output().write(|w| w.bits((0x04 << 4) | (1 << 3)));
         tim8.sr.write(|w| w.bits(0));
 
@@ -134,12 +145,27 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
     }
 
     #[inline(always)]
+    fn internal_bus_mode() -> BusMode {
+        match H::INT_RF_UART {
+            InternalRfUart::Usart1Pb6Pb7 => BusMode::InternalUsart1,
+            InternalRfUart::Usart3Pb10Pb11 => BusMode::InternalUsart3,
+        }
+    }
+
+    #[inline(always)]
     fn bus_mode_from_route(cfg: ferrox_core::hal::SerialRouteConfig) -> BusMode {
         if !cfg.external_bay {
-            BusMode::InternalUsart1
+            Self::internal_bus_mode()
         } else {
             match cfg.duplex {
-                ferrox_core::hal::SerialDuplex::FullDuplex => BusMode::ExternalFullUsart6,
+                ferrox_core::hal::SerialDuplex::FullDuplex => {
+                    if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
+                        BusMode::ExternalFullUsart6
+                    } else {
+                        // Boards without USART6 on PC6/PC7 use Pin 5 S.Port half-duplex (USART2)
+                        BusMode::ExternalSportUsart2
+                    }
+                }
                 ferrox_core::hal::SerialDuplex::HalfDuplexSport => BusMode::ExternalSportUsart2,
                 ferrox_core::hal::SerialDuplex::SplitTxPin1RxPin5 => BusMode::ExternalSplitMpm,
             }
@@ -165,6 +191,42 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         }
     }
 
+    /// Configure `USART3` (`PB10`/`PB11`, APB1 42 MHz) + `DMA1_Stream1` Ch 4 RX circular ring.
+    unsafe fn enable_internal_usart3(brr_apb1: u32, cr1_extra: u32, cr2_extra: u32, hdsel: bool) {
+        let usart3 = &*pac::USART3::ptr();
+        let dma1 = &*pac::DMA1::ptr();
+
+        usart3.cr2.write(|w| w.bits(cr2_extra));
+        let hdsel_bit = if hdsel { 1 << 3 } else { 0 };
+        usart3.cr3.write(|w| w.bits((1 << 6) | hdsel_bit)); // DMAR (+ optional HDSEL)
+        usart3.brr.write(|w| w.bits(brr_apb1));
+
+        let stream1 = &dma1.st[1];
+        stream1.cr.write(|w| w.bits(0));
+        let mut dma_timeout = 50_000u32;
+        while (stream1.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+            dma_timeout -= 1;
+        }
+        // RM0090 §10.5.4: DMA1 Stream 1 flag clear bits in LIFCR = 0x3D << 6
+        dma1.lifcr.write(|w| w.bits(0x3D << 6));
+        stream1
+            .par
+            .write(|w| w.bits(core::ptr::addr_of!(usart3.dr) as u32));
+        stream1
+            .m0ar
+            .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
+        stream1.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+        // RM0090 Table 42: DMA1 Stream 1 Channel 4 = USART3_RX; MINC=1, CIRC=1, PL=01, EN=1
+        stream1.cr.write(|w| {
+            w.bits((4 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
+        });
+
+        RX_TAIL = 0;
+        usart3
+            .cr1
+            .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+    }
+
     fn apply_passthrough_config(
         &mut self,
         enabled: bool,
@@ -181,7 +243,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
 
         let usart1 = unsafe { &*pac::USART1::ptr() };
         let usart2 = unsafe { &*pac::USART2::ptr() };
+        let usart3 = unsafe { &*pac::USART3::ptr() };
         let usart6 = unsafe { &*pac::USART6::ptr() };
+        let dma1 = unsafe { &*pac::DMA1::ptr() };
         let dma2 = unsafe { &*pac::DMA2::ptr() };
 
         unsafe {
@@ -192,7 +256,13 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             USART2_RX_TAIL.store(0, Ordering::Release);
             usart1.cr1.write(|w| w.bits(0));
             usart2.cr1.write(|w| w.bits(0));
-            usart6.cr1.write(|w| w.bits(0));
+            if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
+                usart3.cr1.write(|w| w.bits(0));
+                dma1.st[1].cr.write(|w| w.bits(0));
+            }
+            if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
+                usart6.cr1.write(|w| w.bits(0));
+            }
             dma2.st[2].cr.write(|w| w.bits(0));
             dma2.st[1].cr.write(|w| w.bits(0));
         }
@@ -209,8 +279,8 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         let (cr1_extra, cr2_extra) = Self::framing_cr_bits(framing);
 
         let mode = if !external_bay {
-            BusMode::InternalUsart1
-        } else if half_duplex_sport {
+            Self::internal_bus_mode()
+        } else if half_duplex_sport || H::EXT_RF_TX != ExternalRfTxPin::Usart6Pc6Pc7 {
             BusMode::ExternalSportUsart2
         } else {
             BusMode::ExternalFullUsart6
@@ -245,6 +315,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     usart1
                         .cr1
                         .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                }
+                BusMode::InternalUsart3 => {
+                    Self::enable_internal_usart3(brr_apb1, cr1_extra, cr2_extra, false);
                 }
                 BusMode::ExternalSportUsart2 => {
                     usart2.cr2.write(|w| w.bits(cr2_extra));
@@ -310,11 +383,13 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
 
         let usart1 = unsafe { &*pac::USART1::ptr() };
         let usart2 = unsafe { &*pac::USART2::ptr() };
+        let usart3 = unsafe { &*pac::USART3::ptr() };
         let usart6 = unsafe { &*pac::USART6::ptr() };
         let tim8 = unsafe { &*pac::TIM8::ptr() };
+        let dma1 = unsafe { &*pac::DMA1::ptr() };
         let dma2 = unsafe { &*pac::DMA2::ptr() };
 
-        // Disable all 3 USARTs, TIM8 soft-serial, USART2 RX IRQ, and DMA streams before reconfiguring
+        // Disable active USARTs, TIM8 soft-serial, USART2 RX IRQ, and DMA streams before reconfiguring
         unsafe {
             Self::stop_tim8_softserial();
             cortex_m::peripheral::NVIC::mask(pac::Interrupt::USART2);
@@ -323,7 +398,13 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             USART2_RX_TAIL.store(0, Ordering::Release);
             usart1.cr1.write(|w| w.bits(0));
             usart2.cr1.write(|w| w.bits(0));
-            usart6.cr1.write(|w| w.bits(0));
+            if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
+                usart3.cr1.write(|w| w.bits(0));
+                dma1.st[1].cr.write(|w| w.bits(0));
+            }
+            if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
+                usart6.cr1.write(|w| w.bits(0));
+            }
             dma2.st[2].cr.write(|w| w.bits(0));
             dma2.st[1].cr.write(|w| w.bits(0));
         }
@@ -334,7 +415,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             return;
         }
 
-        // APB2 = 84 MHz (USART1, USART6); APB1 = 42 MHz (USART2)
+        // APB2 = 84 MHz (USART1, USART6); APB1 = 42 MHz (USART2, USART3)
         let (brr_apb2, brr_apb1) = match cfg.baud_idx {
             0 => (729, 365), // 115200 baud
             1 => (210, 105), // 400000 baud
@@ -381,6 +462,14 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     usart1
                         .cr1
                         .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                }
+                BusMode::InternalUsart3 => {
+                    Self::enable_internal_usart3(
+                        brr_apb1,
+                        cr1_extra,
+                        cr2_extra,
+                        self.last_half_duplex,
+                    );
                 }
                 BusMode::ExternalSportUsart2 => {
                     // External CRSF Half-Duplex on JR Pin 5 (S.Port):
@@ -432,11 +521,12 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 }
                 BusMode::ExternalSplitMpm => {
                     // External MPM 4-in-1 / CC2500 / DSM:
-                    // - Pin 1 TX (PC6): inverted soft-serial via TIM8_CH1 (AF3) + DMA2_Stream1 Ch 7
-                    //   (STM32F407 USART6 lacks hardware TXINV; EdgeTX uses TIM8_CH1 on PC6).
+                    // - Pin 1 TX: TIM8_CH1 (PC6, AF3) or TIM8_CH1N (PA7, AF3) + DMA2_Stream1 Ch 7
+                    //   (or USART6 on PC6 if non-inverted and board has USART6).
                     // - Pin 5 RX (PD6): normal-polarity telemetry via USART2_RX (PD4 held in RX).
-                    if cfg.tx_inverted {
-                        Self::set_pc6_af(3); // AF3 = TIM8_CH1
+                    let use_tim8 = cfg.tx_inverted || H::EXT_RF_TX == ExternalRfTxPin::Tim8Ch1nPa7;
+                    if use_tim8 {
+                        Self::set_pc6_af(3); // AF3 = TIM8_CH1 (no-op on Tim8Ch1nPa7)
 
                         // TIM8 clock = 168 MHz (2 * APB2 84 MHz, RM0090 §7.2)
                         let psc: u32 = match cfg.baud_idx {
@@ -449,11 +539,24 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                         tim8.psc.write(|w| w.bits(psc));
                         tim8.arr.write(|w| w.bits(0xFFFF));
                         tim8.ccr1().write(|w| w.bits(0));
-                        // OC1M = 0b100 (Forced Inactive -> PC6 LOW = inverted idle), OC1PE = 1
+                        // OC1M = 0b100 (Forced Inactive -> OC1Ref = 0), OC1PE = 1
                         tim8.ccmr1_output()
                             .write(|w| w.bits((0x04 << 4) | (1 << 3)));
-                        // CC1E = 1, CC1P = 0 (active HIGH, so OC1Ref=0 drives PC6 LOW)
-                        tim8.ccer.write(|w| w.bits(1 << 0));
+                        // RM0090 Table 93:
+                        // - CH1 (PC6): CC1E=1, CC1P=0 -> OC1 = OC1Ref (idle LOW for inverted TX)
+                        // - CH1N (PA7): CC1E=0, CC1NE=1 -> OC1N = OC1Ref XOR CC1NP
+                        //   (CC1NP=0 -> idle LOW inverted TX; CC1NP=1 -> idle HIGH non-inverted TX)
+                        let ccer_bits = match H::EXT_RF_TX {
+                            ExternalRfTxPin::Usart6Pc6Pc7 => 1 << 0,
+                            ExternalRfTxPin::Tim8Ch1nPa7 => {
+                                if cfg.tx_inverted {
+                                    1 << 2
+                                } else {
+                                    (1 << 2) | (1 << 3)
+                                }
+                            }
+                        };
+                        tim8.ccer.write(|w| w.bits(ccer_bits));
                         // MOE = 1 (Main Output Enable, required for advanced timer TIM8)
                         tim8.bdtr.write(|w| w.bits(1 << 15));
                         // Latch prescaler shadow register via UG, then clear UIF
@@ -500,7 +603,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         self.active = true;
     }
 
-    /// Transmit `bytes` via `TIM8_CH1` + `DMA2_Stream1` (Ch 7) inverted soft-serial on `PC6`.
+    /// Transmit `bytes` via `TIM8_CH1`/`TIM8_CH1N` + `DMA2_Stream1` (Ch 7) soft-serial.
     fn try_write_tim8_inverted(&mut self, bytes: &[u8]) -> bool {
         if SOFT_TX_BUSY.load(Ordering::Acquire) {
             return false;
@@ -543,7 +646,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
 
             // Prepare TIM8: CNT = 0xFFFF, ARR = 0xFFFF, CCR1 = 0, OC1M = TOGGLE (0b011).
             // On the first tick, CNT wraps 0xFFFF -> 0: UEV triggers DMA to load pulses[0]
-            // into ARR while CNT == CCR1 == 0 toggles PC6 LOW -> HIGH (inverted Start bit).
+            // into ARR while CNT == CCR1 == 0 toggles TX output (Start bit).
             tim8.cr1.write(|w| w.bits(0));
             tim8.dier.write(|w| w.bits(0));
             tim8.sr.write(|w| w.bits(0));
@@ -589,36 +692,49 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
     fn init(&mut self, active_high: bool) {
         self.active_high_polarity = active_high;
         let rcc = unsafe { &*pac::RCC::ptr() };
+        let gpioa = unsafe { &*pac::GPIOA::ptr() };
         let gpiob = unsafe { &*pac::GPIOB::ptr() };
         let gpioc = unsafe { &*pac::GPIOC::ptr() };
         let gpiod = unsafe { &*pac::GPIOD::ptr() };
 
         unsafe {
-            // Enable GPIOB, GPIOC, GPIOD, GPIOE, DMA2 (AHB1)
+            // Enable GPIOA..GPIOE, DMA1 (when USART3 used), DMA2 (AHB1)
+            let dma1_bit = if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
+                1 << 21
+            } else {
+                0
+            };
             rcc.ahb1enr.modify(|r, w| {
                 w.bits(
                     r.bits()
+                        | (1 << 0) // GPIOA
                         | (1 << 1) // GPIOB
                         | (1 << 2) // GPIOC
                         | (1 << 3) // GPIOD
                         | (1 << 4) // GPIOE
+                        | dma1_bit // DMA1
                         | (1 << 22), // DMA2
                 )
             });
             let _ = rcc.ahb1enr.read().bits();
 
-            // Enable TIM8, USART1, USART6 (APB2 = 84 MHz; TIM8 clk = 168 MHz) and USART2 (APB1 = 42 MHz)
-            rcc.apb2enr.modify(|r, w| {
-                w.bits(
-                    r.bits()
-                        | (1 << 1) // TIM8
-                        | (1 << 4) // USART1
-                        | (1 << 5), // USART6
-                )
-            });
+            // Enable TIM8 + USART1/USART6 (APB2 = 84 MHz; TIM8 clk = 168 MHz)
+            let mut apb2_bits = 1 << 1; // TIM8
+            if H::INT_RF_UART == InternalRfUart::Usart1Pb6Pb7 {
+                apb2_bits |= 1 << 4; // USART1
+            }
+            if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
+                apb2_bits |= 1 << 5; // USART6
+            }
+            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | apb2_bits));
             let _ = rcc.apb2enr.read().bits();
 
-            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 17))); // USART2
+            // Enable USART2 (+ USART3 when internal RF uses USART3) on APB1 (42 MHz)
+            let mut apb1_bits = 1 << 17; // USART2
+            if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
+                apb1_bits |= 1 << 18; // USART3
+            }
+            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | apb1_bits));
             let _ = rcc.apb1enr.read().bits();
 
             // Internal RF Boot pin (if present): GPIO Output, driven LOW (normal operation)
@@ -633,37 +749,80 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             // External S.Port direction pin (PD4): GPIO Output, default RX
             TELEMETRY_DIR_PIN.enable_clock_and_output(!H::TELEMETRY_DIR_TX_HIGH);
 
-            // Configure USART1 GPIOs: PB6 (TX), PB7 (RX, pull-up) -> AF7, Very High Speed
-            gpiob.moder.modify(|r, w| {
-                w.bits((r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14))
-            });
-            gpiob
-                .ospeedr
-                .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
-            gpiob
-                .pupdr
-                .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
-            gpiob.afrl.modify(|r, w| {
-                let mask = (0x0F << 24) | (0x0F << 28);
-                let af7 = (0x07 << 24) | (0x07 << 28);
-                w.bits((r.bits() & !mask) | af7)
-            });
+            // Configure Internal RF USART GPIOs without colliding with I2C1 (PB6/PB7) or I2C2 (PB10/PB11)
+            match H::INT_RF_UART {
+                InternalRfUart::Usart1Pb6Pb7 => {
+                    // USART1: PB6 (TX), PB7 (RX, pull-up) -> AF7, Very High Speed
+                    gpiob.moder.modify(|r, w| {
+                        w.bits(
+                            (r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14),
+                        )
+                    });
+                    gpiob
+                        .ospeedr
+                        .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
+                    gpiob
+                        .pupdr
+                        .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
+                    gpiob.afrl.modify(|r, w| {
+                        let mask = (0x0F << 24) | (0x0F << 28);
+                        let af7 = (0x07 << 24) | (0x07 << 28);
+                        w.bits((r.bits() & !mask) | af7)
+                    });
+                }
+                InternalRfUart::Usart3Pb10Pb11 => {
+                    // USART3: PB10 (TX), PB11 (RX, pull-up) -> AF7, Very High Speed
+                    gpiob.moder.modify(|r, w| {
+                        w.bits(
+                            (r.bits() & !((0x03 << 20) | (0x03 << 22))) | (0x02 << 20) | (0x02 << 22),
+                        )
+                    });
+                    gpiob
+                        .ospeedr
+                        .modify(|r, w| w.bits(r.bits() | (0x03 << 20) | (0x03 << 22)));
+                    gpiob
+                        .pupdr
+                        .modify(|r, w| w.bits((r.bits() & !(0x03 << 22)) | (0x01 << 22)));
+                    gpiob.afrh.modify(|r, w| {
+                        let mask = (0x0F << 8) | (0x0F << 12);
+                        let af7 = (0x07 << 8) | (0x07 << 12);
+                        w.bits((r.bits() & !mask) | af7)
+                    });
+                }
+            }
 
-            // Configure USART6/TIM8 GPIOs: PC6 (TX, AF8 or AF3), PC7 (RX, pull-up) -> Very High Speed
-            gpioc.moder.modify(|r, w| {
-                w.bits((r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14))
-            });
-            gpioc
-                .ospeedr
-                .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
-            gpioc
-                .pupdr
-                .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
-            gpioc.afrl.modify(|r, w| {
-                let mask = (0x0F << 24) | (0x0F << 28);
-                let af8 = (0x08 << 24) | (0x08 << 28);
-                w.bits((r.bits() & !mask) | af8)
-            });
+            // Configure External Bay Pin 1 TX GPIOs without clobbering PC6 when PC6 is INT_RF_PWR
+            match H::EXT_RF_TX {
+                ExternalRfTxPin::Usart6Pc6Pc7 => {
+                    // USART6/TIM8_CH1: PC6 (TX, AF8 or AF3), PC7 (RX, pull-up) -> Very High Speed
+                    gpioc.moder.modify(|r, w| {
+                        w.bits(
+                            (r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14),
+                        )
+                    });
+                    gpioc
+                        .ospeedr
+                        .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
+                    gpioc
+                        .pupdr
+                        .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
+                    gpioc.afrl.modify(|r, w| {
+                        let mask = (0x0F << 24) | (0x0F << 28);
+                        let af8 = (0x08 << 24) | (0x08 << 28);
+                        w.bits((r.bits() & !mask) | af8)
+                    });
+                }
+                ExternalRfTxPin::Tim8Ch1nPa7 => {
+                    // TIM8_CH1N: PA7 -> AF3, Very High Speed
+                    gpioa
+                        .moder
+                        .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x02 << 14)));
+                    gpioa.ospeedr.modify(|r, w| w.bits(r.bits() | (0x03 << 14)));
+                    gpioa
+                        .afrl
+                        .modify(|r, w| w.bits((r.bits() & !(0x0F << 28)) | (0x03 << 28)));
+                }
+            }
 
             // Configure USART2 GPIOs: PD5 (TX), PD6 (RX, pull-up) -> AF7, Very High Speed
             gpiod.moder.modify(|r, w| {
@@ -829,6 +988,24 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 }
                 true
             }
+            BusMode::InternalUsart3 => {
+                let usart3 = unsafe { &*pac::USART3::ptr() };
+                for &b in bytes {
+                    let mut timeout = 300_000;
+                    while (usart3.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
+                        timeout -= 1;
+                    }
+                    if timeout == 0 {
+                        self.tx_errors = self.tx_errors.saturating_add(1);
+                        return false;
+                    }
+                    unsafe {
+                        let dr = core::ptr::addr_of!(usart3.dr) as *mut u8;
+                        core::ptr::write_volatile(dr, b);
+                    }
+                }
+                true
+            }
             BusMode::ExternalSportUsart2 => {
                 let usart2 = unsafe { &*pac::USART2::ptr() };
                 // Pause RX/RXNEIE while PD4 drives TX so local echo never enters USART2_RX_BUF
@@ -880,7 +1057,11 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                     true
                 }
             }
-            BusMode::ExternalSplitMpm if self.tx_inverted => self.try_write_tim8_inverted(bytes),
+            BusMode::ExternalSplitMpm
+                if self.tx_inverted || H::EXT_RF_TX == ExternalRfTxPin::Tim8Ch1nPa7 =>
+            {
+                self.try_write_tim8_inverted(bytes)
+            }
             BusMode::ExternalFullUsart6 | BusMode::ExternalSplitMpm => {
                 let usart6 = unsafe { &*pac::USART6::ptr() };
                 for &b in bytes {
@@ -919,6 +1100,20 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             BusMode::InternalUsart1 => {
                 let dma2 = unsafe { &*pac::DMA2::ptr() };
                 let ndtr = dma2.st[2].ndtr.read().bits() as usize;
+                let head = RX_BUF_SIZE.saturating_sub(ndtr) % RX_BUF_SIZE;
+                unsafe {
+                    if RX_TAIL != head {
+                        let b = core::ptr::read_volatile(&RX_DMA_BUF[RX_TAIL]);
+                        RX_TAIL = (RX_TAIL + 1) % RX_BUF_SIZE;
+                        Some(b)
+                    } else {
+                        None
+                    }
+                }
+            }
+            BusMode::InternalUsart3 => {
+                let dma1 = unsafe { &*pac::DMA1::ptr() };
+                let ndtr = dma1.st[1].ndtr.read().bits() as usize;
                 let head = RX_BUF_SIZE.saturating_sub(ndtr) % RX_BUF_SIZE;
                 unsafe {
                     if RX_TAIL != head {
