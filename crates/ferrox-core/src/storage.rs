@@ -245,7 +245,8 @@ pub struct RadioConfig {
     pub stick_invert_mask: u8,     // 140: 4 bits (bit 0: RH, 1: RV, 2: LV, 3: LH), default 0x03
     pub voice_cfg: u8,             // 141: Low nibble = volume step, High nibble = language index
     pub voice_interval: u8,        // 142: Periodic voice telemetry callout interval index (0..=4)
-    pub _reserved: [u8; 17],       // 143..160: Zero-initialized tail for v1.x extensions
+    pub unit_system: u8,           // 143: 0: Metric (m, km/h, C), 1: Imperial (ft, mph, F)
+    pub _reserved: [u8; 16],       // 144..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -361,8 +362,21 @@ impl RadioConfig {
             stick_invert_mask: 0x03, // RH (bit 0) and RV (bit 1) inverted by default for factory pot gimbals
             voice_cfg: 0,
             voice_interval: 0,
-            _reserved: [0; 17],
+            unit_system: 0,
+            _reserved: [0; 16],
         }
+    }
+
+    /// Return `true` when Imperial display/voice units (`ft`, `ft/s`, `mph`, `F`) are selected.
+    #[inline(always)]
+    pub const fn is_imperial(&self) -> bool {
+        self.unit_system == 1
+    }
+
+    /// Toggle between Metric (`0`) and Imperial (`1`) telemetry units.
+    #[inline]
+    pub fn toggle_unit_system(&mut self) {
+        self.unit_system = if self.unit_system == 0 { 1 } else { 0 };
     }
 
     /// Check if aftermarket Hall effect gimbals mode is enabled.
@@ -1617,6 +1631,9 @@ impl RadioStorage {
                 *mode = 0; // Default
             }
         }
+        if self.radio.unit_system > 1 {
+            self.radio.unit_system = 0;
+        }
         if self.radio.trainer_config > 7 {
             self.radio.trainer_config = 0;
         } else if (self.radio.trainer_config & 0x06) == 0x06 {
@@ -1626,7 +1643,7 @@ impl RadioStorage {
 
         let m = &mut self.active_model;
         for slot in m.telem_slots.iter_mut() {
-            if *slot > 22 {
+            if *slot > 28 {
                 *slot = 22; // OFF
             }
         }
@@ -2653,9 +2670,9 @@ mod tests {
     #[test]
     fn test_telem_slots_sanitize() {
         let mut storage = RadioStorage::default_factory();
-        storage.active_model.telem_slots = [0, 11, 22, 23];
+        storage.active_model.telem_slots = [0, 23, 28, 29];
         storage.sanitize();
-        assert_eq!(storage.active_model.telem_slots, [0, 11, 22, 22]);
+        assert_eq!(storage.active_model.telem_slots, [0, 23, 28, 22]);
     }
 
     #[test]

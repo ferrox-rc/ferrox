@@ -1051,8 +1051,17 @@ mod tests {
             pot_change: None,
         };
 
-        // Cycle through all 23 sensor slots on slot 0: starts at 0
-        for expected in 1..=22 {
+        // Cycle through all protocol-supported sensors on slot 0 and confirm wrap back to 0
+        let proto = crate::board::ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
+        let mut expected_list = [0u8; 32];
+        let mut count = 0usize;
+        for id in 1..(screens::setup::TELEM_SENSOR_NAMES.len() as u8) {
+            if screens::setup::is_sensor_supported_for_protocol(id, proto) {
+                expected_list[count] = id;
+                count += 1;
+            }
+        }
+        for &expected in &expected_list[..count] {
             screens::setup::update_telem_setup(
                 &mut ctrl,
                 &mut lcd,
@@ -1062,7 +1071,6 @@ mod tests {
             );
             assert_eq!(storage.active_model.telem_slots[0], expected);
         }
-        // Slot 11 is TIMER, Slot 12 is VSPD, Slot 13 is ALT, Slot 14 is CELLS, Slot 15 is RPM, Slot 16 is TEMP, ... Slot 22 is OFF
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[11], "TIMER");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[12], "VSPD");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[13], "ALT");
@@ -1075,6 +1083,9 @@ mod tests {
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[20], "PITCH");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[21], "ROLL");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[22], "OFF");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[23], "1RSS dBm");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[24], "2RSS dBm");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[25], "GALT");
 
         // Next cycle wraps back to 0 (RX BAT)
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);

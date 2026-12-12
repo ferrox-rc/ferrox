@@ -520,6 +520,7 @@ pub struct BackgroundIdleManager {
     pub telem_was_seen: bool,
     pub vbat_alarm_timer_ms: u32,
     pub rssi_alarm_timer_ms: u32,
+    pub rssi_alarm_active: bool,
     #[cfg(any(feature = "sd-logging", test))]
     pub telemetry_logger: crate::telemetry_log::TelemetryLogger,
     #[cfg(any(feature = "sd-logging", test))]
@@ -600,6 +601,7 @@ impl BackgroundIdleManager {
             telem_was_seen: false,
             vbat_alarm_timer_ms: 0,
             rssi_alarm_timer_ms: 0,
+            rssi_alarm_active: false,
             #[cfg(any(feature = "sd-logging", test))]
             telemetry_logger: crate::telemetry_log::TelemetryLogger::new(),
             #[cfg(any(feature = "sd-logging", test))]
@@ -771,7 +773,9 @@ impl BackgroundIdleManager {
             }
             let (warn_low, warn_crit) = storage.active_model().effective_rssi_thresholds();
             if flight.telem.rssi < warn_crit {
-                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 3000, dt_ms) {
+                let period = if self.rssi_alarm_active { 3000 } else { 500 };
+                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, period, dt_ms) {
+                    self.rssi_alarm_active = true;
                     buzzer.warn_rssi_critical();
                     #[cfg(feature = "voice-audio")]
                     if storage.radio.audio_enabled != 0 {
@@ -779,18 +783,22 @@ impl BackgroundIdleManager {
                     }
                 }
             } else if flight.telem.rssi < warn_low {
-                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 6000, dt_ms) {
+                let period = if self.rssi_alarm_active { 6000 } else { 500 };
+                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, period, dt_ms) {
+                    self.rssi_alarm_active = true;
                     buzzer.warn_rssi_low();
                     #[cfg(feature = "voice-audio")]
                     if storage.radio.audio_enabled != 0 {
                         crate::audio::play_alert(crate::audio::TelemetryCallout::RssiLow);
                     }
                 }
-            } else {
+            } else if flight.telem.rssi >= warn_low.saturating_add(2) {
                 self.rssi_alarm_timer_ms = 0;
+                self.rssi_alarm_active = false;
             }
         } else {
             self.rssi_alarm_timer_ms = 0;
+            self.rssi_alarm_active = false;
             if self.prev_telem_connected && self.telem_was_seen && !flight.is_binding && rf_ok {
                 buzzer.warn_telemetry_lost();
                 #[cfg(feature = "voice-audio")]
@@ -1797,6 +1805,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
                 alt_m,
                 0,
                 flight_snapshot.telem.rssi,
+                storage.radio.is_imperial(),
             );
             crate::audio::set_lang(storage.radio.voice_lang());
             crate::audio::tick(storage.radio.voice_volume_pct());

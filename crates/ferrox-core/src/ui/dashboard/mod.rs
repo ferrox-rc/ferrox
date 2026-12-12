@@ -70,7 +70,14 @@ impl DashboardController {
         let mut pages = 5usize;
         #[cfg(feature = "multiswitch")]
         {
-            pages += crate::multiswitch::enabled_count(&storage.active_model().multiswitch_addresses);
+            let is_crsf = crate::board::ActiveBoard::resolve_protocol(
+                storage.active_model().rf_protocol,
+            ) == crate::board::RfProtocol::Crsf;
+            if is_crsf {
+                pages += crate::multiswitch::enabled_count(
+                    &storage.active_model().multiswitch_addresses,
+                );
+            }
         }
         #[cfg(any(feature = "soaring", test))]
         if storage.active_model().soaring.is_active() {
@@ -84,7 +91,10 @@ impl DashboardController {
 
     #[cfg(feature = "multiswitch")]
     pub fn multiswitch_slot(&self, storage: &RadioStorage) -> Option<usize> {
-        if self.page < 5 {
+        let is_crsf = crate::board::ActiveBoard::resolve_protocol(
+            storage.active_model().rf_protocol,
+        ) == crate::board::RfProtocol::Crsf;
+        if !is_crsf || self.page < 5 {
             None
         } else {
             crate::multiswitch::slot_at(&storage.active_model().multiswitch_addresses, self.page - 5)
@@ -387,5 +397,26 @@ mod tests {
         storage_crsf.active_model.rf_protocol = 1;
         pages::model::render(&mut lcd, &storage_crsf, &telem, false, 2000);
         pages::model::render(&mut lcd, &storage_crsf, &telem, false, 5000);
+    }
+
+    #[cfg(feature = "multiswitch")]
+    #[test]
+    fn test_multiswitch_page_gated_on_crsf_only() {
+        let mut dash = DashboardController::new();
+        let mut storage = RadioStorage::default_factory();
+        storage.active_model.multiswitch_addresses[0] = 0x20; // Enable 1 MultiSwitch page
+
+        // On CRSF, P6/6 appears
+        storage.active_model.rf_protocol = crate::board::RfProtocol::Crsf as u8;
+        dash.configure_pages(&storage);
+        assert_eq!(dash.max_pages, 6);
+        dash.page = 5;
+        assert_eq!(dash.multiswitch_slot(&storage), Some(0));
+
+        // On MPM, MultiSwitch page is hidden (5 pages only)
+        storage.active_model.rf_protocol = crate::board::RfProtocol::Mpm as u8;
+        dash.configure_pages(&storage);
+        assert_eq!(dash.max_pages, 5);
+        assert_eq!(dash.multiswitch_slot(&storage), None);
     }
 }

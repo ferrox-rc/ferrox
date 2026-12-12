@@ -59,12 +59,16 @@ pub struct TelemetryData {
     pub temp_c_x10: i16,        // Temperature in 0.1 deg C decoded from sensor 0x01
     pub gps_satellites: u8,     // GPS satellite count
     pub gps_speed_kmh_x10: u16, // Groundspeed in 0.1 km/h
+    pub gps_heading_cdeg: u16,  // GPS heading in 0.01 deg
+    pub gps_alt_m: i16,         // Relative GPS altitude in meters (auto-offset)
+    pub last_rssi_ms: u32,
     pub last_rx_voltage_ms: u32,
     pub last_current_ms: u32,
     pub last_alt_ms: u32,
     pub last_vspd_ms: u32,
     pub last_rpm_ms: u32,
     pub last_temp_ms: u32,
+    pub last_gps_ms: u32,
     pub packets_sent: u32,
     pub packets_received: u32,
 }
@@ -91,12 +95,16 @@ impl TelemetryData {
             temp_c_x10: 0,
             gps_satellites: 0,
             gps_speed_kmh_x10: 0,
+            gps_heading_cdeg: 0,
+            gps_alt_m: 0,
+            last_rssi_ms: 0,
             last_rx_voltage_ms: 0,
             last_current_ms: 0,
             last_alt_ms: 0,
             last_vspd_ms: 0,
             last_rpm_ms: 0,
             last_temp_ms: 0,
+            last_gps_ms: 0,
             packets_sent: 0,
             packets_received: 0,
         }
@@ -117,12 +125,16 @@ impl TelemetryData {
             temp_c_x10: ct.temp_c_x10,
             gps_satellites: ct.gps_satellites,
             gps_speed_kmh_x10: ct.gps_groundspeed_kmh_x10,
+            gps_heading_cdeg: ct.gps_heading_cdeg,
+            gps_alt_m: ct.gps_alt_rel_m(),
+            last_rssi_ms: ct.last_link_ms,
             last_rx_voltage_ms: ct.last_vbat_ms,
             last_current_ms: ct.last_vbat_ms,
             last_alt_ms: ct.last_alt_ms,
             last_vspd_ms: ct.last_vspd_ms,
             last_rpm_ms: ct.last_rpm_ms,
             last_temp_ms: ct.last_temp_ms,
+            last_gps_ms: ct.last_gps_ms,
             ..Self::new()
         }
     }
@@ -132,20 +144,28 @@ impl TelemetryData {
             connected: mt.connected,
             rssi: mt.rssi,
             rx_voltage_mv: mt.rx_batt_mv,
+            current_ma: mt.current_ma,
+            capacity_mah: mt.capacity_mah,
             alt_m: mt.alt_m,
             alt_dm: mt.alt_dm,
             vspeed_cms: mt.vspeed_cms,
             has_vspeed: mt.has_vspeed,
             rpm: mt.rpm as u32,
             temp_c_x10: mt.temp_c_x10,
+            gps_satellites: mt.gps_satellites,
+            gps_speed_kmh_x10: mt.gps_speed_kmh_x10,
+            gps_heading_cdeg: mt.gps_heading_cdeg,
+            gps_alt_m: mt.gps_alt_rel_m(),
+            last_rssi_ms: mt.last_rssi_ms,
             last_rx_voltage_ms: mt.last_rx_batt_ms,
+            last_current_ms: mt.last_current_ms,
             last_alt_ms: mt.last_alt_ms,
             last_vspd_ms: mt.last_vspd_ms,
             last_rpm_ms: mt.last_rpm_ms,
             last_temp_ms: mt.last_temp_ms,
+            last_gps_ms: mt.last_gps_ms,
             packets_sent: mt.packets_sent as u32,
             packets_received: mt.packets_received as u32,
-            ..Self::new()
         }
     }
 
@@ -162,6 +182,7 @@ impl TelemetryData {
             has_vspeed: dt.has_vspeed,
             rpm: dt.rpm,
             temp_c_x10: dt.temp_c_x10,
+            last_rssi_ms: ts,
             last_rx_voltage_ms: ts,
             last_alt_ms: ts,
             last_vspd_ms: if dt.has_vspeed { ts } else { 0 },
@@ -622,14 +643,15 @@ impl Afhds2a {
             self.loss_counter = 0;
 
             // Compute signal strength (RSSI) from A7105 RSSI threshold register
+            let now_ms = crate::time::millis();
             let raw_rssi = a7105::read_raw_rssi();
             let rssi_val = 256i32 - ((raw_rssi as i32 * 8) / 5);
             self.telemetry.rssi = (rssi_val.clamp(0, 100)) as u8;
+            self.telemetry.last_rssi_ms = now_ms;
 
             // Parse i-BUS sensors:
             // - 0xAA: 4-byte tuples [id, inst, val_lo, val_hi] starting at byte 9 (or 10 if header byte present)
             // - 0xAC: 6-byte extended tuples [id, inst, b0, b1, b2, b3] (32-bit values, e.g. 0xF9 alt in cm)
-            let now_ms = crate::time::millis();
             if rx[0] == 0xAC {
                 let mut offset = 9;
                 while offset + 6 <= RX_PACKET_SIZE {

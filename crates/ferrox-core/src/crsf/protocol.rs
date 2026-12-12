@@ -127,6 +127,9 @@ pub struct CrsfTelemetry {
     pub gps_groundspeed_kmh_x10: u16, // Groundspeed in 0.1 km/h decoded from 0x02
     pub gps_heading_cdeg: u16,        // Heading in 0.01 deg (cdeg) decoded from 0x02
     pub gps_satellites: u8,           // Satellites count decoded from 0x02
+    pub gps_alt_m: i16,               // Raw GPS MSL altitude in meters decoded from 0x02
+    pub gps_alt_offset_m: i16,        // Auto-latched launch ground elevation offset in meters
+    pub gps_alt_offset_set: bool,     // True once launch elevation offset has been latched
     pub pitch_cdeg: i16,              // Pitch angle in 0.1 deg / mrad decoded from 0x1E
     pub roll_cdeg: i16,               // Roll angle in 0.1 deg / mrad decoded from 0x1E
     pub yaw_cdeg: i16,                // Yaw angle in 0.1 deg / mrad decoded from 0x1E
@@ -150,6 +153,16 @@ impl Default for CrsfTelemetry {
 }
 
 impl CrsfTelemetry {
+    /// Relative GPS altitude in meters (zeroed to auto-latched launch elevation).
+    #[inline(always)]
+    pub const fn gps_alt_rel_m(&self) -> i16 {
+        if self.gps_alt_offset_set {
+            self.gps_alt_m.saturating_sub(self.gps_alt_offset_m)
+        } else {
+            self.gps_alt_m
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             connected: false,
@@ -178,6 +191,9 @@ impl CrsfTelemetry {
             gps_groundspeed_kmh_x10: 0,
             gps_heading_cdeg: 0,
             gps_satellites: 0,
+            gps_alt_m: 0,
+            gps_alt_offset_m: 0,
+            gps_alt_offset_set: false,
             pitch_cdeg: 0,
             roll_cdeg: 0,
             yaw_cdeg: 0,
@@ -474,8 +490,9 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
     match frame_type {
         CRSF_FRAMETYPE_LINK_STATISTICS => {
             if payload.len() >= 10 {
-                telem.uplink_rssi_1 = -(payload[0] as i8);
-                telem.uplink_rssi_2 = -(payload[1] as i8);
+                // CRSF transmits positive magnitudes (0..130 dBm); clamp to 128 so i8 negation never wraps positive.
+                telem.uplink_rssi_1 = payload[0].min(128).wrapping_neg() as i8;
+                telem.uplink_rssi_2 = payload[1].min(128).wrapping_neg() as i8;
                 telem.uplink_link_quality = payload[2];
                 telem.uplink_snr = payload[3] as i8;
                 telem.active_antenna = payload[4];
@@ -493,7 +510,7 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
                     8 => 50,
                     _ => 0,
                 };
-                telem.downlink_rssi = -(payload[7] as i8);
+                telem.downlink_rssi = payload[7].min(128).wrapping_neg() as i8;
                 telem.downlink_link_quality = payload[8];
                 telem.downlink_snr = payload[9] as i8;
                 telem.last_link_ms = now_ms;
@@ -588,15 +605,20 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
         }
         CRSF_FRAMETYPE_GPS if payload.len() >= 15 => {
             let raw_alt = u16::from_be_bytes([payload[12], payload[13]]);
-            let alt_m = (raw_alt as i32) - 1000;
+            let alt_m = ((raw_alt as i32) - 1000).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            telem.gps_satellites = payload[14];
+            telem.gps_alt_m = alt_m;
+            if !telem.gps_alt_offset_set && telem.gps_satellites >= 4 && raw_alt != 0 {
+                telem.gps_alt_offset_m = alt_m;
+                telem.gps_alt_offset_set = true;
+            }
             if telem.baro_alt_m == 0 && telem.baro_alt_dm == 0 {
-                telem.baro_alt_m = alt_m as i16;
-                telem.baro_alt_dm = (alt_m as i16).saturating_mul(10);
+                telem.baro_alt_m = alt_m;
+                telem.baro_alt_dm = alt_m.saturating_mul(10);
                 telem.last_alt_ms = now_ms;
             }
             telem.gps_groundspeed_kmh_x10 = u16::from_be_bytes([payload[8], payload[9]]);
             telem.gps_heading_cdeg = u16::from_be_bytes([payload[10], payload[11]]);
-            telem.gps_satellites = payload[14];
             telem.last_gps_ms = now_ms;
             telem.connected = true;
             telem.last_telemetry_ms = now_ms;

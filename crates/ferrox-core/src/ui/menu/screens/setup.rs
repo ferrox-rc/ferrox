@@ -191,6 +191,11 @@ pub fn update_radio_setup(
                 storage.radio.cycle_voice_lang();
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::Units => {
+                buzzer.click();
+                storage.radio.toggle_unit_system();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::InputSetupSubmenu => {
                 buzzer.click();
                 ctrl.state = MenuState::InputSetup;
@@ -359,6 +364,14 @@ fn render_radio_setup_item(
                 "MUTED"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Switch Beep:", Some(swb_str));
+        }
+        RadioSetupItem::Units => {
+            let u_str = if storage.radio.is_imperial() {
+                "IMPERIAL"
+            } else {
+                "METRIC"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Units:", Some(u_str));
         }
         RadioSetupItem::InputSetupSubmenu => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "Input Modes", Some(">"));
@@ -619,11 +632,59 @@ pub fn update_input_setup(
     widgets::draw_footer(lcd, "[OK] Cycle Mode    [ESC] Back");
 }
 
-pub const TELEM_SENSOR_NAMES: [&str; 23] = [
+pub const TELEM_SENSOR_NAMES: [&str; 29] = [
     "RX BAT", "LQ/RSSI", "TX BAT", "CURRENT", "CAP mAh", "TX PWR", "SNR", "PKT RATE", "ANTENNA",
     "PKTS TX", "PKTS RX", "TIMER", "VSPD", "ALT", "CELLS", "RPM", "TEMP", "GSPD", "SATS", "HDG",
-    "PITCH", "ROLL", "OFF",
+    "PITCH", "ROLL", "OFF", "1RSS dBm", "2RSS dBm", "GALT", "TRSS dBm", "TQLY", "TSNR",
 ];
+
+/// Return `true` if telemetry sensor index `sensor_id` is applicable for `proto`.
+pub const fn is_sensor_supported_for_protocol(sensor_id: u8, proto: RfProtocol) -> bool {
+    match sensor_id {
+        // Universal core sensors (RX BAT, LQ/RSSI, TX BAT, TIMER, VSPD, ALT, RPM, TEMP, OFF)
+        0 | 1 | 2 | 11 | 12 | 13 | 15 | 16 | 22 => true,
+        // Current, Capacity, Cells, GPS sensors (CRSF, MPM, CC2500, AFHDS2A)
+        3 | 4 | 14 | 17 | 18 | 25 => !matches!(proto, RfProtocol::Dsm),
+        // Heading (CRSF, MPM, CC2500)
+        19 => matches!(
+            proto,
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+        ),
+        // CRSF / ELRS link & attitude sensors
+        5 | 6 | 7 | 8 | 20 | 21 | 23 | 24 | 26 | 27 | 28 => matches!(proto, RfProtocol::Crsf),
+        // AFHDS 2A raw RF packet counters (not applicable to ELRS / MPM / DSM)
+        9 | 10 => matches!(proto, RfProtocol::Afhds2a),
+        _ => false,
+    }
+}
+
+/// Protocol-specific display label for Telem Dash Setup rows.
+pub const fn sensor_label_for_protocol(sensor_id: u8, proto: RfProtocol) -> &'static str {
+    if sensor_id == 1 {
+        match proto {
+            RfProtocol::Crsf => "LINK Q %",
+            RfProtocol::Mpm | RfProtocol::Cc2500 => "RSSI dB",
+            RfProtocol::Afhds2a | RfProtocol::Dsm => "RSSI %",
+        }
+    } else if (sensor_id as usize) < TELEM_SENSOR_NAMES.len() {
+        TELEM_SENSOR_NAMES[sensor_id as usize]
+    } else {
+        "OFF"
+    }
+}
+
+/// Advance to the next sensor ID supported by `proto`.
+pub fn next_sensor_for_protocol(current: u8, proto: RfProtocol) -> u8 {
+    let count = TELEM_SENSOR_NAMES.len() as u8;
+    let mut next = (current + 1) % count;
+    for _ in 0..count {
+        if is_sensor_supported_for_protocol(next, proto) {
+            return next;
+        }
+        next = (next + 1) % count;
+    }
+    22 // OFF fallback
+}
 
 pub const SLOT_NAMES: [&str; 4] = ["Top-L:", "Top-R:", "Btm-L:", "Btm-R:"];
 
@@ -650,6 +711,7 @@ pub fn update_telem_setup(
     }
 
     const ITEM_COUNT: usize = 8;
+    let proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
 
     if !ctrl.editing {
         widgets::navigate_4slot_list(
@@ -666,8 +728,7 @@ pub fn update_telem_setup(
             if idx < 4 {
                 buzzer.click();
                 let current = storage.active_model.telem_slots[idx];
-                storage.active_model.telem_slots[idx] =
-                    (current + 1) % (TELEM_SENSOR_NAMES.len() as u8);
+                storage.active_model.telem_slots[idx] = next_sensor_for_protocol(current, proto);
                 storage::save_active_model(storage);
             } else if idx == 4 || idx == 6 || idx == 7 {
                 ctrl.editing = true;
@@ -720,7 +781,7 @@ pub fn update_telem_setup(
 
     widgets::draw_header(lcd, "TELEM DASH SETUP");
 
-    let is_crsf = storage.active_model.rf_protocol == RfProtocol::Crsf as u8;
+    let is_crsf = proto == RfProtocol::Crsf;
     let (eff_low, eff_crit) = storage.active_model.effective_rssi_thresholds();
 
     for slot in 0..4 {
@@ -732,14 +793,13 @@ pub fn update_telem_setup(
         let is_ed = ctrl.editing && is_sel;
         match idx {
             0..=3 => {
-                let sensor_idx = (storage.active_model.telem_slots[idx] as usize)
-                    .min(TELEM_SENSOR_NAMES.len() - 1);
+                let sensor_id = storage.active_model.telem_slots[idx];
                 widgets::draw_list_row_right(
                     lcd,
                     slot,
                     is_sel,
                     SLOT_NAMES[idx],
-                    Some(TELEM_SENSOR_NAMES[sensor_idx]),
+                    Some(sensor_label_for_protocol(sensor_id, proto)),
                 );
             }
             4 => {

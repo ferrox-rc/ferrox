@@ -63,18 +63,39 @@ fn render_tile(lcd: &mut St7567, x: i32, y: i32, label: &str, val: &str, is_stal
     draw_diag_val(lcd, x, y + 7, val, is_stale);
 }
 
+#[inline(always)]
+fn meters_to_feet(m: i32) -> i32 {
+    let half = if m >= 0 { 50 } else { -50 };
+    (m * 328 + half) / 100
+}
+
+#[inline(always)]
+fn format_dbm_signed(val_dbm: i8, buf: &mut [u8; 12]) -> &str {
+    let mag = val_dbm.unsigned_abs() as i32;
+    buf[0] = b'-';
+    let s = format_fixed(mag, 0, 0, false, SignMode::None, "dB", &mut buf[1..]);
+    let total = 1 + s.len();
+    ascii_as_str(&buf[..total])
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_sensor_tile(
     lcd: &mut St7567,
     sensor_id: u8,
     x: i32,
     y: i32,
-    is_crsf: bool,
+    proto: crate::board::RfProtocol,
+    is_imperial: bool,
     telem: &TelemetryData,
     battery_mv: u16,
     timer_str: Option<&str>,
     now_ms: u32,
 ) {
+    let is_crsf = proto == crate::board::RfProtocol::Crsf;
+    let is_db_rssi = matches!(
+        proto,
+        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+    );
     let ct = crsf::get_telemetry();
     let mut buf = [0u8; 12];
     match sensor_id {
@@ -129,21 +150,45 @@ fn render_sensor_tile(
                 };
                 render_tile(lcd, x, y, "LINK Q", ascii_as_str(&val), is_stale);
             } else {
-                let (has_data, is_stale) =
-                    check_sensor_status(telem.last_rx_voltage_ms, now_ms, telem.connected);
-                let val = if has_data {
-                    let mut b = *b"100%";
-                    let r = telem.rssi.min(100);
-                    if r < 100 {
-                        b[0] = b' ';
-                        b[1] = if r >= 10 { b'0' + (r / 10) } else { b' ' };
-                        b[2] = b'0' + (r % 10);
-                    }
-                    b
+                let last_ms = if telem.last_rssi_ms != 0 {
+                    telem.last_rssi_ms
                 } else {
-                    *b"---%"
+                    telem.last_rx_voltage_ms
                 };
-                render_tile(lcd, x, y, "RSSI", ascii_as_str(&val), is_stale);
+                let (mut has_data, is_stale) = check_sensor_status(last_ms, now_ms, telem.connected);
+                if telem.connected && last_ms == 0 {
+                    has_data = true;
+                }
+                if is_db_rssi {
+                    if has_data {
+                        let s = format_fixed(
+                            telem.rssi.min(100) as i32,
+                            0,
+                            0,
+                            false,
+                            SignMode::None,
+                            "dB",
+                            &mut buf,
+                        );
+                        render_tile(lcd, x, y, "RSSI", s, is_stale);
+                    } else {
+                        render_tile(lcd, x, y, "RSSI", "--dB", false);
+                    }
+                } else {
+                    let val = if has_data {
+                        let mut b = *b"100%";
+                        let r = telem.rssi.min(100);
+                        if r < 100 {
+                            b[0] = b' ';
+                            b[1] = if r >= 10 { b'0' + (r / 10) } else { b' ' };
+                            b[2] = b'0' + (r % 10);
+                        }
+                        b
+                    } else {
+                        *b"---%"
+                    };
+                    render_tile(lcd, x, y, "RSSI", ascii_as_str(&val), is_stale);
+                }
             }
         }
         2 => {
@@ -152,31 +197,57 @@ fn render_sensor_tile(
             render_tile(lcd, x, y, "TX BAT", s, false);
         }
         3 => {
-            if is_crsf {
-                let (has_data, is_stale) =
-                    check_sensor_status(ct.last_vbat_ms, now_ms, ct.connected);
-                if has_data && ct.rx_current_ma > 0 {
-                    let a = ct.rx_current_ma / 10;
-                    let da = ct.rx_current_ma % 10;
-                    buf[0] = b'0' + ((a / 10) % 10) as u8;
-                    buf[1] = b'0' + (a % 10) as u8;
-                    buf[2] = b'.';
-                    buf[3] = b'0' + da as u8;
-                    buf[4] = b'A';
-                    render_tile(lcd, x, y, "CURRENT", ascii_as_str(&buf[..5]), is_stale);
-                } else {
-                    render_tile(lcd, x, y, "CURRENT", "0.0A", false);
-                }
+            let last_ms = if is_crsf {
+                ct.last_vbat_ms
             } else {
-                let link_str = if telem.connected { "OK" } else { "DISC" };
-                render_tile(lcd, x, y, "LINK", link_str, false);
+                telem.last_current_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            let cur_deci_a = if is_crsf {
+                ct.rx_current_ma / 100
+            } else {
+                telem.current_ma / 100
+            };
+            if has_data {
+                let s = format_fixed(
+                    cur_deci_a as i32,
+                    1,
+                    0,
+                    false,
+                    SignMode::None,
+                    "A",
+                    &mut buf,
+                );
+                render_tile(lcd, x, y, "CURRENT", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "CURRENT", "0.0A", false);
             }
         }
         4 => {
-            let (has_data, is_stale) = check_sensor_status(ct.last_vbat_ms, now_ms, ct.connected);
-            if is_crsf && has_data && ct.rx_capacity_mah > 0 {
+            let last_ms = if is_crsf {
+                ct.last_vbat_ms
+            } else {
+                telem.last_current_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let cap = if is_crsf {
+                ct.rx_capacity_mah
+            } else {
+                telem.capacity_mah
+            };
+            let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            if (has_data || cap > 0) && cap > 0 {
                 let s = format_fixed(
-                    ct.rx_capacity_mah.min(99999) as i32,
+                    cap.min(99999) as i32,
                     0,
                     0,
                     false,
@@ -284,19 +355,25 @@ fn render_sensor_tile(
                 telem.connected
             };
             let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            let unit = if is_imperial { "f/s" } else { "m/s" };
             if has_data {
-                let s = format_fixed(
-                    telem.vspeed_cms as i32 / 10,
-                    1,
-                    0,
-                    false,
-                    SignMode::Force,
-                    "m/s",
-                    &mut buf,
-                );
+                let raw_dm_s = telem.vspeed_cms as i32 / 10;
+                let disp = if is_imperial {
+                    meters_to_feet(raw_dm_s)
+                } else {
+                    raw_dm_s
+                };
+                let s = format_fixed(disp, 1, 0, false, SignMode::Force, unit, &mut buf);
                 render_tile(lcd, x, y, "VSPD", s, is_stale);
             } else {
-                render_tile(lcd, x, y, "VSPD", "---m/s", false);
+                render_tile(
+                    lcd,
+                    x,
+                    y,
+                    "VSPD",
+                    if is_imperial { "---f/s" } else { "---m/s" },
+                    false,
+                );
             }
         }
         13 => {
@@ -311,19 +388,24 @@ fn render_sensor_tile(
                 telem.connected
             };
             let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            let unit = if is_imperial { "ft" } else { "m" };
             if has_data {
-                let s = format_fixed(
-                    telem.alt_m as i32,
-                    0,
-                    0,
-                    false,
-                    SignMode::None,
-                    "m",
-                    &mut buf,
-                );
+                let alt_disp = if is_imperial {
+                    meters_to_feet(telem.alt_m as i32)
+                } else {
+                    telem.alt_m as i32
+                };
+                let s = format_fixed(alt_disp, 0, 0, false, SignMode::None, unit, &mut buf);
                 render_tile(lcd, x, y, "ALT", s, is_stale);
             } else {
-                render_tile(lcd, x, y, "ALT", "---m", false);
+                render_tile(
+                    lcd,
+                    x,
+                    y,
+                    "ALT",
+                    if is_imperial { "---ft" } else { "---m" },
+                    false,
+                );
             }
         }
         14 => {
@@ -424,59 +506,113 @@ fn render_sensor_tile(
             } else {
                 telem.temp_c_x10
             };
+            let unit = if is_imperial { "F" } else { "C" };
             if has_data {
-                let s = format_fixed(temp_x10 as i32, 1, 0, false, SignMode::None, "C", &mut buf);
+                let disp_x10 = if is_imperial {
+                    ((temp_x10 as i32) * 9) / 5 + 320
+                } else {
+                    temp_x10 as i32
+                };
+                let s = format_fixed(disp_x10, 1, 0, false, SignMode::None, unit, &mut buf);
                 render_tile(lcd, x, y, "TEMP", s, is_stale);
             } else {
-                render_tile(lcd, x, y, "TEMP", "---C", false);
+                render_tile(
+                    lcd,
+                    x,
+                    y,
+                    "TEMP",
+                    if is_imperial { "---F" } else { "---C" },
+                    false,
+                );
             }
         }
         17 => {
-            let (has_data, is_stale) = check_sensor_status(ct.last_gps_ms, now_ms, ct.connected);
-            if is_crsf && has_data {
-                let s = format_fixed(
-                    (ct.gps_groundspeed_kmh_x10 / 10) as i32,
-                    0,
-                    0,
-                    false,
-                    SignMode::None,
-                    "kmh",
-                    &mut buf,
-                );
+            let last_ms = if is_crsf {
+                ct.last_gps_ms
+            } else {
+                telem.last_gps_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let kmh_x10 = if is_crsf {
+                ct.gps_groundspeed_kmh_x10
+            } else {
+                telem.gps_speed_kmh_x10
+            };
+            let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            let unit = if is_imperial { "mph" } else { "kmh" };
+            if has_data {
+                let kmh = (kmh_x10 / 10) as i32;
+                let spd = if is_imperial {
+                    (kmh * 621 + 500) / 1000
+                } else {
+                    kmh
+                };
+                let s = format_fixed(spd, 0, 0, false, SignMode::None, unit, &mut buf);
                 render_tile(lcd, x, y, "GSPD", s, is_stale);
             } else {
-                render_tile(lcd, x, y, "GSPD", "---km", false);
+                render_tile(
+                    lcd,
+                    x,
+                    y,
+                    "GSPD",
+                    if is_imperial { "---mp" } else { "---km" },
+                    false,
+                );
             }
         }
         18 => {
-            let (has_data, is_stale) = check_sensor_status(ct.last_gps_ms, now_ms, ct.connected);
-            if is_crsf && has_data {
-                let s = format_fixed(
-                    ct.gps_satellites as i32,
-                    0,
-                    0,
-                    false,
-                    SignMode::None,
-                    "",
-                    &mut buf,
-                );
+            let last_ms = if is_crsf {
+                ct.last_gps_ms
+            } else {
+                telem.last_gps_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let sats = if is_crsf {
+                ct.gps_satellites
+            } else {
+                telem.gps_satellites
+            };
+            let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            if has_data {
+                let s = format_fixed(sats as i32, 0, 0, false, SignMode::None, "", &mut buf);
                 render_tile(lcd, x, y, "SATS", s, is_stale);
             } else {
                 render_tile(lcd, x, y, "SATS", "--", false);
             }
         }
         19 => {
-            let last_hdg_ms = if ct.last_gps_ms > 0 {
-                ct.last_gps_ms
-            } else {
-                ct.last_att_ms
-            };
-            let (has_data, is_stale) = check_sensor_status(last_hdg_ms, now_ms, ct.connected);
-            if is_crsf && has_data {
-                let deg = if ct.last_gps_ms > 0 {
-                    ct.gps_heading_cdeg / 100
+            let last_hdg_ms = if is_crsf {
+                if ct.last_gps_ms > 0 {
+                    ct.last_gps_ms
                 } else {
-                    (ct.yaw_cdeg / 10).rem_euclid(360) as u16
+                    ct.last_att_ms
+                }
+            } else {
+                telem.last_gps_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let (has_data, is_stale) = check_sensor_status(last_hdg_ms, now_ms, connected);
+            if has_data {
+                let deg = if is_crsf {
+                    if ct.last_gps_ms > 0 {
+                        ct.gps_heading_cdeg / 100
+                    } else {
+                        (ct.yaw_cdeg / 10).rem_euclid(360) as u16
+                    }
+                } else {
+                    telem.gps_heading_cdeg / 100
                 };
                 let s = format_fixed(deg as i32, 0, 0, false, SignMode::None, "D", &mut buf);
                 render_tile(lcd, x, y, "HDG", s, is_stale);
@@ -518,6 +654,110 @@ fn render_sensor_tile(
                 render_tile(lcd, x, y, "ROLL", "---", false);
             }
         }
+        23 => {
+            // ELRS / CRSF Antenna 1 Uplink RSSI (-dBm)
+            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+            if is_crsf && has_data {
+                let s = format_dbm_signed(ct.uplink_rssi_1, &mut buf);
+                render_tile(lcd, x, y, "1RSS", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "1RSS", "---dB", false);
+            }
+        }
+        24 => {
+            // ELRS / CRSF Antenna 2 Uplink RSSI (-dBm)
+            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+            if is_crsf && has_data {
+                let s = format_dbm_signed(ct.uplink_rssi_2, &mut buf);
+                render_tile(lcd, x, y, "2RSS", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "2RSS", "---dB", false);
+            }
+        }
+        25 => {
+            // GPS Altitude (relative to auto-latched launch ground elevation)
+            let last_ms = if is_crsf {
+                ct.last_gps_ms
+            } else {
+                telem.last_gps_ms
+            };
+            let connected = if is_crsf {
+                ct.connected
+            } else {
+                telem.connected
+            };
+            let (has_data, is_stale) = check_sensor_status(last_ms, now_ms, connected);
+            let unit = if is_imperial { "ft" } else { "m" };
+            if has_data {
+                let alt_m = if is_crsf {
+                    ct.gps_alt_rel_m() as i32
+                } else {
+                    telem.gps_alt_m as i32
+                };
+                let alt_disp = if is_imperial {
+                    meters_to_feet(alt_m)
+                } else {
+                    alt_m
+                };
+                let s = format_fixed(alt_disp, 0, 0, false, SignMode::None, unit, &mut buf);
+                render_tile(lcd, x, y, "GALT", s, is_stale);
+            } else {
+                render_tile(
+                    lcd,
+                    x,
+                    y,
+                    "GALT",
+                    if is_imperial { "---ft" } else { "---m" },
+                    false,
+                );
+            }
+        }
+        26 => {
+            // ELRS / CRSF Downlink RSSI (TRSS, -dBm)
+            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+            if is_crsf && has_data {
+                let s = format_dbm_signed(ct.downlink_rssi, &mut buf);
+                render_tile(lcd, x, y, "TRSS", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "TRSS", "---dB", false);
+            }
+        }
+        27 => {
+            // ELRS / CRSF Downlink Link Quality (TQly, %)
+            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+            if is_crsf && has_data {
+                let s = format_fixed(
+                    ct.downlink_link_quality.min(100) as i32,
+                    0,
+                    0,
+                    false,
+                    SignMode::None,
+                    "%",
+                    &mut buf,
+                );
+                render_tile(lcd, x, y, "TQLY", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "TQLY", "---%", false);
+            }
+        }
+        28 => {
+            // ELRS / CRSF Downlink SNR (TSNR, dB)
+            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+            if is_crsf && has_data {
+                let s = format_fixed(
+                    ct.downlink_snr as i32,
+                    0,
+                    2,
+                    true,
+                    SignMode::Force,
+                    "dB",
+                    &mut buf,
+                );
+                render_tile(lcd, x, y, "TSNR", s, is_stale);
+            } else {
+                render_tile(lcd, x, y, "TSNR", "--dB", false);
+            }
+        }
         _ => {
             lcd.draw_str_4x6(x, y, "SLOT OFF", false);
         }
@@ -539,22 +779,29 @@ pub fn render(
     timer_str: Option<&str>,
     now_ms: u32,
 ) {
+    use crate::board::BoardProfile;
+    let proto = if is_crsf {
+        crate::board::RfProtocol::Crsf
+    } else {
+        crate::board::ActiveBoard::resolve_protocol(storage.active_model().rf_protocol)
+    };
+    let is_imperial = storage.radio.is_imperial();
     let slots = storage.active_model.telem_slots;
     let is_custom = slots != [0, 1, 2, 3];
 
     if is_custom {
         // Render 4 custom configurable telemetry tiles (2x2 grid)
         render_sensor_tile(
-            lcd, slots[0], 4, 14, is_crsf, telem, battery_mv, timer_str, now_ms,
+            lcd, slots[0], 4, 14, proto, is_imperial, telem, battery_mv, timer_str, now_ms,
         );
         render_sensor_tile(
-            lcd, slots[1], 68, 14, is_crsf, telem, battery_mv, timer_str, now_ms,
+            lcd, slots[1], 68, 14, proto, is_imperial, telem, battery_mv, timer_str, now_ms,
         );
         render_sensor_tile(
-            lcd, slots[2], 4, 33, is_crsf, telem, battery_mv, timer_str, now_ms,
+            lcd, slots[2], 4, 33, proto, is_imperial, telem, battery_mv, timer_str, now_ms,
         );
         render_sensor_tile(
-            lcd, slots[3], 68, 33, is_crsf, telem, battery_mv, timer_str, now_ms,
+            lcd, slots[3], 68, 33, proto, is_imperial, telem, battery_mv, timer_str, now_ms,
         );
 
         // Grid divider lines
@@ -727,6 +974,10 @@ pub fn render(
         // Standardized Footer
         widgets::draw_footer_split(lcd, "P5/5", "CRSF LINK DIAG");
     } else {
+        let is_db_rssi = matches!(
+            proto,
+            crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+        );
         let (rxv_has, rxv_stale) =
             check_sensor_status(telem.last_rx_voltage_ms, now_ms, telem.connected);
 
@@ -734,22 +985,24 @@ pub fn render(
         // Row 1 (y = 14): RSSI
         let mut r_buf = [0u8; 12];
         r_buf[0..5].copy_from_slice(b"RSSI:");
-        format_fixed(
+        let r_unit = if is_db_rssi { "dB" } else { "%" };
+        let r_s = format_fixed(
             telem.rssi.min(100) as i32,
             0,
-            3,
+            if is_db_rssi { 2 } else { 3 },
             false,
             SignMode::None,
-            "%",
+            r_unit,
             &mut r_buf[5..],
         );
+        let r_len = 5 + r_s.len();
         draw_diag_stat(
             lcd,
             2,
             14,
             telem.connected,
-            ascii_as_str(&r_buf[..9]),
-            "RSSI: --%",
+            ascii_as_str(&r_buf[..r_len]),
+            if is_db_rssi { "RSSI:--dB" } else { "RSSI: --%" },
             false,
         );
 
@@ -799,17 +1052,25 @@ pub fn render(
 
         // Row 3 (y = 34): Min Session RSSI
         lcd.draw_str_6x10(66, 34, "mRSS:", false);
-        let mut mr_buf = [0u8; 4];
+        let mut mr_buf = [0u8; 6];
         let mr_str = format_fixed(
             min_rssi.min(100) as i32,
             0,
-            3,
+            if is_db_rssi { 2 } else { 3 },
             false,
             SignMode::None,
-            "%",
+            r_unit,
             &mut mr_buf,
         );
-        draw_diag_stat(lcd, 98, 34, telem_seen, mr_str, " --%", false);
+        draw_diag_stat(
+            lcd,
+            98,
+            34,
+            telem_seen,
+            mr_str,
+            if is_db_rssi { "--dB" } else { " --%" },
+            false,
+        );
 
         // Row 4 (y = 44): Min Session RX Voltage
         lcd.draw_str_6x10(66, 44, "mRX:", false);

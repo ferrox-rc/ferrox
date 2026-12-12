@@ -380,6 +380,7 @@ macro_rules! impl_qx7_board_profile {
                 RadioSetupItem::HardwareSetupSubmenu,
                 RadioSetupItem::StickMode,
                 RadioSetupItem::GimbalType,
+                RadioSetupItem::Units,
                 RadioSetupItem::InputSetupSubmenu,
             ];
 

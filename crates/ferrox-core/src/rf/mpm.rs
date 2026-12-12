@@ -250,17 +250,32 @@ pub struct MpmTelemetry {
     pub temp_c_x10: i16,
     pub gps_satellites: u8,
     pub gps_speed_kmh_x10: u16,
+    pub gps_heading_cdeg: u16,
+    pub gps_alt_m: i16,
+    pub gps_alt_offset_m: i16,
+    pub gps_alt_offset_set: bool,
+    pub last_rssi_ms: u32,
     pub last_rx_batt_ms: u32,
     pub last_current_ms: u32,
     pub last_alt_ms: u32,
     pub last_vspd_ms: u32,
     pub last_rpm_ms: u32,
     pub last_temp_ms: u32,
+    pub last_gps_ms: u32,
     pub packets_sent: u16,
     pub packets_received: u16,
 }
 
 impl MpmTelemetry {
+    #[inline(always)]
+    pub const fn gps_alt_rel_m(&self) -> i16 {
+        if self.gps_alt_offset_set {
+            self.gps_alt_m.saturating_sub(self.gps_alt_offset_m)
+        } else {
+            self.gps_alt_m
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             connected: false,
@@ -281,12 +296,18 @@ impl MpmTelemetry {
             temp_c_x10: 0,
             gps_satellites: 0,
             gps_speed_kmh_x10: 0,
+            gps_heading_cdeg: 0,
+            gps_alt_m: 0,
+            gps_alt_offset_m: 0,
+            gps_alt_offset_set: false,
+            last_rssi_ms: 0,
             last_rx_batt_ms: 0,
             last_current_ms: 0,
             last_alt_ms: 0,
             last_vspd_ms: 0,
             last_rpm_ms: 0,
             last_temp_ms: 0,
+            last_gps_ms: 0,
             packets_sent: 0,
             packets_received: 0,
         }
@@ -638,6 +659,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                         let rssi = (val_u32 & 0xFF).min(100) as u8;
                         telem.rssi = rssi;
                         telem.lq = rssi;
+                        telem.last_rssi_ms = now_ms;
                     }
                     // RxBatt / A1 (0.05176V per count -> ~52 mV per count)
                     0xF104 | 0xF102 => {
@@ -703,10 +725,26 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                     0x0600..=0x060F => {
                         telem.capacity_mah = val_u32;
                     }
+                    // GPS Altitude (cm MSL) with auto-offset latching
+                    0x0820..=0x082F => {
+                        let alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                        telem.gps_alt_m = alt_m;
+                        if !telem.gps_alt_offset_set && val_i32 != 0 {
+                            telem.gps_alt_offset_m = alt_m;
+                            telem.gps_alt_offset_set = true;
+                        }
+                        telem.last_gps_ms = now_ms;
+                    }
                     // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000 ~= * 1214 >> 16)
                     0x0830..=0x083F => {
                         telem.gps_speed_kmh_x10 =
                             ((val_u32.min(3_500_000) * 1214) >> 16).min(u16::MAX as u32) as u16;
+                        telem.last_gps_ms = now_ms;
+                    }
+                    // GPS Course / Heading (0.01 deg)
+                    0x0840..=0x084F => {
+                        telem.gps_heading_cdeg = (val_u32 % 36000) as u16;
+                        telem.last_gps_ms = now_ms;
                     }
                     _ => {}
                 }
@@ -720,6 +758,9 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.connected = rx_rssi > 0;
                 telem.rssi = rx_rssi;
                 telem.lq = rx_rssi;
+                if telem.connected {
+                    telem.last_rssi_ms = now_ms;
+                }
                 telem.rx_batt_mv = ((a1 * 13200) / 255) as u16;
                 telem.last_rx_batt_ms = now_ms;
                 telem.packets_received = telem.packets_received.wrapping_add(1);
@@ -800,6 +841,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.connected = true;
                 telem.rssi = rssi;
                 telem.lq = rssi;
+                telem.last_rssi_ms = now_ms;
                 if volts_raw != 0xFFFF {
                     telem.rx_batt_mv = volts_raw.saturating_mul(10);
                     telem.last_rx_batt_ms = now_ms;
@@ -852,6 +894,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                             let lq = (raw_u16 & 0xFF).min(100) as u8;
                             telem.rssi = lq;
                             telem.lq = lq;
+                            telem.last_rssi_ms = now_ms;
                         }
                         _ => {}
                     }
@@ -867,6 +910,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let rssi = payload[0].min(100);
             telem.rssi = rssi;
             telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
             if payload[1] > 0 {
                 telem.rx_batt_mv = (payload[1] as u16) * 100;
                 telem.last_rx_batt_ms = now_ms;
@@ -897,6 +941,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let rssi = payload[0].min(100);
             telem.rssi = rssi;
             telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
             let volts_deci = u16::from_be_bytes([payload[1], payload[2]]);
             if volts_deci > 0 && volts_deci < 6000 {
                 telem.rx_batt_mv = volts_deci.saturating_mul(10);
@@ -915,6 +960,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let lqi = payload[4].min(100);
             telem.rssi = lqi;
             telem.lq = lqi;
+            telem.last_rssi_ms = now_ms;
         }
         // 0x0A / 0x0F: RadioLink telemetry via MPM ([rssi, rx_volt_0.1V, ext_v_lo, ext_v_hi])
         0x0A | 0x0F if payload.len() >= 2 => {
@@ -923,6 +969,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let rssi = payload[0].min(100);
             telem.rssi = rssi;
             telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
             if payload[1] > 0 {
                 telem.rx_batt_mv = (payload[1] as u16) * 100;
                 telem.last_rx_batt_ms = now_ms;
@@ -935,6 +982,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let rssi = payload[0].min(100);
             telem.rssi = rssi;
             telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
             if payload[1] > 0 {
                 telem.rx_batt_mv = (payload[1] as u16) * 100;
                 telem.last_rx_batt_ms = now_ms;
@@ -956,6 +1004,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                     let lq = signed15.clamp(0, 100) as u8;
                     telem.rssi = lq;
                     telem.lq = lq;
+                    telem.last_rssi_ms = now_ms;
                 }
                 0x01 => {
                     // Voltage (0.1 V -> mV)
