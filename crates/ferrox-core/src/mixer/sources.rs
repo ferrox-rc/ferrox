@@ -111,7 +111,23 @@ pub fn evaluate_source_q10(
             }
         }
         58 => sticks_q10[4],
+        59 => {
+            if (1..=6).contains(&switches.func_sw_pos) {
+                // 6-position stepped output: -1024, -614, -205, +205, +614, +1024
+                let idx = (switches.func_sw_pos - 1) as i32;
+                -FX_MAX + (idx * 2 * FX_MAX + 2) / 5
+            } else {
+                FX_CENTER
+            }
+        }
         60..=71 => mixer_outs[(src - 60) as usize],
+        72..=77 => {
+            if (switches.func_sw_mask & (1 << (src - 72))) != 0 {
+                FX_MAX
+            } else {
+                FX_MIN
+            }
+        }
         _ => FX_CENTER,
     }
 }

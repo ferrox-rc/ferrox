@@ -29,6 +29,7 @@ impl Qx7FamilyProfile for TProV2Spec {
     .as_bytes();
 
     const HAS_S2_POT: bool = true;
+    const HAS_FUNC_SWITCHES: bool = true;
     const DEFAULT_SA_MODE: AdcInputMode = AdcInputMode::ThreePos;
     const DEFAULT_SB_MODE: AdcInputMode = AdcInputMode::ThreePos;
     const DEFAULT_SC_MODE: AdcInputMode = AdcInputMode::TwoPos;
@@ -45,7 +46,9 @@ impl Qx7FamilyProfile for TProV2Spec {
     ];
     const ADAPTIVE_CH_NAMES: &'static [&'static str] =
         &["A", "B", "C", "D", "1", "2", "E", "F", "G", "H"];
-    const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 33, 34, 58];
+    const AUX_SOURCES: &'static [u8] = &[
+        0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 33, 34, 58, 59, 72, 73, 74, 75, 76, 77,
+    ];
     const BAY_CONNECTOR: crate::board::BayConnectorKind = crate::board::BayConnectorKind::Nano8Pin;
 }
 

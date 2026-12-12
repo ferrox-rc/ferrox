@@ -220,19 +220,20 @@ pub fn prev_ascii(c: u8) -> u8 {
     }
 }
 
-pub const SOURCE_NAMES: [&str; 59] = [
+pub const SOURCE_NAMES: [&str; 78] = [
     "None", "Roll", "Pitch", "Thr", "Yaw", "VRA", "VRB", "SA", "SB", "SC", "SD", "MAX", "CH1",
     "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8", "CH9", "CH10", "CH11", "CH12", "CH13", "CH14",
     "CH15", "CH16", "CH17", "CH18", "Thr+", "SE", "SF", "SG", "SH", "SWI", "SWJ", "VRC", "VRD",
     "VRE", "VRF", "VRG", "SWK", "SWL", "SWM", "GV1", "GV2", "GV3", "GV4", "GV5", "L1", "L2", "L3",
-    "L4", "L5", "L6", "L7", "L8", "ThC",
+    "L4", "L5", "L6", "L7", "L8", "ThC", "6POS", "M1A", "M1B", "M1C", "M2A", "M2B", "M2C", "M3A",
+    "M3B", "M3C", "M4A", "M4B", "M4C", "FS1", "FS2", "FS3", "FS4", "FS5", "FS6",
 ];
 
-pub const SWITCH_COND_NAMES: [&str; 45] = [
+pub const SWITCH_COND_NAMES: [&str; 51] = [
     "ON", "SA^", "SAv", "SB^", "SB-", "SBv", "SC^", "SC-", "SCv", "SD^", "SDv", "SE^", "SEv",
     "SF^", "SFv", "SG^", "SGv", "SH^", "SHv", "SWI^", "SWIv", "SWJ^", "SWJv", "SWK^", "SWKv",
     "SWL^", "SWLv", "SWM^", "SWMv", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "!L1", "!L2",
-    "!L3", "!L4", "!L5", "!L6", "!L7", "!L8",
+    "!L3", "!L4", "!L5", "!L6", "!L7", "!L8", "FS1", "FS2", "FS3", "FS4", "FS5", "FS6",
 ];
 
 pub const LOGICAL_FUNC_NAMES: [&str; 13] = [

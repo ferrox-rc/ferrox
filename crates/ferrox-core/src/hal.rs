@@ -359,6 +359,14 @@ pub trait KeyDriver {
 
     /// Configure J4 pins as GPIO inputs with pull-ups.
     fn init_j4_keys(&mut self, _enabled: bool) {}
+
+    /// Read 6-button customizable function switch array raw pressed bitmask (bits 0..5 = SW1..SW6).
+    fn read_func_switches(&mut self) -> u8 {
+        0
+    }
+
+    /// Drive 6-button indicator LEDs bitmask (bits 0..5 = LED1..LED6, 1 = ON).
+    fn set_func_switch_leds(&mut self, _mask: u8) {}
 }
 
 /// Dummy key driver returning no keys pressed (0).

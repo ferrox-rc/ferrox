@@ -220,12 +220,12 @@ pub trait Qx7HalDescriptor: 'static {
     const EEPROM_SDA: PinDef = PinDef::new(Port::B, 9);
     const EEPROM_WP: PinDef = PinDef::new(Port::D, 10);
 
-    /// MicroSD card SPI2 pins.
+    /// MicroSD card SPI2 pins (`SD_DETECT` is `None` on boards with soldered SPI storage like GX12).
     const SD_CS: PinDef = PinDef::new(Port::B, 12);
     const SD_SCK: PinDef = PinDef::new(Port::B, 13);
     const SD_MISO: PinDef = PinDef::new(Port::B, 14);
     const SD_MOSI: PinDef = PinDef::new(Port::B, 15);
-    const SD_DETECT: PinDef = PinDef::new(Port::D, 9);
+    const SD_DETECT: Option<PinDef> = Some(PinDef::new(Port::D, 9));
 
     /// Rotary encoder secondary pin (PE10 on RM, PE11 on QX7/Jumper).
     const ROTENC_PIN_B: u8 = 10;
@@ -266,15 +266,27 @@ pub trait Qx7HalDescriptor: 'static {
     const SW_SG: SwitchDef = SwitchDef::None;
     const SW_SH: SwitchDef = SwitchDef::None;
 
-    /// Soft-power latch output pin (`PD0` on Q X7/Pocket/Zorro, `PD1` on GX12).
+    /// 6-button customizable Function Switch GPIO inputs (`SW1..SW6`, active LOW, e.g. T-Pro V2 `PG7..PG2`).
+    const FUNC_SW_PINS: Option<[PinDef; 6]> = None;
+    /// 6-button Function Switch indicator LEDs (`LED1..LED6`, active HIGH, e.g. T-Pro V2 `PF5..PF0`).
+    const FUNC_SW_LED_PINS: Option<[PinDef; 6]> = None;
+
+    /// True if `PA5` (`ADC1_IN5`) is wired as an extra analog input (Boxer 6-pos block / GX12 SL2).
+    const HAS_PA5_EXTRA_ADC: bool = false;
+    /// True if primary gimbals use FlySky serial Hall protocol on `UART4` (`PA0`/`PA1`, `HALL_SYNC = PE7`, GX12).
+    const HAS_FLYSKY_HALL_GIMBALS: bool = false;
+
+    /// Soft-power latch output pin (`PD0` on Q X7 / Pocket / Zorro / Boxer / GX12).
     const PWR_ON_PIN: PinDef = PinDef::new(Port::D, 0);
-    /// Soft-power button input pin (`PD1` on Q X7/Pocket/Zorro, `PD0` on GX12).
+    /// Soft-power button input pin (`PD1` on Q X7 / Pocket / Zorro / Boxer / GX12).
     const PWR_SWITCH_PIN: PinDef = PinDef::new(Port::D, 1);
 
     /// True if display controller is a 128x64 SSD1309 SPI OLED (GX12) instead of ST7567 LCD.
     const IS_OLED_SSD1309: bool = false;
+    /// Optional OLED VCC enable pin (`PD11` active HIGH on GX12 per EdgeTX `hal.h:696-698`).
+    const OLED_VCC_CS: Option<PinDef> = None;
 
-    /// True if switches SA..SH are attached to PCA9555/TCA9539 I2C2 expanders on PB10/PB11 (GX12).
+    /// True if switches SA..SH and SW1..SW6 are attached to PCA9555/TCA9539 I2C2 expanders on PB10/PB11 (GX12).
     const HAS_PCA9555_SWITCHES: bool = false;
 
     /// Status LED pin.
@@ -316,6 +328,7 @@ pub struct BoxerHal;
 impl Qx7HalDescriptor for BoxerHal {
     const STICK_INVERT: [bool; 4] = [false, true, true, false];
     const S2_INVERT: bool = true;
+    const HAS_PA5_EXTRA_ADC: bool = true; // P3 6-pos push-button ladder on PA5 (ADC1_IN5)
     const KEY_ENTER: PinDef = PinDef::new(Port::A, 10);
     const SW_SB: SwitchDef = SwitchDef::ThreePos {
         high: PinDef::new(Port::E, 7),
@@ -435,6 +448,24 @@ impl Qx7HalDescriptor for TProV2Hal {
     const SW_SF: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 1));
     const SW_SG: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 10));
     const SW_SH: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 9));
+    // 6 front customizable Function Switches (EdgeTX tprov2.json: SW1..SW6 = PG7..PG2)
+    const FUNC_SW_PINS: Option<[PinDef; 6]> = Some([
+        PinDef::new(Port::G, 7),
+        PinDef::new(Port::G, 6),
+        PinDef::new(Port::G, 5),
+        PinDef::new(Port::G, 4),
+        PinDef::new(Port::G, 3),
+        PinDef::new(Port::G, 2),
+    ]);
+    // 6 front Function Switch LEDs (EdgeTX hal.h:161-168: FSLED 1..6 = PF5..PF0, active HIGH)
+    const FUNC_SW_LED_PINS: Option<[PinDef; 6]> = Some([
+        PinDef::new(Port::F, 5),
+        PinDef::new(Port::F, 4),
+        PinDef::new(Port::F, 3),
+        PinDef::new(Port::F, 2),
+        PinDef::new(Port::F, 1),
+        PinDef::new(Port::F, 0),
+    ]);
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::B, 1));
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 6);
     const INT_RF_BOOTCMD: Option<PinDef> = Some(PinDef::new(Port::F, 11));
@@ -535,20 +566,22 @@ impl Qx7HalDescriptor for At9sProHal {
     const LED_STATUS: Option<PinDef> = None;
 }
 
-/// RadioMaster GX12 HAL Descriptor.
+/// RadioMaster GX12 HAL Descriptor (verified against EdgeTX `hal.h`, `gx12.json`, and `gx12/bsp_io.cpp`).
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Gx12Hal;
 
 impl Qx7HalDescriptor for Gx12Hal {
-    const STICK_INVERT: [bool; 4] = [false, true, true, false];
-    const S1_INVERT: bool = false;
-    const S2_INVERT: bool = true;
+    const STICK_INVERT: [bool; 4] = [false, false, false, false];
+    const S1_INVERT: bool = true; // P1 (PA2) inverted per gx12.json
+    const S2_INVERT: bool = true; // P2 (PA3) inverted per gx12.json
+    const SD_DETECT: Option<PinDef> = None; // Soldered SPI flash chip (PD9 is BT RX)
     const LCD_VERT_INVERT: bool = false;
     const LCD_HORIZ_INVERT: bool = false;
     const IS_OLED_SSD1309: bool = true;
+    const OLED_VCC_CS: Option<PinDef> = Some(PinDef::new(Port::D, 11)); // OLED VCC enable (EdgeTX hal.h:697)
     const HAS_PCA9555_SWITCHES: bool = true;
-    const PWR_ON_PIN: PinDef = PinDef::new(Port::D, 1);
-    const PWR_SWITCH_PIN: PinDef = PinDef::new(Port::D, 0);
+    const HAS_PA5_EXTRA_ADC: bool = true; // SL2 slider on PA5 (ADC1_IN5)
+    const HAS_FLYSKY_HALL_GIMBALS: bool = true; // UART4 PA0/PA1 + HALL_SYNC PE7
     const EXT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
     const KEY_ENTER: PinDef = PinDef::new(Port::A, 10);
     const SW_SA: SwitchDef = SwitchDef::None;
@@ -562,23 +595,32 @@ impl Qx7HalDescriptor for Gx12Hal {
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::A, 7));
 }
 
-/// PCA9555 / TCA9539 I2C2 (PB10 SCL, PB11 SDA) 16-bit GPIO switch expander driver for GX12.
+/// Dual PCA9555 / TCA9539 I2C2 (PB10 SCL, PB11 SDA) 16-bit GPIO switch expander driver for GX12.
+/// - `0x74`: Primary switches SA..SH (EdgeTX `gx12.json` bit mapping)
+/// - `0x75`: 6 Function Switches SW1..SW6 (bits 0..5, active LOW)
+/// - `PE15`: Active-LOW hardware reset pin (`IO_RESET_GPIO`, driven HIGH during normal operation).
 pub mod pca9555 {
     use super::*;
 
-    const PCA9555_ADDR_PRIMARY: u8 = 0x74;
-    const PCA9555_ADDR_ALT: u8 = 0x75;
+    const PCA9555_ADDR_SW: u8 = 0x74;
+    const PCA9555_ADDR_FS: u8 = 0x75;
+    const IO_RESET_PIN: PinDef = PinDef::new(Port::E, 15);
     const I2C_TIMEOUT: u32 = 15_000;
 
-    static mut CACHED_PORTS: u16 = 0xFFFF;
-    static mut DETECTED_ADDR: u8 = 0;
+    static mut CACHED_SW_PORTS: u16 = 0xFFFF;
+    static mut CACHED_FS_PORTS: u16 = 0xFFFF;
 
-    /// Initialize I2C2 on PB10 (SCL, AF4) and PB11 (SDA, AF4) at 400 kHz Fast Mode (APB1 = 42 MHz).
+    /// Initialize I2C2 on PB10 (SCL, AF4) and PB11 (SDA, AF4) at 400 kHz Fast Mode (APB1 = 42 MHz)
+    /// and release the PCA9555/TCA9539 expanders from reset via `PE15` HIGH.
     pub fn init() {
         unsafe {
             let rcc = &*pac::RCC::ptr();
             let gpiob = &*pac::GPIOB::ptr();
             let i2c2 = &*pac::I2C2::ptr();
+
+            // 0. Release PCA9555/TCA9539 expanders from reset (IO_RESET_GPIO = PE15 HIGH)
+            IO_RESET_PIN.enable_clock_and_output(true);
+            cortex_m::asm::delay(168 * 50); // ~50 us settle after reset release
 
             // 1. Enable GPIOB (bit 1) and I2C2 (APB1 bit 22) clocks with read-back (ES0182 2.1.13)
             rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 1)));
@@ -613,13 +655,12 @@ pub mod pca9555 {
             i2c2.trise.write(|w| w.bits(14));
             i2c2.cr1.write(|w| w.bits(1 << 0)); // PE = 1
 
-            // Probe primary (0x74) or secondary (0x75) expander
-            if let Some(val) = read_ports_raw(PCA9555_ADDR_PRIMARY) {
-                DETECTED_ADDR = PCA9555_ADDR_PRIMARY;
-                CACHED_PORTS = val;
-            } else if let Some(val) = read_ports_raw(PCA9555_ADDR_ALT) {
-                DETECTED_ADDR = PCA9555_ADDR_ALT;
-                CACHED_PORTS = val;
+            // 4. Initial read of both switch expander (0x74) and function-switch expander (0x75)
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_SW) {
+                CACHED_SW_PORTS = val;
+            }
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_FS) {
+                CACHED_FS_PORTS = val;
             }
         }
     }
@@ -734,18 +775,27 @@ pub mod pca9555 {
         }
     }
 
-    /// Refresh cached 16-bit switch port state and return `(SA_adc, SB_adc, SC_adc, SD_adc)`.
+    /// Pulse active-LOW `IO_RESET_GPIO` (`PE15`) to recover a wedged PCA9555/TCA9539 expander.
+    #[inline]
+    fn pulse_reset() {
+        IO_RESET_PIN.set_low();
+        cortex_m::asm::delay(168 * 2); // ~2 us (>= 6 ns datasheet min)
+        IO_RESET_PIN.set_high();
+    }
+
+    /// Refresh cached switch (`0x74`) and function-switch (`0x75`) expander state and return
+    /// `(SA_adc, SB_adc, SC_adc, SD_adc)` per EdgeTX `gx12.json` pinout.
     pub fn poll_primary_virtual_adc() -> (u16, u16, u16, u16) {
         let ports = unsafe {
-            let addr = if DETECTED_ADDR != 0 {
-                DETECTED_ADDR
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_SW) {
+                CACHED_SW_PORTS = val;
             } else {
-                PCA9555_ADDR_PRIMARY
-            };
-            if let Some(val) = read_ports_raw(addr) {
-                CACHED_PORTS = val;
+                pulse_reset();
             }
-            CACHED_PORTS
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_FS) {
+                CACHED_FS_PORTS = val;
+            }
+            CACHED_SW_PORTS
         };
 
         let is_low = |bit: u8| ((ports >> bit) & 1) == 0;
@@ -761,16 +811,16 @@ pub mod pca9555 {
         };
 
         (
-            two_pos_adc(0),      // SA (Port 0 bit 0)
-            three_pos_adc(1, 2), // SB (Port 0 bits 1, 2)
-            three_pos_adc(3, 4), // SC (Port 0 bits 3, 4)
-            two_pos_adc(5),      // SD (Port 0 bit 5)
+            two_pos_adc(14),       // SA (PCA95XX_PIN_14)
+            three_pos_adc(10, 11), // SB (high=PIN_10, low=PIN_11)
+            three_pos_adc(5, 4),   // SC (high=PIN_5, low=PIN_4)
+            two_pos_adc(1),        // SD (PCA95XX_PIN_1)
         )
     }
 
-    /// Return decoded `(SE, SF, SG, SH)` from cached PCA9555 Port 1 state.
+    /// Return decoded `(SE, SF, SG, SH)` from cached `0x74` PCA9555 state (EdgeTX `gx12.json`).
     pub fn read_ext_switches() -> (SwitchPos, SwitchPos, SwitchPos, SwitchPos) {
-        let ports = unsafe { CACHED_PORTS };
+        let ports = unsafe { CACHED_SW_PORTS };
         let is_low = |bit: u8| ((ports >> bit) & 1) == 0;
         let two_pos = |bit: u8| {
             if is_low(bit) {
@@ -790,10 +840,16 @@ pub mod pca9555 {
         };
 
         (
-            three_pos(8, 9),   // SE (Port 1 bits 0, 1)
-            three_pos(10, 11), // SF (Port 1 bits 2, 3)
-            two_pos(12),       // SG (Port 1 bit 4)
-            two_pos(13),       // SH (Port 1 bit 5)
+            three_pos(12, 13), // SE (high=PIN_12, low=PIN_13)
+            three_pos(3, 2),   // SF (high=PIN_3, low=PIN_2)
+            two_pos(15),       // SG (PCA95XX_PIN_15)
+            two_pos(0),        // SH (PCA95XX_PIN_0)
         )
+    }
+
+    /// Return 6-button Function Switch pressed bitmask (bits 0..5 = SW1..SW6, active LOW on `0x75`).
+    pub fn read_func_switches() -> u8 {
+        let ports = unsafe { CACHED_FS_PORTS };
+        ((!ports) & 0x3F) as u8
     }
 }

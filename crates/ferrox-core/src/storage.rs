@@ -200,14 +200,7 @@ impl AdcInputMode {
         if mode != Self::Default {
             return mode;
         }
-        // Default hardware mapping:
-        match channel_idx {
-            0 => Self::TwoPos,                               // SA (2-pos stock)
-            1 => crate::board::ActiveBoard::DEFAULT_SB_MODE, // SB (2-pos stock on i6X, 3-pos stock on i6S)
-            2 => Self::ThreePos,                             // SC (3-pos stock)
-            3 => Self::TwoPos,                               // SD (2-pos stock)
-            _ => Self::Pot,                                  // VRA..VRG (Pots stock)
-        }
+        crate::board::ActiveBoard::default_adc_mode(channel_idx)
     }
 }
 
@@ -246,7 +239,9 @@ pub struct RadioConfig {
     pub voice_cfg: u8,             // 141: Low nibble = volume step, High nibble = language index
     pub voice_interval: u8,        // 142: Periodic voice telemetry callout interval index (0..=4)
     pub unit_system: u8,           // 143: 0: Metric (m, km/h, C), 1: Imperial (ft, mph, F)
-    pub _reserved: [u8; 16],       // 144..160: Zero-initialized tail for v1.x extensions
+    pub aux_invert_mask: u16,      // 144..146: Bits 0..10 aux ADC, 11..14 SE..SH, 15 6-button array
+    pub func_sw_mode: u8,          // 146: 0: 6-Pos Group, 1: Discrete Momentary, 2: Discrete 2-Pos Latch
+    pub _reserved: [u8; 13],       // 147..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -363,8 +358,46 @@ impl RadioConfig {
             voice_cfg: 0,
             voice_interval: 0,
             unit_system: 0,
-            _reserved: [0; 16],
+            aux_invert_mask: 0,
+            func_sw_mode: 0,
+            _reserved: [0; 13],
         }
+    }
+
+    /// Return `true` if auxiliary input bit `idx` (`0..=15`) is inverted.
+    /// Bits `0..=10`: aux ADC 0..10 (`SA..SD`, `S1..S2`, `SL1..SL2`/`6P`/`VRC..VRG`);
+    /// bits `11..=14`: ext digital switches `SE..SH`; bit `15`: 6-button function switch array.
+    #[inline(always)]
+    pub const fn is_aux_inverted(&self, idx: usize) -> bool {
+        if idx < 16 {
+            (self.aux_invert_mask & (1u16 << idx)) != 0
+        } else {
+            false
+        }
+    }
+
+    /// Toggle direction inversion for auxiliary input bit `idx` (`0..=15`).
+    #[inline]
+    pub fn toggle_aux_invert(&mut self, idx: usize) {
+        if idx < 16 {
+            self.aux_invert_mask ^= 1u16 << idx;
+        }
+    }
+
+    /// Return 6-button function switch array mode (`0` = 6-Pos Group, `1` = Momentary, `2` = 2-Pos Latch).
+    #[inline(always)]
+    pub const fn func_sw_mode(&self) -> u8 {
+        if self.func_sw_mode <= 2 {
+            self.func_sw_mode
+        } else {
+            0
+        }
+    }
+
+    /// Set 6-button function switch array mode (`0..=2`).
+    #[inline]
+    pub fn set_func_sw_mode(&mut self, mode: u8) {
+        self.func_sw_mode = if mode <= 2 { mode } else { 0 };
     }
 
     /// Return `true` when Imperial display/voice units (`ft`, `ft/s`, `mph`, `F`) are selected.
@@ -1701,10 +1734,10 @@ impl RadioStorage {
         }
         for mix in m.mixes.iter_mut() {
             if mix.target_ch > 18
-                || mix.source > 71
+                || mix.source > 77
                 || mix.weight_src > 41
                 || mix.mode > 2
-                || mix.switch > 44
+                || mix.switch > 50
             {
                 *mix = MixLine::disabled();
             }
@@ -1728,22 +1761,22 @@ impl RadioStorage {
             m.thr_curve_pts = 5;
             m.thr_curve = [0, 25, 50, 75, 100, 0, 0, 0, 0];
         }
-        if m.arm_switch > 44 {
+        if m.arm_switch > 50 {
             m.arm_switch = 0;
         }
         if m.crsf_arm_mode > 1 {
             m.crsf_arm_mode = 0;
         }
-        if m.timer_source > 47 {
+        if m.timer_source > 53 {
             m.timer_source = 0;
         }
         if m.timer_secs > 3600 {
             m.timer_secs = 0;
         }
-        if m.timer1_stop_src > 44 {
+        if m.timer1_stop_src > 50 {
             m.timer1_stop_src = 0;
         }
-        if m.timer1_reset_src > 44 {
+        if m.timer1_reset_src > 50 {
             m.timer1_reset_src = 0;
         }
         if m.timer1_flags > 0x07 {
@@ -1753,13 +1786,13 @@ impl RadioStorage {
             if timer.secs > 3600 {
                 timer.secs = 0;
             }
-            if timer.start_src > 47 {
+            if timer.start_src > 53 {
                 timer.start_src = 0;
             }
-            if timer.stop_src > 44 {
+            if timer.stop_src > 50 {
                 timer.stop_src = 0;
             }
-            if timer.reset_src > 44 {
+            if timer.reset_src > 50 {
                 timer.reset_src = 0;
             }
             if timer.flags > 0x07 {
@@ -1796,7 +1829,7 @@ impl RadioStorage {
                 b'M', b'O', b'D', b'E', b'L', b' ', digit1, digit2, b' ', b' ',
             ];
         }
-        if m.vario_switch > 44 {
+        if m.vario_switch > 50 {
             m.vario_switch = 0;
         }
         if m.vario_climb_deadband < 1 || m.vario_climb_deadband > 10 {
@@ -1818,30 +1851,30 @@ impl RadioStorage {
                 continue;
             }
             if ls.is_boolean_func() {
-                if ls.v1 > 44 {
+                if ls.v1 > 50 {
                     ls.v1 = 0;
                 }
-                if ls.v2 < 0 || ls.v2 > 44 {
+                if ls.v2 < 0 || ls.v2 > 50 {
                     ls.v2 = 0;
                 }
             } else if ls.is_edge_func() {
-                if ls.v1 > 44 {
+                if ls.v1 > 50 {
                     ls.v1 = 0;
                 }
                 ls.v2 = ls.v2.clamp(0, 100);
             } else {
-                if ls.v1 > 58 {
+                if ls.v1 > 77 {
                     ls.v1 = 0;
                 }
                 if ls.is_dual_source_func() {
-                    if ls.v2 < 0 || ls.v2 > 58 {
+                    if ls.v2 < 0 || ls.v2 > 77 {
                         ls.v2 = 0;
                     }
                 } else {
                     ls.v2 = ls.v2.clamp(-100, 100);
                 }
             }
-            if ls.and_sw > 44 {
+            if ls.and_sw > 50 {
                 ls.and_sw = 0;
             }
             if ls.delay_tenths > 100 {
@@ -2996,20 +3029,20 @@ mod tests {
     #[test]
     fn test_sanitize_extended_bounds() {
         let mut storage = RadioStorage::default_factory();
-        storage.active_model.channels[0].source = 71;
-        storage.active_model.channels[1].source = 72;
-        storage.active_model.channels[4].source = 58;
-        storage.active_model.mixes[0].switch = 44;
-        storage.active_model.mixes[1].switch = 45;
+        storage.active_model.channels[0].source = 77;
+        storage.active_model.channels[1].source = 78;
+        storage.active_model.channels[4].source = 59;
+        storage.active_model.mixes[0].switch = 50;
+        storage.active_model.mixes[1].switch = 51;
         storage.active_model.multiswitch_addresses[0] = 16;
         storage.active_model.multiswitch_addresses[1] = 999;
 
         storage.sanitize();
 
-        assert_eq!(storage.active_model.channels[0].source, 71);
+        assert_eq!(storage.active_model.channels[0].source, 77);
         assert_eq!(storage.active_model.channels[1].source, 0);
-        assert_eq!(storage.active_model.channels[4].source, 58);
-        assert_eq!(storage.active_model.mixes[0].switch, 44);
+        assert_eq!(storage.active_model.channels[4].source, 59);
+        assert_eq!(storage.active_model.mixes[0].switch, 50);
         assert_eq!(storage.active_model.mixes[1].switch, 0);
         assert_eq!(storage.active_model.multiswitch_addresses[0], 16);
         assert_eq!(storage.active_model.multiswitch_addresses[1], -1);

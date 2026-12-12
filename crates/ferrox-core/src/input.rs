@@ -24,6 +24,15 @@ impl SwitchPos {
             SwitchPos::Down => 'D',
         }
     }
+
+    #[inline(always)]
+    pub const fn invert(self) -> Self {
+        match self {
+            SwitchPos::Up => SwitchPos::Down,
+            SwitchPos::Mid => SwitchPos::Mid,
+            SwitchPos::Down => SwitchPos::Up,
+        }
+    }
 }
 
 /// Normalized physical gimbal axes (-1000 .. +1000).
@@ -91,8 +100,8 @@ pub type Sticks = Gimbals;
 pub struct Pots {
     pub vr1: i16, // VRA (PA6)
     pub vr2: i16, // VRB (PA7)
-    pub vr3: i16, // VRC (Ext ADC 1 / PC1)
-    pub vr4: i16, // VRD (Ext ADC 2 / PC2)
+    pub vr3: i16, // VRC (Ext ADC 1 / PC1 / Boxer 6P / GX12 SL1)
+    pub vr4: i16, // VRD (Ext ADC 2 / PC2 / GX12 SL2)
     pub vr5: i16, // VRE (Ext ADC 3 / PC3)
     pub vr6: i16, // VRF (Ext ADC 4 / PC4)
     pub vr7: i16, // VRG (Ext ADC 5 / PC5)
@@ -101,20 +110,22 @@ pub struct Pots {
 /// Physical switch states on the radio.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Switches {
-    pub sa: SwitchPos,  // 2-pos
-    pub sb: SwitchPos,  // 3-pos
-    pub sc: SwitchPos,  // 3-pos
-    pub sd: SwitchPos,  // 2-pos
-    pub se: SwitchPos,  // 2-pos (Ext switch PC12 on i6X / Rear Left PA9 on i6S)
-    pub sf: SwitchPos,  // 2-pos (Ext switch PC15 on i6X / Rear Right PA10 on i6S)
-    pub sg: SwitchPos,  // 2-pos (J4 PA13 SWDIO when enabled on i6S)
-    pub sh: SwitchPos,  // 2-pos (J4 PA14 SWCLK when enabled on i6S)
-    pub swi: SwitchPos, // 2-pos or 3-pos (Ext ADC 1 / PC1 when configured as switch)
-    pub swj: SwitchPos, // 2-pos or 3-pos (Ext ADC 2 / PC2 when configured as switch)
-    pub swk: SwitchPos, // 2-pos or 3-pos (Ext ADC 3 / PC3 when configured as switch)
-    pub swl: SwitchPos, // 2-pos or 3-pos (Ext ADC 4 / PC4 when configured as switch)
-    pub swm: SwitchPos, // 2-pos or 3-pos (Ext ADC 5 / PC5 when configured as switch)
-    pub logical: u8,    // Bitmask of evaluated Logical Switches L1..L8 (bit 0 = L1 .. bit 7 = L8)
+    pub sa: SwitchPos,   // 2-pos
+    pub sb: SwitchPos,   // 3-pos
+    pub sc: SwitchPos,   // 3-pos
+    pub sd: SwitchPos,   // 2-pos
+    pub se: SwitchPos,   // 2-pos (Ext switch PC12 on i6X / Rear Left PA9 on i6S)
+    pub sf: SwitchPos,   // 2-pos (Ext switch PC15 on i6X / Rear Right PA10 on i6S)
+    pub sg: SwitchPos,   // 2-pos (J4 PA13 SWDIO when enabled on i6S)
+    pub sh: SwitchPos,   // 2-pos (J4 PA14 SWCLK when enabled on i6S)
+    pub swi: SwitchPos,  // 2-pos or 3-pos (Ext ADC 1 / PC1 when configured as switch)
+    pub swj: SwitchPos,  // 2-pos or 3-pos (Ext ADC 2 / PC2 when configured as switch)
+    pub swk: SwitchPos,  // 2-pos or 3-pos (Ext ADC 3 / PC3 when configured as switch)
+    pub swl: SwitchPos,  // 2-pos or 3-pos (Ext ADC 4 / PC4 when configured as switch)
+    pub swm: SwitchPos,  // 2-pos or 3-pos (Ext ADC 5 / PC5 when configured as switch)
+    pub logical: u8,     // Bitmask of evaluated Logical Switches L1..L8 (bit 0 = L1 .. bit 7 = L8)
+    pub func_sw_mask: u8, // Bitmask of active 6-button function switches SW1..SW6 (bits 0..5)
+    pub func_sw_pos: u8,  // 1..=6 when active in 6-Pos Group / Boxer 6P mode, 0 otherwise
 }
 
 impl Switches {
@@ -136,10 +147,12 @@ impl Switches {
             swl: SwitchPos::Up,
             swm: SwitchPos::Up,
             logical: 0,
+            func_sw_mask: 0,
+            func_sw_pos: 0,
         }
     }
 
-    /// Detect if a switch moved between prev and self, returning the matching condition index 1..26.
+    /// Detect if a switch moved between prev and self, returning the matching condition index 1..50.
     pub fn detect_condition_change(&self, prev: &Switches) -> Option<u8> {
         if self.sa != prev.sa {
             return Some(if self.sa == SwitchPos::Up { 1 } else { 2 });
@@ -187,6 +200,14 @@ impl Switches {
         }
         if self.swm != prev.swm {
             return Some(if self.swm == SwitchPos::Up { 27 } else { 28 });
+        }
+        let fs_changed = (self.func_sw_mask ^ prev.func_sw_mask) & self.func_sw_mask & 0x3F;
+        if fs_changed != 0 {
+            for i in 0..6u8 {
+                if (fs_changed & (1 << i)) != 0 {
+                    return Some(45 + i);
+                }
+            }
         }
         None
     }
@@ -343,6 +364,11 @@ pub struct InputCalibration {
     pub filtered_battery_mv: u32,
     pub ext_switches: bool,
     pub ext_adc: bool,
+    pub aux_invert_mask: u16,
+    pub func_sw_mode: u8,
+    pub func_sw_prev_raw: u8,
+    pub func_sw_latch_mask: u8,
+    pub func_sw_active_pos: u8,
 }
 
 impl InputCalibration {
@@ -369,6 +395,11 @@ impl InputCalibration {
             filtered_battery_mv: 0,
             ext_switches: false,
             ext_adc: false,
+            aux_invert_mask: 0,
+            func_sw_mode: 0,
+            func_sw_prev_raw: 0,
+            func_sw_latch_mask: 0,
+            func_sw_active_pos: 1,
         }
     }
 }
@@ -387,6 +418,8 @@ pub fn apply_calibration(config: &RadioConfig) {
 
     calib.ext_switches = config.ext_switches != 0;
     calib.ext_adc = config.ext_adc != 0;
+    calib.aux_invert_mask = config.aux_invert_mask;
+    calib.func_sw_mode = config.func_sw_mode();
     for (i, mode) in calib.adc_modes.iter_mut().enumerate() {
         *mode = config.get_adc_mode_val(i);
     }
@@ -426,7 +459,7 @@ pub fn apply_calibration(config: &RadioConfig) {
     // 11 Auxiliary Analog Channels
     for i in 0..11 {
         let mode = AdcInputMode::resolve(i, calib.adc_modes[i]);
-        calib.aux[i].invert = false;
+        calib.aux[i].invert = config.is_aux_inverted(i);
         calib.aux[i].min = config.aux_pots[i].min;
         calib.aux[i].max = config.aux_pots[i].max;
 
@@ -517,8 +550,8 @@ pub fn aux_index_to_raw_adc(ch: usize) -> usize {
         3 => 9,  // SD: PB1
         4 => 6,  // VRA: PA6
         5 => 7,  // VRB: PA7
-        6 => 11, // VRC: PC1 (Ext ADC 1)
-        7 => 12, // VRD: PC2 (Ext ADC 2)
+        6 => 11, // VRC: PC1 (Ext ADC 1 / Boxer 6P / GX12 SL1)
+        7 => 12, // VRD: PC2 (Ext ADC 2 / GX12 SL2)
         8 => 13, // VRE: PC3 (Ext ADC 3)
         9 => 14, // VRF: PC4 (Ext ADC 4)
         _ => 15, // VRG: PC5 (Ext ADC 5)
@@ -542,36 +575,37 @@ pub fn process(raw: [u16; adc::NUM_CHANNELS]) -> InputState {
     let max_channels = if calib.ext_adc {
         crate::board::ActiveBoard::TOTAL_ADC_COUNT
     } else {
-        6
-    };
+        crate::board::ActiveBoard::BUILTIN_ADC_COUNT
+    }
+    .min(11);
 
     for i in 0..max_channels {
         let raw_val = raw[aux_index_to_raw_adc(i)];
         let mode = AdcInputMode::resolve(i, calib.adc_modes[i]);
+        let inv = calib.aux[i].invert;
 
         aux_pots[i] = match mode {
             AdcInputMode::Off => 0,
             AdcInputMode::PotDetent => calib.aux[i].normalize_detent(raw_val, DETENT_DEADBAND),
             AdcInputMode::Pot => calib.aux[i].normalize(raw_val),
             AdcInputMode::TwoPos | AdcInputMode::InstantTrim => {
-                if raw_val < 2048 {
-                    -1000
-                } else {
-                    1000
-                }
+                let v = if raw_val < 2048 { -1000 } else { 1000 };
+                if inv { -v } else { v }
             }
             AdcInputMode::ThreePos => {
-                if raw_val < 1365 {
+                let v = if raw_val < 1365 {
                     -1000
                 } else if raw_val < 2730 {
                     0
                 } else {
                     1000
-                }
+                };
+                if inv { -v } else { v }
             }
             AdcInputMode::SixPos => {
                 let step = decode_switch_6pos_num(raw_val);
-                -1000 + ((step as i16 - 1) * 400)
+                let v = -1000 + ((step as i16 - 1) * 400);
+                if inv { -v } else { v }
             }
             AdcInputMode::Default => calib.aux[i].normalize(raw_val),
         };
@@ -587,31 +621,101 @@ pub fn process(raw: [u16; adc::NUM_CHANNELS]) -> InputState {
         vr7: aux_pots[10],
     };
 
-    // Switches decoding
-    let sa = match AdcInputMode::resolve(0, calib.adc_modes[0]) {
-        AdcInputMode::ThreePos => decode_switch_3pos(raw[4]),
-        _ => decode_switch_2pos(raw[4]),
-    };
-    let sb = match AdcInputMode::resolve(1, calib.adc_modes[1]) {
-        AdcInputMode::TwoPos => decode_switch_2pos(raw[5]),
-        _ => decode_switch_3pos(raw[5]),
-    };
-    let sc = match AdcInputMode::resolve(2, calib.adc_modes[2]) {
-        AdcInputMode::TwoPos => decode_switch_2pos(raw[8]),
-        _ => decode_switch_3pos(raw[8]),
-    };
-    let sd = match AdcInputMode::resolve(3, calib.adc_modes[3]) {
-        AdcInputMode::ThreePos => decode_switch_3pos(raw[9]),
-        _ => decode_switch_2pos(raw[9]),
-    };
+    // Switches decoding with per-input direction reverse
+    let maybe_inv = |pos: SwitchPos, inv: bool| if inv { pos.invert() } else { pos };
+    let sa = maybe_inv(
+        match AdcInputMode::resolve(0, calib.adc_modes[0]) {
+            AdcInputMode::ThreePos => decode_switch_3pos(raw[4]),
+            _ => decode_switch_2pos(raw[4]),
+        },
+        calib.aux[0].invert,
+    );
+    let sb = maybe_inv(
+        match AdcInputMode::resolve(1, calib.adc_modes[1]) {
+            AdcInputMode::TwoPos => decode_switch_2pos(raw[5]),
+            _ => decode_switch_3pos(raw[5]),
+        },
+        calib.aux[1].invert,
+    );
+    let sc = maybe_inv(
+        match AdcInputMode::resolve(2, calib.adc_modes[2]) {
+            AdcInputMode::TwoPos => decode_switch_2pos(raw[8]),
+            _ => decode_switch_3pos(raw[8]),
+        },
+        calib.aux[2].invert,
+    );
+    let sd = maybe_inv(
+        match AdcInputMode::resolve(3, calib.adc_modes[3]) {
+            AdcInputMode::ThreePos => decode_switch_3pos(raw[9]),
+            _ => decode_switch_2pos(raw[9]),
+        },
+        calib.aux[3].invert,
+    );
 
-    let (se, sf, sg, sh, swi, swj, swk, swl, swm) =
+    let (se_raw, sf_raw, sg_raw, sh_raw, swi, swj, swk, swl, swm) =
         crate::board::ActiveBoard::decode_board_switches(
             &raw,
             calib.ext_switches,
             calib.ext_adc,
             &calib.adc_modes,
         );
+    let se = maybe_inv(se_raw, (calib.aux_invert_mask & (1 << 11)) != 0);
+    let sf = maybe_inv(sf_raw, (calib.aux_invert_mask & (1 << 12)) != 0);
+    let sg = maybe_inv(sg_raw, (calib.aux_invert_mask & (1 << 13)) != 0);
+    let sh = maybe_inv(sh_raw, (calib.aux_invert_mask & (1 << 14)) != 0);
+
+    // 6-button Function Switch array (T-Pro V2 / GX12 discrete buttons; Boxer PA5 6-pos ladder)
+    let (func_sw_mask, func_sw_pos) = if crate::board::ActiveBoard::HAS_FUNC_SWITCHES {
+        let raw_bits = crate::boot::read_func_switches() & 0x3F;
+        let rising = raw_bits & !calib.func_sw_prev_raw;
+        calib.func_sw_prev_raw = raw_bits;
+        let inv_fs = (calib.aux_invert_mask & (1 << 15)) != 0;
+
+        let (mask, pos) = match calib.func_sw_mode {
+            // 1 = Discrete Momentary
+            1 => {
+                let m = if inv_fs { (!raw_bits) & 0x3F } else { raw_bits };
+                (m, 0u8)
+            }
+            // 2 = Discrete 2-Pos Latch (toggle on press)
+            2 => {
+                calib.func_sw_latch_mask = (calib.func_sw_latch_mask ^ rising) & 0x3F;
+                let m = if inv_fs {
+                    (!calib.func_sw_latch_mask) & 0x3F
+                } else {
+                    calib.func_sw_latch_mask
+                };
+                (m, 0u8)
+            }
+            // 0 = 6-Pos Mutually-Exclusive Group (factory default)
+            _ => {
+                if rising != 0 {
+                    for i in 0..6u8 {
+                        if (rising & (1 << i)) != 0 {
+                            calib.func_sw_active_pos = i + 1;
+                            break;
+                        }
+                    }
+                }
+                let base_pos = calib.func_sw_active_pos.clamp(1, 6);
+                let eff_pos = if inv_fs { 7 - base_pos } else { base_pos };
+                (1u8 << (eff_pos - 1), eff_pos)
+            }
+        };
+        crate::boot::set_func_switch_leds(mask);
+        (mask, pos)
+    } else if crate::board::ActiveBoard::HAS_ADC_6POS_BUTTONS {
+        // Boxer 6-pos resistor ladder on raw[11] (PA5, aux[6])
+        let base_pos = decode_switch_6pos_num(raw[11]).clamp(1, 6);
+        let eff_pos = if calib.aux[6].invert {
+            7 - base_pos
+        } else {
+            base_pos
+        };
+        (1u8 << (eff_pos - 1), eff_pos)
+    } else {
+        (0u8, 0u8)
+    };
 
     let switches = Switches {
         sa,
@@ -628,6 +732,8 @@ pub fn process(raw: [u16; adc::NUM_CHANNELS]) -> InputState {
         swl,
         swm,
         logical: 0,
+        func_sw_mask,
+        func_sw_pos,
     };
 
     let instant_mv = calculate_battery_mv(raw[10]); // PC0
@@ -850,5 +956,103 @@ mod tests {
         inv_axis.deadband = 3;
         assert!(inv_axis.normalize(2060) < 0);
         assert!(inv_axis.normalize(2030) > 0);
+    }
+
+    #[test]
+    fn test_aux_switch_and_pot_reverse() {
+        let mut cfg = RadioConfig::default_factory();
+        // Invert SA (bit 0) and S1/VRA (bit 4)
+        cfg.toggle_aux_invert(0);
+        cfg.toggle_aux_invert(4);
+        apply_calibration(&cfg);
+
+        let mut raw = [2048u16; crate::adc::NUM_CHANNELS];
+        raw[4] = 100; // SA normally Up -> reversed to Down
+        raw[6] = 4095; // S1/VRA normally +1000 -> reversed to -1000
+        let state = process(raw);
+        assert_eq!(state.switches.sa, SwitchPos::Down);
+        assert_eq!(state.pots.vr1, -1000);
+
+        // Restore defaults so subsequent tests see clean calibration
+        apply_calibration(&RadioConfig::default_factory());
+    }
+
+    #[test]
+    fn test_func_switches_all_modes_and_mixer() {
+        if !crate::board::ActiveBoard::HAS_FUNC_SWITCHES {
+            return;
+        }
+        let raw = [2048u16; crate::adc::NUM_CHANNELS];
+        let mut cfg = RadioConfig::default_factory();
+
+        // 1. Default Mode 0: 6-Pos Mutually-Exclusive Group
+        cfg.set_func_sw_mode(0);
+        apply_calibration(&cfg);
+        crate::boot::test_set_func_switches(0);
+        let _ = process(raw);
+
+        // Press SW3 (bit 2) -> selects pos 3, LED bit 2 ON
+        crate::boot::test_set_func_switches(1 << 2);
+        let s3 = process(raw);
+        assert_eq!(s3.switches.func_sw_pos, 3);
+        assert_eq!(s3.switches.func_sw_mask, 1 << 2);
+        assert_eq!(crate::boot::test_get_func_leds(), 1 << 2);
+        assert!(crate::mixer::is_switch_active(47, &s3.switches)); // FS3
+        assert!(!crate::mixer::is_switch_active(45, &s3.switches)); // FS1
+
+        // Release SW3 -> stays latched on pos 3
+        crate::boot::test_set_func_switches(0);
+        let s3_rel = process(raw);
+        assert_eq!(s3_rel.switches.func_sw_pos, 3);
+        assert_eq!(s3_rel.switches.func_sw_mask, 1 << 2);
+
+        // Verify 6POS source (59) & FS3 source (74) evaluation
+        let q_6pos = crate::mixer::evaluate_source_q10(
+            59,
+            &[0; 5],
+            &[0; 7],
+            &s3_rel.switches,
+            &[0; crate::mixer::NUM_CHANNELS],
+            &[0; 5],
+            &[0; 12],
+        );
+        assert_eq!(q_6pos, -205); // Pos 3 of 6 (-1024, -614, -205, +205, +614, +1024)
+        let q_fs3 = crate::mixer::evaluate_source_q10(
+            74,
+            &[0; 5],
+            &[0; 7],
+            &s3_rel.switches,
+            &[0; crate::mixer::NUM_CHANNELS],
+            &[0; 5],
+            &[0; 12],
+        );
+        assert_eq!(q_fs3, crate::mixer::FX_MAX);
+
+        // 2. Mode 1: Discrete Momentary
+        cfg.set_func_sw_mode(1);
+        apply_calibration(&cfg);
+        crate::boot::test_set_func_switches((1 << 0) | (1 << 5));
+        let sm = process(raw);
+        assert_eq!(sm.switches.func_sw_pos, 0);
+        assert_eq!(sm.switches.func_sw_mask, (1 << 0) | (1 << 5));
+        crate::boot::test_set_func_switches(0);
+        let sm_rel = process(raw);
+        assert_eq!(sm_rel.switches.func_sw_mask, 0);
+
+        // 3. Mode 2: Discrete 2-Pos Latch
+        cfg.set_func_sw_mode(2);
+        apply_calibration(&cfg);
+        crate::boot::test_set_func_switches(1 << 1);
+        let sl1 = process(raw);
+        assert_eq!(sl1.switches.func_sw_mask, 1 << 1);
+        crate::boot::test_set_func_switches(0);
+        let sl2 = process(raw);
+        assert_eq!(sl2.switches.func_sw_mask, 1 << 1); // stays latched
+        crate::boot::test_set_func_switches(1 << 1);
+        let sl3 = process(raw);
+        assert_eq!(sl3.switches.func_sw_mask, 0); // second press toggles OFF
+
+        crate::boot::test_set_func_switches(0);
+        apply_calibration(&RadioConfig::default_factory());
     }
 }

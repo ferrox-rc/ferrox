@@ -182,7 +182,9 @@ fn switch_mode_label(val: u8, one_label: &'static str) -> &'static str {
     match val {
         0 => "OFF",
         1 => one_label,
-        s if s <= 45 => crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize],
+        s if (s as usize) <= crate::ui::format::SWITCH_COND_NAMES.len() => {
+            crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize]
+        }
         _ => "OFF",
     }
 }

@@ -93,7 +93,7 @@ pub fn update_diag_anas(
                     ("SW:SH", switches.sh),
                 ];
                 for (i, &(label, pos)) in items.iter().enumerate() {
-                    let y = 13 + (i as i32 * 9);
+                    let y = 13 + (i as i32 * 8);
                     lcd.draw_str_4x6(2, y, label, false);
                     let (state_str, fill) = match pos {
                         SwitchPos::Up => ("UP (HIGH)", 0),
@@ -102,6 +102,25 @@ pub fn update_diag_anas(
                     };
                     widgets::draw_bar_gauge(lcd, 32, y, 30, 6, fill);
                     lcd.draw_str_4x6(66, y, state_str, false);
+                }
+                if ActiveBoard::HAS_FUNC_SWITCHES || ActiveBoard::HAS_ADC_6POS_BUTTONS {
+                    lcd.draw_str_4x6(2, 47, "FS1-6:", false);
+                    for i in 0..6u8 {
+                        let active = (switches.func_sw_mask & (1 << i)) != 0;
+                        let bx = 32 + (i as i32 * 14);
+                        if active {
+                            lcd.fill_rect(bx, 46, 11, 8, true);
+                        } else {
+                            lcd.draw_rect(bx, 46, 11, 8, true);
+                        }
+                        let ch = [b'1' + i];
+                        lcd.draw_str_4x6(
+                            bx + 4,
+                            47,
+                            core::str::from_utf8(&ch).unwrap_or("1"),
+                            active,
+                        );
+                    }
                 }
             }
 

@@ -566,6 +566,8 @@ const MODE_STRS: [&str; 8] = [
     "INST-TRIM",
 ];
 
+const FUNC_SW_MODE_STRS: [&str; 3] = ["6-POS", "MOMENT", "LATCH"];
+
 #[inline(never)]
 pub fn update_input_setup(
     ctrl: &mut MenuController,
@@ -574,7 +576,26 @@ pub fn update_input_setup(
     storage: &mut RadioStorage,
     buzzer: &mut Buzzer,
 ) {
+    use crate::board::InputModeKind;
+
+    let (rows, row_count) =
+        ActiveBoard::input_mode_rows(storage.radio.ext_switches != 0, storage.radio.ext_adc != 0);
+    if ctrl.selected_item >= row_count {
+        ctrl.selected_item = row_count.saturating_sub(1);
+    }
+    if ctrl.scroll_offset > ctrl.selected_item {
+        ctrl.scroll_offset = ctrl.selected_item;
+    }
+
     if keys.cancel {
+        if ctrl.editing {
+            ctrl.editing = false;
+            ctrl.edit_val = 0;
+            crate::input::apply_calibration(&storage.radio);
+            storage::save_radio_config(storage);
+            buzzer.click();
+            return;
+        }
         ctrl.state = MenuState::RadioSetup;
         let items = ActiveBoard::RADIO_SETUP_ITEMS;
         let pos = items
@@ -587,27 +608,88 @@ pub fn update_input_setup(
         return;
     }
 
-    let input_items = ActiveBoard::input_setup_items(storage.radio.ext_adc != 0);
+    let sel_row = if ctrl.selected_item < row_count {
+        rows[ctrl.selected_item]
+    } else {
+        crate::board::InputModeRow::EMPTY
+    };
 
-    widgets::navigate_4slot_list(
-        &mut ctrl.selected_item,
-        &mut ctrl.scroll_offset,
-        input_items,
-        keys.up,
-        keys.down,
-        buzzer,
-    );
+    if !ctrl.editing {
+        widgets::navigate_4slot_list(
+            &mut ctrl.selected_item,
+            &mut ctrl.scroll_offset,
+            row_count,
+            keys.up,
+            keys.down,
+            buzzer,
+        );
 
-    if keys.ok {
-        let ch = ctrl.selected_item;
-        if ch < input_items {
-            buzzer.click();
-            let current = storage.radio.get_adc_mode_val(ch);
-            storage
-                .radio
-                .set_adc_mode_val(ch, (current + 1) % (MODE_STRS.len() as u8));
-            crate::input::apply_calibration(&storage.radio);
-            storage::save_radio_config(storage);
+        if keys.ok && ctrl.selected_item < row_count {
+            match sel_row.kind {
+                InputModeKind::ExtSwitch(sw_idx) => {
+                    buzzer.click();
+                    storage.radio.toggle_aux_invert(11 + sw_idx as usize);
+                    crate::input::apply_calibration(&storage.radio);
+                    storage::save_radio_config(storage);
+                }
+                InputModeKind::Adc(_) | InputModeKind::FuncSwitchArray => {
+                    ctrl.editing = true;
+                    ctrl.edit_val = 0; // 0 = Mode, 1 = Direction (NORM / REV)
+                    buzzer.click();
+                }
+            }
+        }
+    } else {
+        let inv_bit = match sel_row.kind {
+            InputModeKind::Adc(ch) => ch as usize,
+            InputModeKind::ExtSwitch(sw) => 11 + sw as usize,
+            InputModeKind::FuncSwitchArray => 15,
+        };
+        if ctrl.edit_val == 0 {
+            if keys.up || keys.down {
+                match sel_row.kind {
+                    InputModeKind::Adc(ch) => {
+                        let cur = storage.radio.get_adc_mode_val(ch as usize);
+                        let n = MODE_STRS.len() as u8;
+                        let next = if keys.up {
+                            (cur + 1) % n
+                        } else {
+                            (cur + n - 1) % n
+                        };
+                        storage.radio.set_adc_mode_val(ch as usize, next);
+                    }
+                    InputModeKind::FuncSwitchArray => {
+                        let cur = storage.radio.func_sw_mode();
+                        let n = FUNC_SW_MODE_STRS.len() as u8;
+                        let next = if keys.up {
+                            (cur + 1) % n
+                        } else {
+                            (cur + n - 1) % n
+                        };
+                        storage.radio.set_func_sw_mode(next);
+                    }
+                    InputModeKind::ExtSwitch(_) => {}
+                }
+                crate::input::apply_calibration(&storage.radio);
+                buzzer.play_tone(2200, 20);
+            }
+            if keys.ok {
+                ctrl.edit_val = 1; // Advance to Direction (NORM / REV)
+                buzzer.click();
+            }
+        } else {
+            if keys.up || keys.down {
+                storage.radio.toggle_aux_invert(inv_bit);
+                crate::input::apply_calibration(&storage.radio);
+                buzzer.play_tone(2200, 20);
+            }
+            if keys.ok {
+                ctrl.editing = false;
+                ctrl.edit_val = 0;
+                crate::input::apply_calibration(&storage.radio);
+                storage::save_radio_config(storage);
+                buzzer.click();
+            }
         }
     }
 
@@ -615,21 +697,93 @@ pub fn update_input_setup(
 
     for slot in 0..4 {
         let idx = ctrl.scroll_offset + slot;
-        if idx >= input_items {
+        if idx >= row_count {
             break;
         }
+        let row = rows[idx];
         let is_sel = idx == ctrl.selected_item;
-        let mode_idx = (storage.radio.get_adc_mode_val(idx) as usize).min(MODE_STRS.len() - 1);
-        let mode_str = MODE_STRS[mode_idx];
-        let name = if idx < ActiveBoard::AUX_NAMES.len() {
-            ActiveBoard::AUX_NAMES[idx]
-        } else {
-            "AUX:"
+        let is_ed = ctrl.editing && is_sel;
+
+        let mut buf = [0u8; 16];
+        let val_str: &str = match row.kind {
+            InputModeKind::ExtSwitch(sw_idx) => {
+                if storage.radio.is_aux_inverted(11 + sw_idx as usize) {
+                    "REV"
+                } else {
+                    "NORM"
+                }
+            }
+            InputModeKind::Adc(ch) => {
+                let mode_idx = (storage.radio.get_adc_mode_val(ch as usize) as usize)
+                    .min(MODE_STRS.len() - 1);
+                let inv = storage.radio.is_aux_inverted(ch as usize);
+                if is_ed && ctrl.edit_val == 1 {
+                    if inv { "[REV]" } else { "[NORM]" }
+                } else {
+                    let base = MODE_STRS[mode_idx].as_bytes();
+                    let mut pos = 0usize;
+                    if is_ed {
+                        buf[pos] = b'[';
+                        pos += 1;
+                    }
+                    let copy_len = base.len().min(buf.len().saturating_sub(pos + 3));
+                    buf[pos..pos + copy_len].copy_from_slice(&base[..copy_len]);
+                    pos += copy_len;
+                    if is_ed {
+                        buf[pos] = b']';
+                        pos += 1;
+                    } else if inv && pos + 2 <= buf.len() {
+                        buf[pos] = b' ';
+                        buf[pos + 1] = b'R';
+                        pos += 2;
+                    }
+                    core::str::from_utf8(&buf[..pos]).unwrap_or("DEFAULT")
+                }
+            }
+            InputModeKind::FuncSwitchArray => {
+                let mode_idx = (storage.radio.func_sw_mode() as usize)
+                    .min(FUNC_SW_MODE_STRS.len() - 1);
+                let inv = storage.radio.is_aux_inverted(15);
+                if is_ed && ctrl.edit_val == 1 {
+                    if inv { "[REV]" } else { "[NORM]" }
+                } else {
+                    let base = FUNC_SW_MODE_STRS[mode_idx].as_bytes();
+                    let mut pos = 0usize;
+                    if is_ed {
+                        buf[pos] = b'[';
+                        pos += 1;
+                    }
+                    let copy_len = base.len().min(buf.len().saturating_sub(pos + 3));
+                    buf[pos..pos + copy_len].copy_from_slice(&base[..copy_len]);
+                    pos += copy_len;
+                    if is_ed {
+                        buf[pos] = b']';
+                        pos += 1;
+                    } else if inv && pos + 2 <= buf.len() {
+                        buf[pos] = b' ';
+                        buf[pos + 1] = b'R';
+                        pos += 2;
+                    }
+                    core::str::from_utf8(&buf[..pos]).unwrap_or("6-POS")
+                }
+            }
         };
-        widgets::draw_list_row_right(lcd, slot, is_sel, name, Some(mode_str));
+
+        widgets::draw_list_row_right(lcd, slot, is_sel, row.label, Some(val_str));
     }
 
-    widgets::draw_footer(lcd, "[OK] Cycle Mode    [ESC] Back");
+    let footer = if ctrl.editing {
+        if ctrl.edit_val == 0 {
+            "[UP/DN] Mode  [OK] Dir"
+        } else {
+            "[UP/DN] Rev   [OK] Save"
+        }
+    } else if matches!(sel_row.kind, InputModeKind::ExtSwitch(_)) {
+        "[OK] Toggle Rev   [ESC] Back"
+    } else {
+        "[OK] Mode/Rev     [ESC] Back"
+    };
+    widgets::draw_footer(lcd, footer);
 }
 
 pub const TELEM_SENSOR_NAMES: [&str; 29] = [

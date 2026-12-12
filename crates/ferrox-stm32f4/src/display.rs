@@ -216,12 +216,14 @@ impl<H: Qx7HalDescriptor> DisplayBus for St7567SpiBus<H> {
             self.write_cmd(0xFD); // Set Command Lock
             self.write_cmd(0x12); // Unlock OLED driver IC
             self.write_cmd(0xD5); // Set Display Clock Divide Ratio / Oscillator Frequency
-            self.write_cmd(0xA0);
+            self.write_cmd(0x80);
             self.write_cmd(0xA8); // Set Multiplex Ratio
             self.write_cmd(0x3F); // 1/64 duty (64MUX)
             self.write_cmd(0xD3); // Set Display Offset
             self.write_cmd(0x00);
             self.write_cmd(0x40); // Set Display Start Line = 0
+            self.write_cmd(0x8D); // Set Charge Pump
+            self.write_cmd(0x10); // External VCC (EdgeTX lcd_driver_spi.cpp:176)
             self.write_cmd(0x20); // Set Memory Addressing Mode
             self.write_cmd(0x02); // Page Addressing Mode (0xB0..0xB7)
             self.write_cmd(seg_cmd);
@@ -231,11 +233,17 @@ impl<H: Qx7HalDescriptor> DisplayBus for St7567SpiBus<H> {
             self.write_cmd(0x81); // Set Contrast Control
             self.write_cmd(0xCF);
             self.write_cmd(0xD9); // Set Pre-Charge Period
-            self.write_cmd(0x25);
+            self.write_cmd(0x4F);
             self.write_cmd(0xDB); // Set VCOMH Deselect Level
-            self.write_cmd(0x34);
+            self.write_cmd(0x20);
             self.write_cmd(0xA4); // Entire Display ON from RAM
             self.write_cmd(0xA6); // Normal Display (not inverse)
+            self.write_cmd(0x2E); // Deactivate scroll
+            if let Some(vcc_pin) = H::OLED_VCC_CS {
+                vcc_pin.enable_clock_and_output(false);
+                self.delay_cycles(168_000 * 100); // 100ms power rail settle (EdgeTX lcd_driver_spi.cpp:189)
+                vcc_pin.set_high();
+            }
             self.write_cmd(0xAF); // Display ON
             self.delay_cycles(168_000 * 20);
         } else {
