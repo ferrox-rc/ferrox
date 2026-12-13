@@ -1765,6 +1765,12 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
         let dt_ms = (now.wrapping_sub(last_tick_ms)).min(100) as u16;
 
         let menu_active = menu_controller.is_active() || calib_wizard.is_active();
+        if ActiveBoard::HAS_TOUCH {
+            crate::touch::nav::set_touch_trim_mode(
+                !menu_active && dashboard.is_touch_trim_page(),
+                storage.radio.stick_mode,
+            );
+        }
         let keys = ActiveBoard::poll_keys(storage, menu_active);
 
         if dt_ms > 0 {
