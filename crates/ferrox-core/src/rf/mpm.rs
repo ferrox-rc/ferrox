@@ -317,6 +317,8 @@ pub struct MpmTelemetry {
     pub fw_ver: [u8; 4],
     pub rssi: u8,
     pub lq: u8,
+    pub tx_rssi: u8,
+    pub tx_lqi: u8,
     pub rx_batt_mv: u16,
     pub current_ma: u16,
     pub capacity_mah: u32,
@@ -363,6 +365,8 @@ impl MpmTelemetry {
             fw_ver: [0; 4],
             rssi: 0,
             lq: 0,
+            tx_rssi: 0,
+            tx_lqi: 0,
             rx_batt_mv: 0,
             current_ma: 0,
             capacity_mah: 0,
@@ -531,9 +535,10 @@ pub fn update_link(
         }
         PREV_BIND_REQ = bind_req;
 
-        // Auto-complete bind after 10 seconds fallback so pilot doesn't stay stuck in bind mode
+        // Auto-complete bind after 30 seconds fallback (enough for two-step FrSkyA
+        // Register + RX power-cycle + Bind; module status auto-exits earlier on completion)
         let binding = if bind_req {
-            if BIND_START_MS != 0 && now_ms.wrapping_sub(BIND_START_MS) >= 10_000 {
+            if BIND_START_MS != 0 && now_ms.wrapping_sub(BIND_START_MS) >= 30_000 {
                 crate::rf::set_bind_mode(false);
                 BIND_START_MS = 0;
                 BIND_CONFIRMED_BY_MODULE = false;
@@ -745,11 +750,15 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.packets_received = telem.packets_received.wrapping_add(1);
 
                 match app_id {
-                    // RSSI
+                    // RSSI + MPM TX_RSSI (2x dB -> >> 1) & TX_LQI (%)
                     0xF101 => {
                         let rssi = (val_u32 & 0xFF).min(100) as u8;
+                        let tx_rssi = (((val_u32 >> 8) & 0xFF) >> 1).min(100) as u8;
+                        let tx_lqi = ((val_u32 >> 24) & 0xFF).min(100) as u8;
                         telem.rssi = rssi;
                         telem.lq = rssi;
+                        telem.tx_rssi = tx_rssi;
+                        telem.tx_lqi = tx_lqi;
                         telem.last_rssi_ms = now_ms;
                     }
                     // RxBatt / A1 (0.05176V per count -> ~52 mV per count)
@@ -841,14 +850,22 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 }
             }
         }
-        // 0x03: FrSky Hub / D8 link telemetry (9 bytes: 0xFE, a1, a2, rx_rssi, tx_rssi, ...)
+        // 0x03: FrSky Hub / D8 link telemetry (9 bytes: 0xFE, a1, a2, rx_rssi, tx_rssi*2, rx_lqi, tx_lqi, ...)
         0x03 => {
             if payload.len() >= 5 && payload[0] == 0xFE {
                 let a1 = payload[1] as u32;
                 let rx_rssi = payload[3].min(100);
+                let tx_rssi = (payload[4] >> 1).min(100);
+                let tx_lqi = if payload.len() >= 7 {
+                    payload[6].min(100)
+                } else {
+                    0
+                };
                 telem.connected = rx_rssi > 0;
                 telem.rssi = rx_rssi;
                 telem.lq = rx_rssi;
+                telem.tx_rssi = tx_rssi;
+                telem.tx_lqi = tx_lqi;
                 if telem.connected {
                     telem.last_rssi_ms = now_ms;
                 }
@@ -1570,6 +1587,17 @@ mod tests {
         assert!(telem.connected);
         assert_eq!(telem.alt_dm, 1234);
         assert_eq!(telem.alt_m, 123);
+
+        // 1b. S.Port 0xF101 RSSI packet: RX_RSSI=88, TX_RSSI=164 (82 dB), RX_LQI=95, TX_LQI=99
+        let rssi_pkt = [
+            b'M', b'P', 0x02, 9, 0x98, 0x10, 0x01, 0xF1, 88, 164, 95, 99, 0x00,
+        ];
+        for &b in &rssi_pkt {
+            feed_telemetry_byte(b, 1050, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.rssi, 88);
+        assert_eq!(telem.tx_rssi, 82);
+        assert_eq!(telem.tx_lqi, 99);
 
         // 2. HoTT telemetry packet (RSSI=92, RxV=5.2V (52), Temp=0, Alt=650 (150m), Vario=30120 (+120 cm/s))
         let hott_pkt = [

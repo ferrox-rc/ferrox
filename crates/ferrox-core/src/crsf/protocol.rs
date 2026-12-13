@@ -490,9 +490,16 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
     match frame_type {
         CRSF_FRAMETYPE_LINK_STATISTICS => {
             if payload.len() >= 10 {
-                // CRSF transmits positive magnitudes (0..130 dBm); clamp to 128 so i8 negation never wraps positive.
-                telem.uplink_rssi_1 = payload[0].min(128).wrapping_neg() as i8;
-                telem.uplink_rssi_2 = payload[1].min(128).wrapping_neg() as i8;
+                // ExpressLRS TX modules (and EdgeTX's signed int8 decoder) transmit negative
+                // two's-complement dBm (-128..=0, wire bytes 0x80..=0xFF / 0x00), whereas some
+                // CRSF sources send positive magnitudes (1..=127 for -1..=-127 dBm). Decode both
+                // unambiguously into signed dBm (-128..=0).
+                let decode_rssi = |raw: u8| -> i8 {
+                    let s = raw as i8;
+                    if s > 0 { -s } else { s }
+                };
+                telem.uplink_rssi_1 = decode_rssi(payload[0]);
+                telem.uplink_rssi_2 = decode_rssi(payload[1]);
                 telem.uplink_link_quality = payload[2];
                 telem.uplink_snr = payload[3] as i8;
                 telem.active_antenna = payload[4];
@@ -510,7 +517,7 @@ pub fn parse_telemetry_frame(frame: &[u8], telem: &mut CrsfTelemetry, now_ms: u3
                     8 => 50,
                     _ => 0,
                 };
-                telem.downlink_rssi = payload[7].min(128).wrapping_neg() as i8;
+                telem.downlink_rssi = decode_rssi(payload[7]);
                 telem.downlink_link_quality = payload[8];
                 telem.downlink_snr = payload[9] as i8;
                 telem.last_link_ms = now_ms;
@@ -1047,6 +1054,20 @@ mod tests {
         assert_eq!(telem.uplink_link_quality, 99);
         assert_eq!(telem.uplink_snr, 10);
         assert_eq!(telem.tx_power_mw, 100);
+
+        // ExpressLRS TX modules transmit signed two's-complement dBm (-128..=0)
+        frame[3] = (-55i8) as u8; // 1RSS: -55 dBm (0xC9)
+        frame[4] = (-98i8) as u8; // 2RSS: -98 dBm (0x9E)
+        frame[10] = (-62i8) as u8; // TRSS: -62 dBm (0xC2)
+        frame[11] = 100; // TQly: 100%
+        frame[12] = 9; // TSNR: +9 dB
+        frame[13] = crc8(&frame[2..13]);
+        assert!(parse_telemetry_frame(&frame, &mut telem, 1500));
+        assert_eq!(telem.uplink_rssi_1, -55);
+        assert_eq!(telem.uplink_rssi_2, -98);
+        assert_eq!(telem.downlink_rssi, -62);
+        assert_eq!(telem.downlink_link_quality, 100);
+        assert_eq!(telem.downlink_snr, 9);
 
         // Corrupt CRC and verify rejection
         frame[13] ^= 0xFF;

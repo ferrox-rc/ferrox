@@ -713,30 +713,92 @@ fn render_sensor_tile(
             }
         }
         26 => {
-            // ELRS / CRSF Downlink RSSI (TRSS, -dBm)
-            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
-            if is_crsf && has_data {
-                let s = format_dbm_signed(ct.downlink_rssi, &mut buf);
-                render_tile(lcd, x, y, "TRSS", s, is_stale);
+            // Downlink RSSI: ELRS/CRSF (-dBm) or Multi/FrSky (dB)
+            if is_crsf {
+                let (has_data, is_stale) =
+                    check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+                if has_data {
+                    let s = format_dbm_signed(ct.downlink_rssi, &mut buf);
+                    render_tile(lcd, x, y, "TRSS", s, is_stale);
+                } else {
+                    render_tile(lcd, x, y, "TRSS", "---dB", false);
+                }
             } else {
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+                if matches!(
+                    proto,
+                    crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+                ) {
+                    let mt = crate::rf::mpm::get_telemetry();
+                    let (has_data, is_stale) =
+                        check_sensor_status(mt.last_rssi_ms, now_ms, mt.connected);
+                    if has_data {
+                        let s = format_fixed(
+                            mt.tx_rssi as i32,
+                            0,
+                            0,
+                            false,
+                            SignMode::None,
+                            "dB",
+                            &mut buf,
+                        );
+                        render_tile(lcd, x, y, "TRSS", s, is_stale);
+                    } else {
+                        render_tile(lcd, x, y, "TRSS", "---dB", false);
+                    }
+                } else {
+                    render_tile(lcd, x, y, "TRSS", "---dB", false);
+                }
+                #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                 render_tile(lcd, x, y, "TRSS", "---dB", false);
             }
         }
         27 => {
-            // ELRS / CRSF Downlink Link Quality (TQly, %)
-            let (has_data, is_stale) = check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
-            if is_crsf && has_data {
-                let s = format_fixed(
-                    ct.downlink_link_quality.min(100) as i32,
-                    0,
-                    0,
-                    false,
-                    SignMode::None,
-                    "%",
-                    &mut buf,
-                );
-                render_tile(lcd, x, y, "TQLY", s, is_stale);
+            // Downlink Link Quality (TQly, %): ELRS/CRSF or Multi/FrSky
+            if is_crsf {
+                let (has_data, is_stale) =
+                    check_sensor_status(ct.last_link_ms, now_ms, ct.connected);
+                if has_data {
+                    let s = format_fixed(
+                        ct.downlink_link_quality.min(100) as i32,
+                        0,
+                        0,
+                        false,
+                        SignMode::None,
+                        "%",
+                        &mut buf,
+                    );
+                    render_tile(lcd, x, y, "TQLY", s, is_stale);
+                } else {
+                    render_tile(lcd, x, y, "TQLY", "---%", false);
+                }
             } else {
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+                if matches!(
+                    proto,
+                    crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+                ) {
+                    let mt = crate::rf::mpm::get_telemetry();
+                    let (has_data, is_stale) =
+                        check_sensor_status(mt.last_rssi_ms, now_ms, mt.connected);
+                    if has_data {
+                        let s = format_fixed(
+                            mt.tx_lqi.min(100) as i32,
+                            0,
+                            0,
+                            false,
+                            SignMode::None,
+                            "%",
+                            &mut buf,
+                        );
+                        render_tile(lcd, x, y, "TQLY", s, is_stale);
+                    } else {
+                        render_tile(lcd, x, y, "TQLY", "---%", false);
+                    }
+                } else {
+                    render_tile(lcd, x, y, "TQLY", "---%", false);
+                }
+                #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                 render_tile(lcd, x, y, "TQLY", "---%", false);
             }
         }

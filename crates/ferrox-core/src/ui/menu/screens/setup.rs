@@ -804,8 +804,13 @@ pub const fn is_sensor_supported_for_protocol(sensor_id: u8, proto: RfProtocol) 
             proto,
             RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
         ),
+        // Downlink RSSI & LQI (CRSF, MPM, CC2500)
+        26 | 27 => matches!(
+            proto,
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+        ),
         // CRSF / ELRS link & attitude sensors
-        5 | 6 | 7 | 8 | 20 | 21 | 23 | 24 | 26 | 27 | 28 => matches!(proto, RfProtocol::Crsf),
+        5 | 6 | 7 | 8 | 20 | 21 | 23 | 24 | 28 => matches!(proto, RfProtocol::Crsf),
         // AFHDS 2A raw RF packet counters (not applicable to ELRS / MPM / DSM)
         9 | 10 => matches!(proto, RfProtocol::Afhds2a),
         _ => false,
@@ -819,6 +824,12 @@ pub const fn sensor_label_for_protocol(sensor_id: u8, proto: RfProtocol) -> &'st
             RfProtocol::Crsf => "LINK Q %",
             RfProtocol::Mpm | RfProtocol::Cc2500 => "RSSI dB",
             RfProtocol::Afhds2a | RfProtocol::Dsm => "RSSI %",
+        }
+    } else if sensor_id == 26 {
+        match proto {
+            RfProtocol::Crsf => "TRSS dBm",
+            RfProtocol::Mpm | RfProtocol::Cc2500 => "TRSS dB",
+            _ => "TRSS",
         }
     } else if (sensor_id as usize) < TELEM_SENSOR_NAMES.len() {
         TELEM_SENSOR_NAMES[sensor_id as usize]
@@ -1095,9 +1106,7 @@ pub fn update_rx_setup(
             mpm_row_count += 1;
         };
         push(MpmRow::Proto);
-        if HAS_EXT_BAY {
-            push(MpmRow::Module);
-        }
+        push(MpmRow::Module);
         push(MpmRow::Status);
         push(MpmRow::Mode);
         if has_sub_opt {
@@ -1131,6 +1140,10 @@ pub fn update_rx_setup(
         }
     };
 
+    // DSM / MPM / CC2500 always expose Module: Internal vs External Bay (selecting
+    // hardware UART inversion on modded FS-i6X/FS-i6S bays as well as physical bay
+    // routing on STM32F4 targets).
+    const DSM_MOD_OFF: usize = 1;
     let item_count = match current_proto {
         #[cfg(feature = "rf-afhds2a")]
         RfProtocol::Afhds2a => 8,
@@ -1142,11 +1155,11 @@ pub fn update_rx_setup(
         RfProtocol::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
             {
-                7 + ext_off
+                7 + DSM_MOD_OFF
             }
             #[cfg(not(feature = "dsm-fwd-prog"))]
             {
-                6 + ext_off
+                6 + DSM_MOD_OFF
             }
         }
         #[allow(unreachable_patterns)]
@@ -1320,7 +1333,7 @@ pub fn update_rx_setup(
                         }
                     }
                 }
-                (RfProtocol::Dsm | RfProtocol::Cc2500 | RfProtocol::Mpm, 1) if has_ext_bay => {
+                (RfProtocol::Dsm | RfProtocol::Cc2500 | RfProtocol::Mpm, 1) => {
                     buzzer.click();
                     let next_target = if storage.active_model.rf_module_target() == 0 {
                         1
@@ -1331,7 +1344,7 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 #[cfg(feature = "rf-dsm")]
-                (RfProtocol::Dsm, idx) if idx == 1 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 1 + DSM_MOD_OFF => {
                     buzzer.click();
                     let native_bit = storage.active_model.dsm_sub_proto & crate::dsm::DSM_NATIVE_SERIAL_BIT;
                     let cur = DsmSubProtocol::from_u8(storage.active_model.dsm_sub_proto);
@@ -1339,24 +1352,24 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 #[cfg(feature = "rf-dsm")]
-                (RfProtocol::Dsm, idx) if idx == 2 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 2 + DSM_MOD_OFF => {
                     buzzer.click();
                     storage.active_model.dsm_sub_proto ^= crate::dsm::DSM_NATIVE_SERIAL_BIT;
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 3 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 3 + DSM_MOD_OFF => {
                     buzzer.click();
                     let next_rx = (storage.active_model.mpm_rx_num() + 1) & 0x0F;
                     storage.active_model.set_mpm_rx_num(next_rx);
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 4 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 4 + DSM_MOD_OFF => {
                     buzzer.click();
                     ctrl.request_bind = true;
                     ctrl.state = MenuState::Closed;
                     return;
                 }
-                (RfProtocol::Dsm, idx) if idx == 5 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 5 + DSM_MOD_OFF => {
                     buzzer.click();
                     storage.active_model.rf_power = if storage.active_model.rf_power == 0 {
                         1
@@ -1365,7 +1378,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 6 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 6 + DSM_MOD_OFF => {
                     #[cfg(feature = "dsm-fwd-prog")]
                     {
                         ctrl.state = MenuState::DsmSetup;
@@ -1658,11 +1671,13 @@ pub fn update_rx_setup(
                             Some(proto_val),
                         );
                     }
-                    MpmRow::Module if has_ext_bay => {
+                    MpmRow::Module => {
                         let target_str = if storage.active_model.rf_module_target() == 0 {
                             "Internal"
-                        } else {
+                        } else if has_ext_bay {
                             "External (Bay)"
+                        } else {
+                            "Ext Bay (Inv)"
                         };
                         widgets::draw_list_row_right(
                             lcd,
@@ -1674,7 +1689,7 @@ pub fn update_rx_setup(
                     }
                     MpmRow::Status => {
                         let mt = crate::rf::mpm::get_telemetry();
-                        let mut buf = [0u8; 16];
+                        let mut buf = [0u8; 20];
                         let status_str = if mt.has_module_status {
                             let mut pos = 0;
                             buf[pos] = b'v';
@@ -1696,6 +1711,10 @@ pub fn update_rx_setup(
                                     buf[pos] = b'0' + (v % 10);
                                     pos += 1;
                                 }
+                            }
+                            if (mt.status_flags & 0x04) == 0 && pos + 4 <= buf.len() {
+                                buf[pos..pos + 4].copy_from_slice(b" INV");
+                                pos += 4;
                             }
                             core::str::from_utf8(&buf[..pos]).unwrap_or("OK")
                         } else {
@@ -1970,7 +1989,6 @@ pub fn update_rx_setup(
                             Some("[Fwd Prog]"),
                         );
                     }
-                    _ => {}
                 }
             }
             let footer = if ctrl.editing {
@@ -2016,11 +2034,13 @@ pub fn update_rx_setup(
                     );
                     continue;
                 }
-                if has_ext_bay && idx == 1 {
+                if idx == 1 {
                     let target_str = if storage.active_model.rf_module_target() == 0 {
                         "Internal"
-                    } else {
+                    } else if has_ext_bay {
                         "External (Bay)"
+                    } else {
+                        "Ext Bay (Inv)"
                     };
                     widgets::draw_list_row_right(
                         lcd,
@@ -2031,7 +2051,7 @@ pub fn update_rx_setup(
                     );
                     continue;
                 }
-                match idx - ext_off {
+                match idx - DSM_MOD_OFF {
                     1 => {
                         let sub = DsmSubProtocol::from_u8(storage.active_model.dsm_sub_proto);
                         widgets::draw_list_row_right(
@@ -2105,13 +2125,17 @@ pub fn update_rx_setup(
             }
             let footer = if ctrl.editing {
                 "[OK] Save   [UP/DN] Change"
-            } else if has_ext_bay && ctrl.selected_item == 1 {
+            } else if ctrl.selected_item == 1 {
                 "[OK] Toggle Module [ESC] Exit"
-            } else if ctrl.selected_item == 1 + ext_off || ctrl.selected_item == 3 + ext_off {
+            } else if ctrl.selected_item == 1 + DSM_MOD_OFF
+                || ctrl.selected_item == 2 + DSM_MOD_OFF
+                || ctrl.selected_item == 3 + DSM_MOD_OFF
+                || ctrl.selected_item == 5 + DSM_MOD_OFF
+            {
                 "[OK] Cycle Mode   [ESC] Exit"
-            } else if ctrl.selected_item == 2 + ext_off {
+            } else if ctrl.selected_item == 4 + DSM_MOD_OFF {
                 "[OK] Start Bind   [ESC] Exit"
-            } else if ctrl.selected_item == 4 + ext_off {
+            } else if ctrl.selected_item == 6 + DSM_MOD_OFF {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
