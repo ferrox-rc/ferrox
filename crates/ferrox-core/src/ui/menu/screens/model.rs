@@ -59,7 +59,8 @@ pub fn update_select(
         trims.values.throttle = storage.active_model.trims[2];
         trims.values.yaw = storage.active_model.trims[3];
 
-        // Update RF driver receiver ID, RF power, and receiver settings
+        // Update RF driver receiver ID, 1-way mode, RF power, and receiver settings
+        rf::set_one_way(storage.active_model.afhds2a_one_way != 0);
         rf::set_rx_id(storage.active_model.rx_id);
         rf::set_rf_power(storage.active_model.rf_power);
         rf::set_rx_settings(

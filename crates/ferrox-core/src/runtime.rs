@@ -1704,6 +1704,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     trims.values.pitch = active.trims[1];
     trims.values.throttle = active.trims[2];
     trims.values.yaw = active.trims[3];
+    rf::set_one_way(active.afhds2a_one_way != 0);
     rf::set_rx_id(active.rx_id);
     rf::set_rf_power(active.rf_power);
     rf::set_rx_settings(

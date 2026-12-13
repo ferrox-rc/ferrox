@@ -774,11 +774,12 @@ pub struct ModelConfig {
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
     pub multiswitch_labels: [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 32 B (preset label IDs)
 
-    // --- Reserved v1.x extension tail (106 B -> 103 B) ---
+    // --- Reserved v1.x extension tail (106 B -> 102 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
     pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
     pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
-    pub _reserved: [u8; 103],
+    pub afhds2a_one_way: u8, // 0: 2-Way (Telemetry), 1: 1-Way (FS-A3 / No Telemetry, rx_id=0xFFFFFFFF)
+    pub _reserved: [u8; 102],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -880,7 +881,8 @@ impl ModelConfig {
             telem_reset_src: 0,
             rssi_warn_low: 0,
             rssi_warn_crit: 0,
-            _reserved: [0; 103],
+            afhds2a_one_way: 0,
+            _reserved: [0; 102],
         }
     }
 
@@ -1820,6 +1822,9 @@ impl RadioStorage {
         if m.rx_serial_proto > max_serial_proto {
             m.rx_serial_proto = 0;
         }
+        if m.afhds2a_one_way > 1 {
+            m.afhds2a_one_way = 0;
+        }
         m.set_mpm_range_check(false);
         if m.name[0] == 0 || m.name[0] == 0xFF {
             let num = self.radio.active_model + 1;
@@ -2149,7 +2154,8 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
         dst.rssi_warn_low = v2_bytes[v2_tail + 1];
         dst.rssi_warn_crit = v2_bytes[v2_tail + 2];
     }
-    dst._reserved = [0u8; 103];
+    dst.afhds2a_one_way = 0;
+    dst._reserved = [0u8; 102];
     dst
 }
 
@@ -3085,6 +3091,7 @@ mod tests {
         assert_eq!(migrated.telem_reset_src, 17);
         assert_eq!(migrated.rssi_warn_low, 42);
         assert_eq!(migrated.rssi_warn_crit, 33);
-        assert_eq!(migrated._reserved, [0u8; 103]);
+        assert_eq!(migrated.afhds2a_one_way, 0);
+        assert_eq!(migrated._reserved, [0u8; 102]);
     }
 }

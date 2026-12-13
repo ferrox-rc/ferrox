@@ -1133,7 +1133,7 @@ pub fn update_rx_setup(
 
     let item_count = match current_proto {
         #[cfg(feature = "rf-afhds2a")]
-        RfProtocol::Afhds2a => 7,
+        RfProtocol::Afhds2a => 8,
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf => 5 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
@@ -1201,10 +1201,21 @@ pub fn update_rx_setup(
                 }
                 (RfProtocol::Afhds2a, 2) => {
                     buzzer.click();
-                    storage.active_model.rf_power = (storage.active_model.rf_power + 1) % 4;
+                    let next_one_way = storage.active_model.afhds2a_one_way == 0;
+                    storage.active_model.afhds2a_one_way = u8::from(next_one_way);
+                    crate::rf::set_one_way(next_one_way);
+                    if next_one_way {
+                        storage.active_model.rx_id = 0xFFFF_FFFF;
+                        crate::rf::set_rx_id(0xFFFF_FFFF);
+                    }
                     storage::save_active_model(storage);
                 }
                 (RfProtocol::Afhds2a, 3) => {
+                    buzzer.click();
+                    storage.active_model.rf_power = (storage.active_model.rf_power + 1) % 4;
+                    storage::save_active_model(storage);
+                }
+                (RfProtocol::Afhds2a, 4) => {
                     buzzer.click();
                     storage.active_model.servo_rate_hz = match storage.active_model.servo_rate_hz {
                         50 => 100,
@@ -1215,7 +1226,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 4) => {
+                (RfProtocol::Afhds2a, 5) => {
                     buzzer.click();
                     storage.active_model.rx_out_mode = if storage.active_model.rx_out_mode == 0 {
                         1
@@ -1224,7 +1235,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 5) => {
+                (RfProtocol::Afhds2a, 6) => {
                     buzzer.click();
                     storage.active_model.rx_serial_proto =
                         if storage.active_model.rx_serial_proto == 0 {
@@ -1234,7 +1245,7 @@ pub fn update_rx_setup(
                         };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 6) => {
+                (RfProtocol::Afhds2a, 7) => {
                     buzzer.click();
                     let next_rc = !storage.active_model.mpm_range_check();
                     storage.active_model.set_mpm_range_check(next_rc);
@@ -2139,14 +2150,26 @@ fn render_afhds_row(
             widgets::draw_list_row_right(lcd, slot, is_sel, "Proto:", Some(val_str));
         }
         1 => {
-            let mut hex_buf = [b'0'; 8];
-            u32_to_hex(storage.active_model.rx_id, &mut hex_buf);
-            let mut bind_buf = *b"[Bind: 00000000]";
-            bind_buf[7..15].copy_from_slice(&hex_buf);
-            let bind_str = ascii_as_str(&bind_buf);
-            widgets::draw_list_row_right(lcd, slot, is_sel, bind_str, None);
+            if storage.active_model.afhds2a_one_way != 0 {
+                widgets::draw_list_row_right(lcd, slot, is_sel, "[Bind: 1-Way A3]", None);
+            } else {
+                let mut hex_buf = [b'0'; 8];
+                u32_to_hex(storage.active_model.rx_id, &mut hex_buf);
+                let mut bind_buf = *b"[Bind: 00000000]";
+                bind_buf[7..15].copy_from_slice(&hex_buf);
+                let bind_str = ascii_as_str(&bind_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, bind_str, None);
+            }
         }
         2 => {
+            let link_str = if storage.active_model.afhds2a_one_way != 0 {
+                "1-Way (A3)"
+            } else {
+                "2-Way (Tlm)"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Link:", Some(link_str));
+        }
+        3 => {
             let pwr_str = match storage.active_model.rf_power {
                 0 => "100mW (HI)",
                 1 => "10mW (MID)",
@@ -2156,12 +2179,12 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Power:", Some(pwr_str));
         }
-        3 => {
+        4 => {
             let mut hz_buf = [0u8; 8];
             let hz_str = format_servo_hz(storage.active_model.servo_rate_hz, &mut hz_buf);
             widgets::draw_list_row_right(lcd, slot, is_sel, "Servo Hz:", Some(hz_str));
         }
-        4 => {
+        5 => {
             let out_str = if storage.active_model.rx_out_mode == 0 {
                 "PWM"
             } else {
@@ -2169,7 +2192,7 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "RX Out:", Some(out_str));
         }
-        5 => {
+        6 => {
             let serial_str = if storage.active_model.rx_serial_proto == 0 {
                 "i-BUS"
             } else {
@@ -2177,7 +2200,7 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Serial:", Some(serial_str));
         }
-        6 => {
+        7 => {
             let rc_str = if storage.active_model.mpm_range_check() {
                 "ACTIVE"
             } else {

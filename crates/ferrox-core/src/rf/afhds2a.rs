@@ -225,9 +225,18 @@ pub struct Afhds2a {
     pub failsafe_thr: u16,
     pub motor_mask: u32,
     pub bidir_mask: u32,
+    pub one_way: bool,
+    one_way_bind_count: u16,
+    last_lqi_ms: u32,
+    last_ext_temp_ms: u32,
+    baro_base_alt_cm: i32,
+    baro_base_set: bool,
 }
 
 impl Afhds2a {
+    /// Number of 3.85 ms `0xBB` bind packets broadcast in 1-way mode (~2.0 s, >5x RX threshold).
+    pub const ONE_WAY_BIND_PACKETS: u16 = 520;
+
     pub fn new(tx_id: u32) -> Self {
         let hopping_table = calculate_hopping_table(tx_id);
         let rx_id = load_saved_rx_id().unwrap_or(0xFFFF_FFFF);
@@ -255,6 +264,23 @@ impl Afhds2a {
             failsafe_thr: FAILSAFE_THROTTLE_US,
             motor_mask: 1 << 2,
             bidir_mask: 0,
+            one_way: false,
+            one_way_bind_count: 0,
+            last_lqi_ms: 0,
+            last_ext_temp_ms: 0,
+            baro_base_alt_cm: 0,
+            baro_base_set: false,
+        }
+    }
+
+    /// Enable or disable 1-way AFHDS 2A mode (for non-telemetry receivers such as FS-A3).
+    pub fn set_one_way(&mut self, one_way: bool) {
+        self.one_way = one_way;
+        if one_way {
+            self.rx_id = 0xFFFF_FFFF;
+            self.bind_done = true;
+            self.telemetry.connected = false;
+            self.telemetry.rssi = 0;
         }
     }
 
@@ -299,19 +325,26 @@ impl Afhds2a {
             self.mode = RadioMode::Binding;
             self.bind_phase = 1;
             self.bind_confirm_count = 0;
+            self.one_way_bind_count = 0;
             self.bind_done = false;
+            if self.one_way {
+                self.rx_id = 0xFFFF_FFFF;
+            }
             a7105::set_power(a7105::BIND_POWER);
         } else {
             self.mode = RadioMode::Normal;
             self.bind_phase = 0;
             self.bind_confirm_count = 0;
+            self.one_way_bind_count = 0;
             self.bind_done = true;
             self.next_packet_type = PacketType::Sticks;
             a7105::set_power(a7105::power_from_index(self.rf_power_idx));
 
-            // If an RX ID was not captured (one-way receiver like FS-A8S, Fli14, etc.),
-            // assign a deterministic non-zero ID derived from TX ID and mark for save!
-            if self.rx_id == 0 || self.rx_id == 0xFFFF_FFFF {
+            if self.one_way {
+                // 1-way AFHDS 2A receivers (e.g. FS-A3) expect wildcard rx_id = 0xFFFF_FFFF.
+                self.rx_id = 0xFFFF_FFFF;
+            } else if self.rx_id == 0 || self.rx_id == 0xFFFF_FFFF {
+                // Fallback deterministic non-zero ID if 2-way bind exited manually without handshake.
                 self.rx_id = 0x0001_0000 | (self.tx_id & 0xFFFF);
             }
             self.rx_id_needs_save = true;
@@ -320,9 +353,17 @@ impl Afhds2a {
 
     /// Dynamically update receiver ID (called when switching active model profile).
     pub fn set_rx_id(&mut self, rx_id: u32) {
-        self.rx_id = if rx_id != 0 { rx_id } else { 0xFFFF_FFFF };
-        self.bind_done = rx_id != 0 && rx_id != 0xFFFF_FFFF;
+        if self.one_way {
+            self.rx_id = 0xFFFF_FFFF;
+            self.bind_done = true;
+        } else {
+            self.rx_id = if rx_id != 0 { rx_id } else { 0xFFFF_FFFF };
+            self.bind_done = rx_id != 0 && rx_id != 0xFFFF_FFFF;
+        }
         self.loss_counter = 0;
+        self.last_lqi_ms = 0;
+        self.last_ext_temp_ms = 0;
+        self.baro_base_set = false;
         self.telemetry.connected = false;
     }
 
@@ -362,20 +403,39 @@ impl Afhds2a {
                 } else {
                     0x8C
                 };
-                self.build_bind_packet(&mut tx_buf);
-
-                // In BIND4: send 4 confirmation packets before hopping
-                if self.bind_phase == 4 {
-                    self.bind_confirm_count = self.bind_confirm_count.saturating_add(1);
-                    if self.bind_confirm_count >= 4 {
+                if self.one_way {
+                    // 1-way AFHDS 2A bind: broadcast 0xBB packets carrying tx_id + hopping_table
+                    // with wildcard rx_id = 0xFFFF_FFFF; no RX acknowledgement is sent by FS-A3.
+                    self.bind_phase = 1;
+                    self.rx_id = 0xFFFF_FFFF;
+                    self.build_bind_packet(&mut tx_buf);
+                    self.one_way_bind_count = self.one_way_bind_count.saturating_add(1);
+                    if self.one_way_bind_count >= Self::ONE_WAY_BIND_PACKETS {
                         self.mode = RadioMode::Normal;
                         self.bind_phase = 0;
-                        self.bind_confirm_count = 0;
+                        self.one_way_bind_count = 0;
                         self.bind_done = true;
                         self.rx_id_needs_save = true;
-                        self.hopping_idx = 1;
+                        self.hopping_idx = 0;
                         self.next_packet_type = PacketType::Sticks;
                         a7105::set_power(a7105::power_from_index(self.rf_power_idx));
+                    }
+                } else {
+                    self.build_bind_packet(&mut tx_buf);
+
+                    // In BIND4: send 4 confirmation packets before hopping
+                    if self.bind_phase == 4 {
+                        self.bind_confirm_count = self.bind_confirm_count.saturating_add(1);
+                        if self.bind_confirm_count >= 4 {
+                            self.mode = RadioMode::Normal;
+                            self.bind_phase = 0;
+                            self.bind_confirm_count = 0;
+                            self.bind_done = true;
+                            self.rx_id_needs_save = true;
+                            self.hopping_idx = 1;
+                            self.next_packet_type = PacketType::Sticks;
+                            a7105::set_power(a7105::power_from_index(self.rf_power_idx));
+                        }
                     }
                 }
             }
@@ -388,25 +448,31 @@ impl Afhds2a {
                     spi::switch_antenna();
                 }
 
-                // Autonomous periodic failsafe broadcast: every 1,569 packets (~6.0s at 260 Hz),
-                // refresh receiver failsafe register memory even if downlink frames were dropped.
-                if self.next_packet_type == PacketType::Sticks
-                    && self.telemetry.packets_sent.is_multiple_of(1569)
-                {
-                    self.next_packet_type = PacketType::Failsafe;
-                }
+                if self.one_way {
+                    // 1-way receivers (FS-A3) expect 0x58 stick packets with rx_id = 0xFFFF_FFFF.
+                    self.rx_id = 0xFFFF_FFFF;
+                    self.build_stick_packet(&mut tx_buf);
+                } else {
+                    // Autonomous periodic failsafe broadcast: every 1,569 packets (~6.0s at 260 Hz),
+                    // refresh receiver failsafe register memory even if downlink frames were dropped.
+                    if self.next_packet_type == PacketType::Sticks
+                        && self.telemetry.packets_sent.is_multiple_of(1569)
+                    {
+                        self.next_packet_type = PacketType::Failsafe;
+                    }
 
-                match self.next_packet_type {
-                    PacketType::Settings => {
-                        self.build_settings_packet(&mut tx_buf);
-                        self.next_packet_type = PacketType::Sticks;
-                    }
-                    PacketType::Failsafe => {
-                        self.build_failsafe_packet(&mut tx_buf);
-                        self.next_packet_type = PacketType::Sticks;
-                    }
-                    PacketType::Sticks => {
-                        self.build_stick_packet(&mut tx_buf);
+                    match self.next_packet_type {
+                        PacketType::Settings => {
+                            self.build_settings_packet(&mut tx_buf);
+                            self.next_packet_type = PacketType::Sticks;
+                        }
+                        PacketType::Failsafe => {
+                            self.build_failsafe_packet(&mut tx_buf);
+                            self.next_packet_type = PacketType::Sticks;
+                        }
+                        PacketType::Sticks => {
+                            self.build_stick_packet(&mut tx_buf);
+                        }
                     }
                 }
             }
@@ -426,6 +492,13 @@ impl Afhds2a {
 
         match self.sub_state {
             SubState::WaitingTxDone => {
+                if self.one_way {
+                    // 1-way TX-only mode: return to idle without entering RX window.
+                    self.sub_state = SubState::Idle;
+                    spi::set_tx_rx_mode(spi::RF_MODE_OFF);
+                    return;
+                }
+
                 // TX completed! Switch to RX mode to listen for downlink telemetry
                 self.sub_state = SubState::ListeningRx;
 
@@ -642,30 +715,46 @@ impl Afhds2a {
             self.telemetry.packets_received = self.telemetry.packets_received.wrapping_add(1);
             self.loss_counter = 0;
 
-            // Compute signal strength (RSSI) from A7105 RSSI threshold register
             let now_ms = crate::time::millis();
-            let raw_rssi = a7105::read_raw_rssi();
-            let rssi_val = 256i32 - ((raw_rssi as i32 * 8) / 5);
-            self.telemetry.rssi = (rssi_val.clamp(0, 100)) as u8;
+            // Only fall back to A7105 raw TX-side RSSI if the receiver has not reported 0xFE LQI
+            // recently (prevents RSSI oscillating between two scales on cycling iA10B telemetry).
+            if self.last_lqi_ms == 0 || now_ms.wrapping_sub(self.last_lqi_ms) > 1500 {
+                let raw_rssi = a7105::read_raw_rssi();
+                let rssi_val = 256i32 - ((raw_rssi as i32 * 8) / 5);
+                self.telemetry.rssi = (rssi_val.clamp(0, 100)) as u8;
+            }
             self.telemetry.last_rssi_ms = now_ms;
 
             // Parse i-BUS sensors:
-            // - 0xAA: 4-byte tuples [id, inst, val_lo, val_hi] starting at byte 9 (or 10 if header byte present)
-            // - 0xAC: 6-byte extended tuples [id, inst, b0, b1, b2, b3] (32-bit values, e.g. 0xF9 alt in cm)
+            // - 0xAA: 7 x 4-byte tuples [id, inst, val_lo, val_hi] starting at byte 9 (9 + 7*4 = 37)
+            // - 0xAC: variable-length tuples [id, inst, size, payload[0..size]] starting at byte 9
             if rx[0] == 0xAC {
-                let mut offset = 9;
-                while offset + 6 <= RX_PACKET_SIZE {
+                let mut offset = 9usize;
+                while offset + 3 <= RX_PACKET_SIZE {
                     let sensor_id = rx[offset];
                     if sensor_id == 0xFF {
                         break;
                     }
-                    let val_u32 = u32::from_le_bytes([
-                        rx[offset + 2],
-                        rx[offset + 3],
-                        rx[offset + 4],
-                        rx[offset + 5],
-                    ]);
-                    let val_i32 = val_u32 as i32;
+                    let size = rx[offset + 2] as usize;
+                    if size == 0 || offset + 3 + size > RX_PACKET_SIZE {
+                        break;
+                    }
+                    let payload = &rx[offset + 3..offset + 3 + size];
+                    let val_u32 = match size {
+                        1 => payload[0] as u32,
+                        2 => u16::from_le_bytes([payload[0], payload[1]]) as u32,
+                        3 => {
+                            (payload[0] as u32)
+                                | ((payload[1] as u32) << 8)
+                                | ((payload[2] as u32) << 16)
+                        }
+                        _ => u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]),
+                    };
+                    let val_i32 = if size == 2 {
+                        (val_u32 as u16 as i16) as i32
+                    } else {
+                        val_u32 as i32
+                    };
                     match sensor_id {
                         0x00 | 0x03 => {
                             self.telemetry.rx_voltage_mv =
@@ -673,10 +762,12 @@ impl Afhds2a {
                             self.telemetry.last_rx_voltage_ms = now_ms;
                         }
                         0x01 => {
+                            // Temperature sensor (FS-ATM01 / FS-CPD01): 0.1 deg C with +40.0 C offset
                             self.telemetry.temp_c_x10 = (val_i32 - 400)
                                 .clamp(i16::MIN as i32, i16::MAX as i32)
                                 as i16;
                             self.telemetry.last_temp_ms = now_ms;
+                            self.last_ext_temp_ms = now_ms;
                         }
                         0x02 => {
                             self.telemetry.rpm = val_u32;
@@ -708,36 +799,107 @@ impl Afhds2a {
                             self.telemetry.has_vspeed = true;
                             self.telemetry.last_vspd_ms = now_ms;
                         }
-                        0xF9 | 0x83 => {
-                            // 32-bit signed altitude in centimeters (0.01 m) -> dm and m
-                            self.telemetry.alt_dm = (val_i32 / 10)
-                                .clamp(i16::MIN as i32, i16::MAX as i32)
-                                as i16;
-                            self.telemetry.alt_m = (val_i32 / 100)
-                                .clamp(i16::MIN as i32, i16::MAX as i32)
-                                as i16;
-                            self.telemetry.last_alt_ms = now_ms;
+                        0x12 => {
+                            // Vertical speed (cm/s signed)
+                            self.telemetry.vspeed_cms =
+                                val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                            self.telemetry.has_vspeed = true;
+                            self.telemetry.last_vspd_ms = now_ms;
                         }
                         0x41 => {
-                            let alt = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                            self.telemetry.alt_m = alt;
-                            self.telemetry.alt_dm = alt.saturating_mul(10);
+                            // FlySky FS-CAT01 barometric pressure + temperature (4-byte packed):
+                            // bits 0..18 = pressure in Pa, bits 19..31 = temp (0.1 C + 400).
+                            if size >= 4 && (val_u32 & 0x7_FFFF) > 10_000 {
+                                let pressure_pa = val_u32 & 0x7_FFFF;
+                                let raw_alt_cm = pressure_pa_to_alt_cm(pressure_pa);
+                                if !self.baro_base_set {
+                                    self.baro_base_alt_cm = raw_alt_cm;
+                                    self.baro_base_set = true;
+                                }
+                                let rel_alt_cm = raw_alt_cm - self.baro_base_alt_cm;
+                                self.telemetry.alt_dm = (rel_alt_cm / 10)
+                                    .clamp(i16::MIN as i32, i16::MAX as i32)
+                                    as i16;
+                                self.telemetry.alt_m = (rel_alt_cm / 100)
+                                    .clamp(i16::MIN as i32, i16::MAX as i32)
+                                    as i16;
+                                self.telemetry.last_alt_ms = now_ms;
+
+                                let raw_temp = (val_u32 >> 19) as i32;
+                                if raw_temp > 0
+                                    && (self.last_ext_temp_ms == 0
+                                        || now_ms.wrapping_sub(self.last_ext_temp_ms) > 3000)
+                                {
+                                    self.telemetry.temp_c_x10 = (raw_temp - 400)
+                                        .clamp(i16::MIN as i32, i16::MAX as i32)
+                                        as i16;
+                                    self.telemetry.last_temp_ms = now_ms;
+                                }
+                            } else {
+                                let alt = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                                self.telemetry.alt_m = alt;
+                                self.telemetry.alt_dm = alt.saturating_mul(10);
+                                self.telemetry.last_alt_ms = now_ms;
+                            }
+                        }
+                        0x82 => {
+                            // 32-bit signed GPS altitude in centimeters (0.01 m) -> meters
+                            self.telemetry.gps_alt_m = (val_i32 / 100)
+                                .clamp(i16::MIN as i32, i16::MAX as i32)
+                                as i16;
+                            self.telemetry.last_gps_ms = now_ms;
+                        }
+                        0xF9 | 0x83 => {
+                            // 32-bit signed altitude in centimeters (0.01 m) -> dm and m
+                            if size >= 4 {
+                                self.telemetry.alt_dm = (val_i32 / 10)
+                                    .clamp(i16::MIN as i32, i16::MAX as i32)
+                                    as i16;
+                                self.telemetry.alt_m = (val_i32 / 100)
+                                    .clamp(i16::MIN as i32, i16::MAX as i32)
+                                    as i16;
+                            } else {
+                                let alt = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                                self.telemetry.alt_m = alt;
+                                self.telemetry.alt_dm = alt.saturating_mul(10);
+                            }
                             self.telemetry.last_alt_ms = now_ms;
                         }
+                        0xFD => {
+                            // GPS_FULL composite: [fix, sats, lat(4), lon(4), alt_cm(4)]
+                            if size >= 14 {
+                                self.telemetry.gps_satellites = payload[1];
+                                let gps_alt_cm = i32::from_le_bytes([
+                                    payload[10],
+                                    payload[11],
+                                    payload[12],
+                                    payload[13],
+                                ]);
+                                self.telemetry.gps_alt_m = (gps_alt_cm / 100)
+                                    .clamp(i16::MIN as i32, i16::MAX as i32)
+                                    as i16;
+                                self.telemetry.last_gps_ms = now_ms;
+                            }
+                        }
                         0xFE => {
-                            let lqi = 100u32.saturating_sub(val_u32 & 0xFF);
-                            if lqi <= 100 {
-                                self.telemetry.rssi = lqi as u8;
+                            let err = val_u32 & 0xFF;
+                            if err <= 100 {
+                                self.telemetry.rssi = (100 - err) as u8;
+                                self.last_lqi_ms = now_ms;
                             }
                         }
                         _ => {}
                     }
-                    offset += 6;
+                    offset += 3 + size;
                 }
             } else {
-                let mut offset = 10;
+                // Standard 0xAA frame: 7 x 4-byte tuples [id, inst, val_lo, val_hi] starting at byte 9.
+                let mut offset = 9usize;
                 while offset + 4 <= RX_PACKET_SIZE {
                     let sensor_id = rx[offset];
+                    if sensor_id == 0xFF {
+                        break;
+                    }
                     let val = (rx[offset + 2] as u16) | ((rx[offset + 3] as u16) << 8);
 
                     match sensor_id {
@@ -747,9 +909,10 @@ impl Afhds2a {
                             self.telemetry.last_rx_voltage_ms = now_ms;
                         }
                         0x01 => {
-                            // Temperature sensor (FS-CPD01): (val - 400) / 10 in 0.1 deg C
+                            // Temperature sensor (FS-ATM01 / FS-CPD01): (val - 400) in 0.1 deg C
                             self.telemetry.temp_c_x10 = (val as i32 - 400) as i16;
                             self.telemetry.last_temp_ms = now_ms;
+                            self.last_ext_temp_ms = now_ms;
                         }
                         0x02 => {
                             // RPM sensor (FS-CPD02): direct RPM as u16
@@ -785,6 +948,12 @@ impl Afhds2a {
                             self.telemetry.has_vspeed = true;
                             self.telemetry.last_vspd_ms = now_ms;
                         }
+                        0x12 => {
+                            // Vertical speed (signed 16-bit cm/s)
+                            self.telemetry.vspeed_cms = val as i16;
+                            self.telemetry.has_vspeed = true;
+                            self.telemetry.last_vspd_ms = now_ms;
+                        }
                         0x41 | 0x83 | 0xF9 => {
                             // Altitude sensor (signed 16-bit altitude in meters)
                             let alt = val as i16;
@@ -794,9 +963,10 @@ impl Afhds2a {
                         }
                         0xFE => {
                             // Link Quality indicator (100 - error_rate)
-                            let lqi = (100u16).saturating_sub(val);
-                            if lqi <= 100 {
-                                self.telemetry.rssi = lqi as u8;
+                            let err = val & 0xFF;
+                            if err <= 100 {
+                                self.telemetry.rssi = (100 - err) as u8;
+                                self.last_lqi_ms = now_ms;
                             }
                         }
                         _ => {}
@@ -807,6 +977,43 @@ impl Afhds2a {
             }
         }
     }
+}
+
+/// Convert FlySky FS-CAT01 barometric pressure (in Pascals, e.g. `101325` = sea level)
+/// into ISA altitude in centimeters using integer Q15 fixed-point `log2`.
+///
+/// `alt_cm = 843_450 * ln(101325 / P) = 584_635 * log2(101325 / P)`.
+pub fn pressure_pa_to_alt_cm(pressure_pa: u32) -> i32 {
+    if pressure_pa < 10_000 {
+        return 0;
+    }
+    const P0_PA: u64 = 101_325;
+    const SCALE_CM_PER_OCTAVE: i64 = 584_635;
+    // ratio_q15 = (P0 << 15) / pressure_pa
+    let mut x = ((P0_PA << 15) / (pressure_pa as u64)) as u32;
+    if x == 0 {
+        return 0;
+    }
+    let mut y: i32 = 0;
+    while x < (1 << 15) {
+        x <<= 1;
+        y -= 1 << 15;
+    }
+    while x >= (2 << 15) {
+        x >>= 1;
+        y += 1 << 15;
+    }
+    let mut b: i32 = 1 << 14;
+    let mut z: u64 = x as u64;
+    for _ in 0..15 {
+        z = (z * z) >> 15;
+        if z >= (2 << 15) {
+            z >>= 1;
+            y += b;
+        }
+        b >>= 1;
+    }
+    ((y as i64 * SCALE_CM_PER_OCTAVE) >> 15) as i32
 }
 
 /// Generate 16 spread-spectrum hopping channels from unique 32-bit TX ID.
@@ -1061,22 +1268,22 @@ mod tests {
         let mut radio = Afhds2a::new(0x1234_5678);
         radio.rx_id = 0x9ABC_DEF0;
 
-        let mut rx_buf = [0u8; RX_PACKET_SIZE];
+        let mut rx_buf = [0xFFu8; RX_PACKET_SIZE];
         rx_buf[0] = 0xAA; // Downlink packet
         rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
         rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
 
-        // Sensor 1: 0x09 (vspeed = +25 * 10 = +250 cm/s = +2.5 m/s)
-        rx_buf[10] = 0x09;
-        rx_buf[11] = 0x01; // instance
-        rx_buf[12] = 25; // 25 in 0.1 m/s
-        rx_buf[13] = 0;
+        // Sensor 1 at byte 9: 0x09 (vspeed = +25 * 10 = +250 cm/s = +2.5 m/s)
+        rx_buf[9] = 0x09;
+        rx_buf[10] = 0x01; // instance
+        rx_buf[11] = 25; // 25 in 0.1 m/s
+        rx_buf[12] = 0;
 
-        // Sensor 2: 0x41 (altitude = 185m)
-        rx_buf[14] = 0x41;
-        rx_buf[15] = 0x02; // instance
-        rx_buf[16] = 185;
-        rx_buf[17] = 0;
+        // Sensor 2 at byte 13: 0x41 (altitude = 185m)
+        rx_buf[13] = 0x41;
+        rx_buf[14] = 0x02; // instance
+        rx_buf[15] = 185;
+        rx_buf[16] = 0;
 
         radio.process_rx_packet(&rx_buf);
         assert!(radio.telemetry.connected);
@@ -1090,22 +1297,22 @@ mod tests {
         let mut radio = Afhds2a::new(0x1234_5678);
         radio.rx_id = 0x9ABC_DEF0;
 
-        let mut rx_buf = [0u8; RX_PACKET_SIZE];
+        let mut rx_buf = [0xFFu8; RX_PACKET_SIZE];
         rx_buf[0] = 0xAA;
         rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
         rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
 
-        // Sensor 1: 0x01 (Temperature: 35.0 C -> val = 350 + 400 = 750 = 0x02EE)
+        // Sensor 1 at byte 9: 0x01 (FS-ATM01 Temperature: 35.0 C -> val = 350 + 400 = 750 = 0x02EE)
+        rx_buf[9] = 0x01;
         rx_buf[10] = 0x01;
-        rx_buf[11] = 0x01;
-        rx_buf[12] = 0xEE;
-        rx_buf[13] = 0x02;
+        rx_buf[11] = 0xEE;
+        rx_buf[12] = 0x02;
 
-        // Sensor 2: 0x02 (RPM = 4250 = 0x109A)
+        // Sensor 2 at byte 13: 0x02 (RPM = 4250 = 0x109A)
+        rx_buf[13] = 0x02;
         rx_buf[14] = 0x02;
-        rx_buf[15] = 0x02;
-        rx_buf[16] = 0x9A;
-        rx_buf[17] = 0x10;
+        rx_buf[15] = 0x9A;
+        rx_buf[16] = 0x10;
 
         radio.process_rx_packet(&rx_buf);
         assert!(radio.telemetry.connected);
@@ -1116,30 +1323,33 @@ mod tests {
     }
 
     #[test]
-    fn test_afhds2a_extended_0xac_telemetry() {
+    fn test_afhds2a_extended_0xac_telemetry_and_cat01() {
         crate::time::set_millis(9000);
         let mut radio = Afhds2a::new(0x1234_5678);
         radio.rx_id = 0x9ABC_DEF0;
 
         let mut rx_buf = [0xFFu8; RX_PACKET_SIZE];
-        rx_buf[0] = 0xAC; // Extended 32-bit sensor telemetry frame
+        rx_buf[0] = 0xAC; // Variable-length extended sensor telemetry frame [id, inst, size, payload...]
         rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
         rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
 
-        // Slot 0 (bytes 9..15): 0xF9 32-bit altitude = +12345 cm (123.4 m -> alt_dm=1234, alt_m=123)
+        // Slot 0 (bytes 9..16): 0xF9 4-byte altitude = +12345 cm (123.4 m -> alt_dm=1234, alt_m=123)
         rx_buf[9] = 0xF9;
         rx_buf[10] = 0x01;
-        rx_buf[11..15].copy_from_slice(&12345i32.to_le_bytes());
+        rx_buf[11] = 4;
+        rx_buf[12..16].copy_from_slice(&12345i32.to_le_bytes());
 
-        // Slot 1 (bytes 15..21): 0x00 RX voltage = 512 (5.12 V -> 5120 mV)
-        rx_buf[15] = 0x00;
+        // Slot 1 (bytes 16..21): 0x00 2-byte RX voltage = 512 (5.12 V -> 5120 mV)
         rx_buf[16] = 0x00;
-        rx_buf[17..21].copy_from_slice(&512u32.to_le_bytes());
+        rx_buf[17] = 0x00;
+        rx_buf[18] = 2;
+        rx_buf[19..21].copy_from_slice(&512u16.to_le_bytes());
 
-        // Slot 2 (bytes 21..27): 0x02 RPM = 12000
+        // Slot 2 (bytes 21..26): 0x02 2-byte RPM = 12000
         rx_buf[21] = 0x02;
         rx_buf[22] = 0x01;
-        rx_buf[23..27].copy_from_slice(&12000u32.to_le_bytes());
+        rx_buf[23] = 2;
+        rx_buf[24..26].copy_from_slice(&12000u16.to_le_bytes());
 
         radio.process_rx_packet(&rx_buf);
         assert!(radio.telemetry.connected);
@@ -1147,6 +1357,86 @@ mod tests {
         assert_eq!(radio.telemetry.alt_m, 123);
         assert_eq!(radio.telemetry.rx_voltage_mv, 5120);
         assert_eq!(radio.telemetry.rpm, 12000);
+
+        // FS-CAT01 0x41 4-byte packed pressure + temp: baseline 101325 Pa @ 22.5 C (625)
+        let mut cat_buf = [0xFFu8; RX_PACKET_SIZE];
+        cat_buf[0] = 0xAC;
+        cat_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
+        cat_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
+        cat_buf[9] = 0x41;
+        cat_buf[10] = 0x01;
+        cat_buf[11] = 4;
+        let packed_ground: u32 = (625u32 << 19) | 101_325u32;
+        cat_buf[12..16].copy_from_slice(&packed_ground.to_le_bytes());
+        radio.process_rx_packet(&cat_buf);
+        assert_eq!(radio.telemetry.alt_m, 0);
+        assert_eq!(radio.telemetry.temp_c_x10, 225);
+
+        // Climb to ~100 m ISA pressure (100129 Pa)
+        let packed_climb: u32 = (625u32 << 19) | 100_129u32;
+        cat_buf[12..16].copy_from_slice(&packed_climb.to_le_bytes());
+        radio.process_rx_packet(&cat_buf);
+        assert!(
+            (99..=101).contains(&radio.telemetry.alt_m),
+            "expected ~100m relative alt, got {}",
+            radio.telemetry.alt_m
+        );
+    }
+
+    #[test]
+    fn test_afhds2a_ia10b_lqi_does_not_oscillate_between_frames() {
+        let mut radio = Afhds2a::new(0x1234_5678);
+        radio.rx_id = 0x9ABC_DEF0;
+
+        // Frame 1: contains 0xFE RX_ERR_RATE = 4 -> LQI = 96%
+        crate::time::set_millis(5000);
+        let mut rx1 = [0xFFu8; RX_PACKET_SIZE];
+        rx1[0] = 0xAA;
+        rx1[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
+        rx1[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
+        rx1[9] = 0xFE;
+        rx1[10] = 0x00;
+        rx1[11] = 4;
+        rx1[12] = 0;
+        radio.process_rx_packet(&rx1);
+        assert_eq!(radio.telemetry.rssi, 96);
+
+        // Frame 2 (50 ms later): i-BUS sensor frame WITHOUT 0xFE (like iA10B cycling pages)
+        crate::time::set_millis(5050);
+        let mut rx2 = [0xFFu8; RX_PACKET_SIZE];
+        rx2[0] = 0xAA;
+        rx2[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
+        rx2[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
+        rx2[9] = 0x00;
+        rx2[10] = 0x00;
+        rx2[11..13].copy_from_slice(&505u16.to_le_bytes());
+        radio.process_rx_packet(&rx2);
+        // Must hold stable LQI 96 instead of bouncing to raw A7105 RSSI
+        assert_eq!(radio.telemetry.rssi, 96);
+        assert_eq!(radio.telemetry.rx_voltage_mv, 5050);
+    }
+
+    #[test]
+    fn test_afhds2a_one_way_bind_and_wildcard_rx_id() {
+        let mut radio = Afhds2a::new(0x1234_5678);
+        radio.set_one_way(true);
+        assert_eq!(radio.rx_id, 0xFFFF_FFFF);
+
+        radio.set_bind_mode(true);
+        assert_eq!(radio.mode, RadioMode::Binding);
+        for _ in 0..Afhds2a::ONE_WAY_BIND_PACKETS {
+            radio.on_timer_tick();
+            radio.on_gio2_event();
+        }
+        assert_eq!(radio.mode, RadioMode::Normal);
+        assert_eq!(radio.rx_id, 0xFFFF_FFFF);
+        assert!(radio.bind_done);
+
+        // Stick packets must carry wildcard rx_id = 0xFFFF_FFFF
+        let mut pkt = [0u8; TX_PACKET_SIZE];
+        radio.build_stick_packet(&mut pkt);
+        assert_eq!(pkt[0], PACKET_STICKS);
+        assert_eq!(&pkt[5..9], &[0xFF, 0xFF, 0xFF, 0xFF]);
     }
 
     #[test]
@@ -1180,30 +1470,30 @@ mod tests {
         let mut radio = Afhds2a::new(0x1234_5678);
         radio.rx_id = 0x9ABC_DEF0;
 
-        let mut rx_buf = [0u8; RX_PACKET_SIZE];
+        let mut rx_buf = [0xFFu8; RX_PACKET_SIZE];
         rx_buf[0] = 0xAA;
         rx_buf[1..5].copy_from_slice(&radio.tx_id.to_le_bytes());
         rx_buf[5..9].copy_from_slice(&radio.rx_id.to_le_bytes());
 
-        // 0x05 Current: 1234 (12.34 A -> 12340 mA)
-        rx_buf[10] = 0x05;
-        rx_buf[11] = 0x01;
-        rx_buf[12..14].copy_from_slice(&1234u16.to_le_bytes());
+        // 0x05 Current at byte 9: 1234 (12.34 A -> 12340 mA)
+        rx_buf[9] = 0x05;
+        rx_buf[10] = 0x01;
+        rx_buf[11..13].copy_from_slice(&1234u16.to_le_bytes());
 
-        // 0x06 Capacity: 850 mAh
-        rx_buf[14] = 0x06;
-        rx_buf[15] = 0x01;
-        rx_buf[16..18].copy_from_slice(&850u16.to_le_bytes());
+        // 0x06 Capacity at byte 13: 850 mAh
+        rx_buf[13] = 0x06;
+        rx_buf[14] = 0x01;
+        rx_buf[15..17].copy_from_slice(&850u16.to_le_bytes());
 
-        // 0x0B GPS Status: fix=3 (lo), sats=11 (hi) -> 0x0B03
-        rx_buf[18] = 0x0B;
-        rx_buf[19] = 0x01;
-        rx_buf[20..22].copy_from_slice(&0x0B03u16.to_le_bytes());
+        // 0x0B GPS Status at byte 17: fix=3 (lo), sats=11 (hi) -> 0x0B03
+        rx_buf[17] = 0x0B;
+        rx_buf[18] = 0x01;
+        rx_buf[19..21].copy_from_slice(&0x0B03u16.to_le_bytes());
 
-        // 0x13 Ground speed: 1000 cm/s (10 m/s = 36.0 km/h -> 360 in 0.1 km/h)
-        rx_buf[22] = 0x13;
-        rx_buf[23] = 0x01;
-        rx_buf[24..26].copy_from_slice(&1000u16.to_le_bytes());
+        // 0x13 Ground speed at byte 21: 1000 cm/s (10 m/s = 36.0 km/h -> 360 in 0.1 km/h)
+        rx_buf[21] = 0x13;
+        rx_buf[22] = 0x01;
+        rx_buf[23..25].copy_from_slice(&1000u16.to_le_bytes());
 
         radio.process_rx_packet(&rx_buf);
         assert_eq!(radio.telemetry.current_ma, 12340);
