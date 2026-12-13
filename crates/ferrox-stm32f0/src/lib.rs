@@ -154,8 +154,64 @@ fn detect_evolution() -> bool {
             .modify(|r, w| w.bits(r.bits() | (1 << 17) | (1 << 18) | (1 << 21)));
         let _ = rcc.ahbenr.read().bits();
 
+        // Configure PB14 (dual power buttons, Active LOW) as input with pull-up BEFORE
+        // latching PB15 HIGH. Do NOT clear RCC_CSR here so check_and_clear_reset_flags()
+        // still observes warm-reset flags later in runtime::run().
+        gpiob.moder.modify(|r, w| w.bits(r.bits() & !(0b11 << 28)));
+        gpiob
+            .pupdr
+            .modify(|r, w| w.bits((r.bits() & !(0b11 << 28)) | (0b01 << 28)));
+
+        let csr = rcc.csr.read();
+        let was_warm_reset = csr.iwdgrstf().bit_is_set()
+            || csr.wwdgrstf().bit_is_set()
+            || csr.sftrstf().bit_is_set();
+
+        if !was_warm_reset {
+            // Sample PB14 over ~2 ms (5 x 400 us @ 8 MHz HSI) to tolerate switch bounce.
+            let mut power_btn_seen = false;
+            for _ in 0..5 {
+                cortex_m::asm::delay(3_200);
+                if (gpiob.idr.read().bits() & (1 << 14)) == 0 {
+                    power_btn_seen = true;
+                    break;
+                }
+            }
+
+            if !power_btn_seen {
+                // Cold boot with power buttons NOT pressed: USB 5V woke the MCU (e.g., Turnigy
+                // Evolution plugged into a USB charger while OFF). Keep PB15 explicitly LOW and
+                // divide HCLK by 64 (125 kHz HSI, < 1.5 mA) so the internal 1S LiPo charger can
+                // reach full 4.20 V termination instead of stalling under TX/backlight load.
+                gpiob.bsrr.write(|w| w.br15().set_bit());
+                gpiob
+                    .moder
+                    .modify(|r, w| w.bits((r.bits() & !(0b11 << 30)) | (0b01 << 30)));
+                rcc.cfgr
+                    .modify(|r, w| w.bits((r.bits() & !0xF0) | (0b1100 << 4)));
+
+                // Wait until the user holds the dual power buttons (~250 ms) to power ON.
+                // If USB is unplugged during charging, power drops cleanly with PB15 LOW.
+                let mut hold_ticks = 0u8;
+                loop {
+                    cortex_m::asm::delay(1_250); // ~10 ms @ 125 kHz
+                    if (gpiob.idr.read().bits() & (1 << 14)) == 0 {
+                        hold_ticks = hold_ticks.saturating_add(1);
+                        if hold_ticks >= 25 {
+                            break;
+                        }
+                    } else {
+                        hold_ticks = 0;
+                    }
+                }
+
+                // Restore HCLK = SYSCLK / 1 (8 MHz HSI) before continuing normal boot.
+                rcc.cfgr.modify(|r, w| w.bits(r.bits() & !0xF0));
+            }
+        }
+
         // Latch PB15 soft-power HIGH immediately before the multi-ms probe so warm resets
-        // cannot drop board power while PA7/PB1 settle.
+        // and short button presses cannot drop board power while PA7/PB1 settle.
         gpiob.bsrr.write(|w| w.bs15().set_bit());
         gpiob
             .moder

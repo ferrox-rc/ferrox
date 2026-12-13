@@ -106,7 +106,32 @@ pub fn init_system_clock() {
                     timeout -= 1;
                 }
 
-                // 9. Select PLL (48 MHz) as USB clock source (USBSW = 1 in RCC_CFGR3 bit 7)
+                #[cfg(feature = "apm32")]
+                {
+                    // 9. Select PLL (48 MHz) as USB clock source (USBSW = 1 in RCC_CFGR3 bit 7)
+                    rcc.cfgr3.modify(|_, w| w.usbsw().pllclk());
+                }
+            }
+        }
+
+        // 9. On STM32F072, enable dedicated HSI48 + Clock Recovery System (CRS) locked to USB
+        // SOF frames (matching STM32 ROM DFU) so USB Full-Speed timing is immune to HSE crystal
+        // tolerance or startup variations. Fall back to PLLCLK only if HSI48 fails to lock.
+        #[cfg(not(feature = "apm32"))]
+        {
+            rcc.cr2.modify(|_, w| w.hsi48on().set_bit());
+            let mut hsi48_timeout = 100_000u32;
+            while rcc.cr2.read().hsi48rdy().bit_is_clear() && hsi48_timeout > 0 {
+                hsi48_timeout -= 1;
+            }
+            if hsi48_timeout > 0 {
+                rcc.apb1enr.modify(|_, w| w.crsen().set_bit());
+                let _ = rcc.apb1enr.read().bits(); // ES0260 clock read-back
+                let crs = &*pac::CRS::ptr();
+                crs.cr
+                    .modify(|_, w| w.autotrimen().set_bit().cen().set_bit());
+                rcc.cfgr3.modify(|_, w| w.usbsw().hsi48());
+            } else {
                 rcc.cfgr3.modify(|_, w| w.usbsw().pllclk());
             }
         }
@@ -160,7 +185,7 @@ unsafe fn rcc_deinit() {
     // Reset CFGR
     rcc.cfgr.write(|w| w.bits(0x0000_0000));
 
-    // Reset HSEON, CSSON, PLLON
+    // Reset HSEON, CSSON, PLLON, and HSI48ON
     rcc.cr.modify(|_, w| {
         w.hseon()
             .clear_bit()
@@ -169,6 +194,8 @@ unsafe fn rcc_deinit() {
             .pllon()
             .clear_bit()
     });
+    #[cfg(not(feature = "apm32"))]
+    rcc.cr2.modify(|_, w| w.hsi48on().clear_bit());
 
     // Reset CIR interrupts
     rcc.cir.write(|w| w.bits(0x0000_0000));
