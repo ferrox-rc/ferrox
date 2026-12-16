@@ -231,6 +231,12 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
                     widgets::draw_footer(lcd, "[ESC] Up");
                 }
             } else {
+                if ctrl.selected_item >= count {
+                    ctrl.selected_item = count.saturating_sub(1);
+                }
+                if ctrl.scroll_offset > ctrl.selected_item {
+                    ctrl.scroll_offset = ctrl.selected_item;
+                }
                 let in_confirm = matches!(
                     engine.active_cmd,
                     crsf::ActiveCommandState::WaitingConfirm { .. }
@@ -245,18 +251,12 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
 
                         if p_type == crsf::protocol::CRSF_TYPE_SELECT {
                             if keys.up {
-                                if ctrl.sub_idx > 0 {
-                                    ctrl.sub_idx -= 1;
-                                } else {
-                                    ctrl.sub_idx = p.max_value as usize;
-                                }
+                                ctrl.sub_idx =
+                                    p.step_select_index(&engine.string_pool, ctrl.sub_idx, false);
                                 buzzer.click();
                             } else if keys.down {
-                                if ctrl.sub_idx < p.max_value as usize {
-                                    ctrl.sub_idx += 1;
-                                } else {
-                                    ctrl.sub_idx = 0;
-                                }
+                                ctrl.sub_idx =
+                                    p.step_select_index(&engine.string_pool, ctrl.sub_idx, true);
                                 buzzer.click();
                             } else if keys.ok {
                                 // Commit change: transmit write frame to module & exit edit mode

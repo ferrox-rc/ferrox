@@ -63,6 +63,12 @@ pub fn update_radio_setup(
                 }
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::BeepVolume => {
+                storage.radio.cycle_beep_volume();
+                buzzer.set_volume(storage.radio.beep_volume_pct());
+                buzzer.click();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::ToneStyle => {
                 storage.radio.tone_style = if storage.radio.tone_style == 0 { 1 } else { 0 };
                 buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
@@ -244,6 +250,11 @@ fn render_radio_setup_item(
                 "MUTED"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Beeper:", Some(beeper_str));
+        }
+        RadioSetupItem::BeepVolume => {
+            let mut v_buf = [0u8; 4];
+            let v_str = format_pct_3(storage.radio.beep_volume_pct(), &mut v_buf);
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Beep Vol:", Some(v_str));
         }
         RadioSetupItem::ToneStyle => {
             let tone_str = if storage.radio.tone_style != 0 {
@@ -1148,7 +1159,7 @@ pub fn update_rx_setup(
         #[cfg(feature = "rf-afhds2a")]
         RfProtocol::Afhds2a => 8,
         #[cfg(feature = "rf-crsf")]
-        RfProtocol::Crsf => 5 + ext_off,
+        RfProtocol::Crsf => 6 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
@@ -1294,6 +1305,10 @@ pub fn update_rx_setup(
                                 storage::save_active_model(storage);
                             }
                             5 => {
+                                ctrl.editing = true;
+                                buzzer.click();
+                            }
+                            6 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1322,6 +1337,10 @@ pub fn update_rx_setup(
                                 storage::save_active_model(storage);
                             }
                             4 => {
+                                ctrl.editing = true;
+                                buzzer.click();
+                            }
+                            5 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1496,6 +1515,16 @@ pub fn update_rx_setup(
                     buzzer.play_tone(2200, 30);
                 }
             }
+            idx if current_proto == RfProtocol::Crsf && idx == 4 + ext_off => {
+                let cur = storage.active_model.crsf_rx_num();
+                if keys.up {
+                    storage.active_model.set_crsf_rx_num((cur + 1) & 0x3F);
+                    buzzer.play_tone(2200, 30);
+                } else if keys.down {
+                    storage.active_model.set_crsf_rx_num(cur.wrapping_sub(1) & 0x3F);
+                    buzzer.play_tone(2200, 30);
+                }
+            }
             idx if is_mpm_family && mpm_row_at(idx) == Some(MpmRow::Mode) => {
                 #[cfg(feature = "rf-mpm")]
                 if current_proto == RfProtocol::Mpm {
@@ -1637,7 +1666,9 @@ pub fn update_rx_setup(
                 || (has_ext_bay && (ctrl.selected_item == 3 || ctrl.selected_item == 4))
             {
                 "[OK] Toggle Mode  [ESC] Exit"
-            } else if (!has_ext_bay && ctrl.selected_item == 4) || (has_ext_bay && ctrl.selected_item == 5) {
+            } else if (!has_ext_bay && ctrl.selected_item == 5)
+                || (has_ext_bay && ctrl.selected_item == 6)
+            {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
@@ -2292,6 +2323,22 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Arm Mode:", Some(arm_val));
             }
             5 => {
+                let rx_num = storage.active_model.crsf_rx_num();
+                let mut buf = [0u8; 4];
+                let val_str = if editing && is_sel {
+                    buf[0] = b'[';
+                    buf[1] = b'0' + (rx_num / 10);
+                    buf[2] = b'0' + (rx_num % 10);
+                    buf[3] = b']';
+                    ascii_as_str(&buf)
+                } else {
+                    buf[0] = b'0' + (rx_num / 10);
+                    buf[1] = b'0' + (rx_num % 10);
+                    ascii_as_str(&buf[..2])
+                };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
+            }
+            6 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}
@@ -2334,6 +2381,22 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Arm Mode:", Some(arm_val));
             }
             4 => {
+                let rx_num = storage.active_model.crsf_rx_num();
+                let mut buf = [0u8; 4];
+                let val_str = if editing && is_sel {
+                    buf[0] = b'[';
+                    buf[1] = b'0' + (rx_num / 10);
+                    buf[2] = b'0' + (rx_num % 10);
+                    buf[3] = b']';
+                    ascii_as_str(&buf)
+                } else {
+                    buf[0] = b'0' + (rx_num / 10);
+                    buf[1] = b'0' + (rx_num % 10);
+                    ascii_as_str(&buf[..2])
+                };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
+            }
+            5 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}

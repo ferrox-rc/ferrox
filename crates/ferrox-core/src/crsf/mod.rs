@@ -24,6 +24,7 @@ static mut SYNC_OFFSET_US: i32 = 0;
 static mut LAST_SYNC_MS: u32 = 0;
 static mut TX_ACCUM_US: i32 = 0;
 static mut LAST_SENT_MODEL_ID: u8 = 0xFF;
+static mut MODEL_ID_SYNCED_ON_LINK: bool = false;
 static mut RX_BUF: [u8; 64] = [0; 64];
 static mut RX_LEN: usize = 0;
 static mut LAST_RX_BYTE_MS: u32 = 0;
@@ -58,6 +59,7 @@ pub fn set_enabled(enabled: bool, baud_idx: u8, half_duplex: bool) {
                 LAST_SYNC_MS = 0;
                 TX_ACCUM_US = 0;
                 LAST_SENT_MODEL_ID = 0xFF;
+                MODEL_ID_SYNCED_ON_LINK = false;
             }
         }
     }
@@ -112,6 +114,7 @@ pub fn update_channels(
             SYNC_INTERVAL_US = 10_000;
             SYNC_OFFSET_US = 0;
             LAST_SYNC_MS = 0;
+            MODEL_ID_SYNCED_ON_LINK = false;
         }
 
         let dt_ms = now_ms.wrapping_sub(LAST_TX_MS).min(50);
@@ -397,6 +400,31 @@ impl Parameter {
         self.option_str_for_val(pool, self.value as u8, buf)
     }
 
+    /// Step a SELECT index (`0..=max_value`) forward (`forward = true`) or backward,
+    /// skipping empty `;` placeholder options that ExpressLRS sends for unavailable rates.
+    pub fn step_select_index(&self, pool: &[u8], cur: usize, forward: bool) -> usize {
+        let max = self.max_value.max(0) as usize;
+        if max == 0 {
+            return 0;
+        }
+        let count = max + 1;
+        let mut idx = cur.min(max);
+        let mut buf = [0u8; 24];
+        for _ in 0..count {
+            idx = if forward {
+                if idx < max { idx + 1 } else { 0 }
+            } else if idx > 0 {
+                idx - 1
+            } else {
+                max
+            };
+            if !self.option_str_for_val(pool, idx as u8, &mut buf).is_empty() {
+                return idx;
+            }
+        }
+        idx
+    }
+
     /// Extract info / string text from string pool.
     pub fn info_str<'a>(&'a self, pool: &'a [u8]) -> &'a str {
         if self.options_len == 0 {
@@ -490,6 +518,9 @@ pub struct CrsfConfigEngine {
     /// Live feedback or confirmation string sent by device for active command.
     pub cmd_info: [u8; 24],
     pub cmd_info_len: u8,
+    /// Scheduled timestamp (`!= 0`) to reload the current folder after a parameter write
+    /// so dynamic ELRS/GemX menus refresh updated option lists and hidden flags.
+    pub reload_pending_ms: u32,
 }
 
 impl Default for CrsfConfigEngine {
@@ -529,6 +560,7 @@ impl CrsfConfigEngine {
             has_root_folder: false,
             cmd_info: [0; 24],
             cmd_info_len: 0,
+            reload_pending_ms: 0,
         }
     }
 
@@ -619,7 +651,16 @@ pub fn poll_telemetry(now_ms: u32) {
                             let frame_type = frame[2];
                             match frame_type {
                                 protocol::CRSF_FRAMETYPE_ELRS_STATUS => {
-                                    // TX-module status heartbeat; does not indicate an active RX link.
+                                    // TX-module status heartbeat; confirm Model Match ID once module is alive.
+                                    if !MODEL_ID_SYNCED_ON_LINK && LAST_SENT_MODEL_ID != 0xFF {
+                                        MODEL_ID_SYNCED_ON_LINK = true;
+                                        let mut mframe = [0u8; protocol::CRSF_MODEL_ID_FRAME_SIZE];
+                                        let mlen = protocol::build_model_id_frame(
+                                            LAST_SENT_MODEL_ID,
+                                            &mut mframe,
+                                        );
+                                        uart::write_bytes(&mframe[..mlen]);
+                                    }
                                 }
                                 protocol::CRSF_FRAMETYPE_RADIO_ID => {
                                     if let Some((interval_us, offset_us)) =
@@ -628,6 +669,16 @@ pub fn poll_telemetry(now_ms: u32) {
                                         SYNC_INTERVAL_US = interval_us.clamp(1_000, 50_000);
                                         SYNC_OFFSET_US = offset_us.clamp(-5_000, 5_000);
                                         LAST_SYNC_MS = now_ms.max(1);
+                                        if !MODEL_ID_SYNCED_ON_LINK && LAST_SENT_MODEL_ID != 0xFF {
+                                            MODEL_ID_SYNCED_ON_LINK = true;
+                                            let mut mframe =
+                                                [0u8; protocol::CRSF_MODEL_ID_FRAME_SIZE];
+                                            let mlen = protocol::build_model_id_frame(
+                                                LAST_SENT_MODEL_ID,
+                                                &mut mframe,
+                                            );
+                                            uart::write_bytes(&mframe[..mlen]);
+                                        }
                                     }
                                 }
                                 protocol::CRSF_FRAMETYPE_DEVICE_INFO => {
@@ -989,6 +1040,7 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
         let mut found = false;
         for p in &mut CONFIG_ENGINE.params[..CONFIG_ENGINE.params_len] {
             if p.id == param_id {
+                p.param_type = raw_type;
                 p.value = val;
                 p.min_value = min_val;
                 p.max_value = max_val;
@@ -999,7 +1051,8 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
             }
         }
         if found {
-            if (p_type == protocol::CRSF_TYPE_INFO
+            if (p_type == protocol::CRSF_TYPE_SELECT
+                || p_type == protocol::CRSF_TYPE_INFO
                 || p_type == protocol::CRSF_TYPE_STRING
                 || p_type == protocol::CRSF_TYPE_UINT8
                 || p_type == protocol::CRSF_TYPE_INT8
@@ -1012,12 +1065,36 @@ unsafe fn parse_and_store_parameter(chunk: &[u8], param_id: u8, now_ms: u32) {
                     if p.id == param_id {
                         let offset = p.options_offset as usize;
                         let max_len = p.options_len as usize;
-                        let copy_len = opt_slice_len.min(max_len);
-                        if copy_len > 0 && offset + copy_len <= CONFIG_ENGINE.string_pool.len() {
-                            CONFIG_ENGINE.string_pool[offset..offset + copy_len].copy_from_slice(
-                                &chunk[opt_slice_start..opt_slice_start + copy_len],
-                            );
-                            p.options_len = copy_len as u16;
+                        if opt_slice_len <= max_len
+                            && offset + opt_slice_len <= CONFIG_ENGINE.string_pool.len()
+                        {
+                            CONFIG_ENGINE.string_pool[offset..offset + opt_slice_len]
+                                .copy_from_slice(
+                                    &chunk[opt_slice_start..opt_slice_start + opt_slice_len],
+                                );
+                            p.options_len = opt_slice_len as u16;
+                        } else if CONFIG_ENGINE.string_pool_len + opt_slice_len
+                            <= CONFIG_ENGINE.string_pool.len()
+                        {
+                            let new_off = CONFIG_ENGINE.string_pool_len;
+                            CONFIG_ENGINE.string_pool[new_off..new_off + opt_slice_len]
+                                .copy_from_slice(
+                                    &chunk[opt_slice_start..opt_slice_start + opt_slice_len],
+                                );
+                            p.options_offset = new_off as u16;
+                            p.options_len = opt_slice_len as u16;
+                            CONFIG_ENGINE.string_pool_len += opt_slice_len;
+                        } else {
+                            let copy_len = opt_slice_len.min(max_len);
+                            if copy_len > 0
+                                && offset + copy_len <= CONFIG_ENGINE.string_pool.len()
+                            {
+                                CONFIG_ENGINE.string_pool[offset..offset + copy_len]
+                                    .copy_from_slice(
+                                        &chunk[opt_slice_start..opt_slice_start + copy_len],
+                                    );
+                                p.options_len = copy_len as u16;
+                            }
                         }
                         break;
                     }
@@ -1170,6 +1247,16 @@ unsafe fn handle_param_entry_frame(payload: &[u8], now_ms: u32) {
 }
 
 unsafe fn crsf_tick(now_ms: u32) {
+    // Trigger deferred current-folder reload after a parameter write (e.g. ELRS GemX RF Band change)
+    if CONFIG_ENGINE.reload_pending_ms != 0
+        && now_ms.wrapping_sub(CONFIG_ENGINE.reload_pending_ms) < 0x8000_0000
+    {
+        CONFIG_ENGINE.reload_pending_ms = 0;
+        if CONFIG_ENGINE.state == CrsfConfigState::Ready && CONFIG_ENGINE.param_count > 0 {
+            reload_current_folder(now_ms);
+        }
+    }
+
     match CONFIG_ENGINE.state {
         CrsfConfigState::Discovering => {
             if now_ms.wrapping_sub(CONFIG_ENGINE.last_req_ms) >= 1000 {
@@ -1318,7 +1405,49 @@ pub fn start_config() {
         CONFIG_ENGINE.active_cmd = ActiveCommandState::Idle;
         CONFIG_ENGINE.cmd_info = [0; 24];
         CONFIG_ENGINE.cmd_info_len = 0;
+        CONFIG_ENGINE.reload_pending_ms = 0;
         send_ping();
+    }
+}
+
+/// Reload all parameters belonging to `CONFIG_ENGINE.current_folder` in place so dynamic
+/// ELRS menus (e.g. GemX RF Band -> Packet Rate options & Antenna Mode visibility) refresh.
+unsafe fn reload_current_folder(now_ms: u32) {
+    let folder_id = CONFIG_ENGINE.current_folder;
+    CONFIG_ENGINE.params_len = 0;
+    CONFIG_ENGINE.string_pool_len = 0;
+    CONFIG_ENGINE.current_chunk = 0;
+    CONFIG_ENGINE.expect_chunks_remain = 0;
+    CONFIG_ENGINE.retry_count = 0;
+    CHUNK_LEN = 0;
+    CHUNK_PARAM_ID = 0;
+
+    let first_id = if folder_id == 0 && CONFIG_ENGINE.has_root_folder {
+        Some(0)
+    } else {
+        next_param_for_folder(
+            0,
+            folder_id,
+            CONFIG_ENGINE.param_count,
+            &CONFIG_ENGINE.parent_map,
+            CONFIG_ENGINE.has_root_folder,
+        )
+    };
+
+    if let Some(id) = first_id {
+        CONFIG_ENGINE.state = CrsfConfigState::LoadingParam(id);
+        CONFIG_ENGINE.folder_loading = true;
+        let timeout: u32 = if CONFIG_ENGINE.device_id == protocol::CRSF_ADDRESS_CRSF_RECEIVER {
+            1000
+        } else {
+            500
+        };
+        CONFIG_ENGINE.last_req_ms = now_ms;
+        CONFIG_ENGINE.next_req_ms = now_ms.wrapping_add(timeout);
+        send_param_read(CONFIG_ENGINE.device_id, id, 0);
+    } else {
+        CONFIG_ENGINE.state = CrsfConfigState::Ready;
+        CONFIG_ENGINE.folder_loading = false;
     }
 }
 
@@ -1354,6 +1483,7 @@ pub fn select_device(idx: usize) -> bool {
         CONFIG_ENGINE.active_cmd = ActiveCommandState::Idle;
         CONFIG_ENGINE.cmd_info = [0; 24];
         CONFIG_ENGINE.cmd_info_len = 0;
+        CONFIG_ENGINE.reload_pending_ms = 0;
         CONFIG_ENGINE.last_req_ms = now;
 
         if dev.param_count > 0 {
@@ -1406,6 +1536,7 @@ pub fn return_to_device_list() {
         CONFIG_ENGINE.active_cmd = ActiveCommandState::Idle;
         CONFIG_ENGINE.cmd_info = [0; 24];
         CONFIG_ENGINE.cmd_info_len = 0;
+        CONFIG_ENGINE.reload_pending_ms = 0;
         CONFIG_ENGINE.last_req_ms = now;
         CONFIG_ENGINE.next_req_ms = now.wrapping_add(1000);
         send_ping();
@@ -1433,6 +1564,7 @@ pub fn enter_folder(folder_id: u8, name: &str) {
         CONFIG_ENGINE.current_chunk = 0;
         CONFIG_ENGINE.expect_chunks_remain = 0;
         CONFIG_ENGINE.retry_count = 0;
+        CONFIG_ENGINE.reload_pending_ms = 0;
         CHUNK_LEN = 0;
         CHUNK_PARAM_ID = 0;
 
@@ -1477,6 +1609,7 @@ pub fn exit_current_folder() -> bool {
             CONFIG_ENGINE.current_chunk = 0;
             CONFIG_ENGINE.expect_chunks_remain = 0;
             CONFIG_ENGINE.retry_count = 0;
+            CONFIG_ENGINE.reload_pending_ms = 0;
             CHUNK_LEN = 0;
             CHUNK_PARAM_ID = 0;
 
@@ -1538,6 +1671,10 @@ pub fn set_param_value(param_idx: usize, value: i32) {
                     send_param_write_buf(CONFIG_ENGINE.device_id, p.id, &bytes);
                 }
                 _ => {}
+            }
+            if CONFIG_ENGINE.param_count > 0 {
+                let due = crate::time::millis().wrapping_add(80);
+                CONFIG_ENGINE.reload_pending_ms = if due == 0 { 1 } else { due };
             }
         }
     }
@@ -1642,6 +1779,10 @@ pub fn cycle_param(param_idx: usize) {
             if p.clean_type() == protocol::CRSF_TYPE_SELECT && p.max_value > 0 {
                 p.value = (p.value + 1) % (p.max_value + 1);
                 send_param_write(CONFIG_ENGINE.device_id, p.id, p.value as u8);
+                if CONFIG_ENGINE.param_count > 0 {
+                    let due = crate::time::millis().wrapping_add(80);
+                    CONFIG_ENGINE.reload_pending_ms = if due == 0 { 1 } else { due };
+                }
             }
         }
     }
@@ -1748,6 +1889,8 @@ mod tests {
             CRSF_ENABLED = true;
             CURRENT_BAUD = 0;
             LAST_TX_MS = 0;
+            LAST_SENT_MODEL_ID = 0xFF;
+            MODEL_ID_SYNCED_ON_LINK = false;
             RX_BUF = [0; 64];
             RX_LEN = 0;
             LAST_RX_BYTE_MS = 0;
@@ -4491,5 +4634,147 @@ mod tests {
         assert_eq!(tx2[0][5], 11);
         assert_eq!(&tx2[0][6..13], b"ferrox\0");
         assert_eq!(get_config_engine().params[1].info_str(&get_config_engine().string_pool), "ferrox");
+    }
+
+    #[test]
+    fn test_gemx_dynamic_folder_reload_and_hidden_param_refresh() {
+        reset_state();
+        set_millis(1000);
+        unsafe {
+            CONFIG_ENGINE.device_id = CRSF_ADDRESS_CRSF_TRANSMITTER;
+            CONFIG_ENGINE.state = CrsfConfigState::Ready;
+            CONFIG_ENGINE.param_count = 3;
+            CONFIG_ENGINE.has_root_folder = true;
+            CONFIG_ENGINE.parent_map[1] = 0;
+            CONFIG_ENGINE.parent_map[2] = 0;
+            CONFIG_ENGINE.parent_map[3] = 0;
+            // Initial 868 MHz state: Antenna Mode (id 3) is hidden (0x80 | SELECT)
+            add_test_param(1, 0, protocol::CRSF_TYPE_SELECT, "RF Band", 0, 1, "868MHz;2.4GHz");
+            add_test_param(2, 0, protocol::CRSF_TYPE_SELECT, "Packet Rate", 0, 1, "50Hz;100Hz");
+            add_test_param(
+                3,
+                0,
+                protocol::CRSF_TYPE_SELECT | 0x80,
+                "Antenna Mode",
+                0,
+                3,
+                "Ant 1;Ant 2;Gemini;Switch",
+            );
+        }
+
+        // Only 2 visible root parameters initially (Antenna Mode is hidden)
+        let mut indices = [0u8; MAX_FOLDER_ITEMS];
+        assert_eq!(get_folder_params(0, &mut indices), 2);
+
+        // User switches RF Band -> 2.4GHz (value = 1)
+        uart::mock::clear();
+        set_param_value(0, 1);
+        let tx_write = uart::mock::take_tx();
+        assert_eq!(tx_write.len(), 1);
+        assert_eq!(tx_write[0][2], protocol::CRSF_FRAMETYPE_PARAMETER_WRITE);
+        assert_eq!(tx_write[0][5], 1);
+        assert_eq!(tx_write[0][6], 1);
+        assert_ne!(get_config_engine().reload_pending_ms, 0);
+
+        // Advance 80 ms so deferred folder reload fires
+        set_millis(1080);
+        poll_telemetry(1080);
+        let tx_reload = uart::mock::take_tx();
+        assert_eq!(tx_reload.len(), 1, "Must re-read root folder after 80 ms");
+        assert_eq!(tx_reload[0][2], protocol::CRSF_FRAMETYPE_PARAMETER_READ);
+        assert_eq!(tx_reload[0][5], 0, "Starts from root folder param 0");
+
+        // Simulate module replying with refreshed 2.4 GHz options + unhidden Antenna Mode
+        let feed_param = |id: u8, payload: &[u8], now: u32| {
+            let mut frame = [0u8; 64];
+            frame[0] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+            frame[1] = (6 + payload.len()) as u8;
+            frame[2] = protocol::CRSF_FRAMETYPE_PARAMETER_SETTINGS_ENTRY;
+            frame[3] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+            frame[4] = CRSF_ADDRESS_CRSF_TRANSMITTER;
+            frame[5] = id;
+            frame[6] = 0; // chunks_remain
+            frame[7..7 + payload.len()].copy_from_slice(payload);
+            let total = 7 + payload.len();
+            frame[total] = protocol::crc8(&frame[2..total]);
+            uart::mock::push_rx_bytes(&frame[..total + 1]);
+            poll_telemetry(now);
+        };
+
+        // Param 0: root folder children [1, 2, 3, 0xFF]
+        feed_param(0, &[0, protocol::CRSF_TYPE_FOLDER, b'R', 0, 1, 2, 3, 0xFF], 1090);
+        // Param 1: RF Band = 2.4GHz
+        feed_param(
+            1,
+            b"\x00\x09RF Band\x00868MHz;2.4GHz\x00\x01",
+            1100,
+        );
+        // Param 2: Packet Rate now exposes 2.4 GHz rates including an empty slot
+        feed_param(
+            2,
+            b"\x00\x09Packet Rate\x00250Hz;;333Hz Full;500Hz\x00\x02",
+            1110,
+        );
+        // Param 3: Antenna Mode is now visible (bit 7 cleared!)
+        feed_param(
+            3,
+            b"\x00\x09Antenna Mode\x00Ant 1;Ant 2;Gemini;Switch\x00\x00",
+            1120,
+        );
+
+        let engine = get_config_engine();
+        assert_eq!(engine.state, CrsfConfigState::Ready);
+        assert_eq!(get_folder_params(0, &mut indices), 3, "Antenna Mode must now be visible");
+
+        let mut buf = [0u8; 24];
+        let rate = &engine.params[indices[1] as usize];
+        assert_eq!(rate.current_option_str(&engine.string_pool, &mut buf), "333Hz Full");
+        // Verify empty option at index 1 is skipped in both directions
+        assert_eq!(rate.step_select_index(&engine.string_pool, 0, true), 2);
+        assert_eq!(rate.step_select_index(&engine.string_pool, 2, false), 0);
+
+        let ant = &engine.params[indices[2] as usize];
+        assert_eq!(ant.name(&engine.string_pool), "Antenna Mode");
+        assert!(!ant.is_hidden());
+        assert_eq!(ant.current_option_str(&engine.string_pool, &mut buf), "Ant 1");
+    }
+
+    #[test]
+    fn test_crsf_model_id_resyncs_when_module_boots() {
+        reset_state();
+        set_enabled(true, 2, false);
+        uart::mock::clear();
+
+        // Sent at boot before module finishes initializing
+        send_model_id(12, false);
+        let tx1 = uart::mock::take_tx();
+        assert_eq!(tx1.len(), 1);
+        assert_eq!(tx1[0][7], 12);
+
+        // Module finishes booting and emits ELRS_STATUS (0x2E) -> auto re-sends MODEL_SELECT_ID
+        let mut status = [0u8; 11];
+        status[0] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+        status[1] = 9;
+        status[2] = protocol::CRSF_FRAMETYPE_ELRS_STATUS;
+        status[3] = CRSF_ADDRESS_RADIO_TRANSMITTER;
+        status[4] = CRSF_ADDRESS_CRSF_TRANSMITTER;
+        status[5] = 0; // bad pkts
+        status[6] = 0;
+        status[7] = 100; // good pkts
+        status[8] = 0; // flags
+        status[9] = 0; // msg NUL
+        status[10] = protocol::crc8(&status[2..10]);
+        uart::mock::push_rx_bytes(&status);
+        poll_telemetry(500);
+
+        let tx2 = uart::mock::take_tx();
+        assert_eq!(tx2.len(), 1, "Must re-send MODEL_SELECT_ID once ELRS module wakes up");
+        assert_eq!(tx2[0][2], protocol::CRSF_FRAMETYPE_COMMAND);
+        assert_eq!(tx2[0][7], 12);
+
+        // Subsequent ELRS_STATUS packets must NOT spam MODEL_SELECT_ID
+        uart::mock::push_rx_bytes(&status);
+        poll_telemetry(600);
+        assert!(uart::mock::take_tx().is_empty());
     }
 }

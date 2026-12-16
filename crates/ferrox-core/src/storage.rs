@@ -241,7 +241,8 @@ pub struct RadioConfig {
     pub unit_system: u8,           // 143: 0: Metric (m, km/h, C), 1: Imperial (ft, mph, F)
     pub aux_invert_mask: u16,      // 144..146: Bits 0..10 aux ADC, 11..14 SE..SH, 15 6-button array
     pub func_sw_mode: u8,          // 146: 0: 6-Pos Group, 1: Discrete Momentary, 2: Discrete 2-Pos Latch
-    pub _reserved: [u8; 13],       // 147..160: Zero-initialized tail for v1.x extensions
+    pub beep_volume: u8,           // 147: 0 = default (50%), 1..=10 = 10%..100%
+    pub _reserved: [u8; 12],       // 148..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -360,7 +361,8 @@ impl RadioConfig {
             unit_system: 0,
             aux_invert_mask: 0,
             func_sw_mode: 0,
-            _reserved: [0; 13],
+            beep_volume: 0,
+            _reserved: [0; 12],
         }
     }
 
@@ -422,6 +424,31 @@ impl RadioConfig {
     pub const VOICE_LANGS: [&'static str; 12] = [
         "en", "de", "fr", "nl", "es", "it", "pt", "cs", "pl", "ru", "zh", "ja",
     ];
+
+    /// Return buzzer / tone volume (`10..=100%`, default `50%`).
+    #[inline(always)]
+    pub const fn beep_volume_pct(&self) -> u8 {
+        match self.beep_volume {
+            0 => 50,
+            step @ 1..=10 => step * 10,
+            _ => 50,
+        }
+    }
+
+    /// Set buzzer / tone volume (`10..=100%` in 10% steps).
+    #[inline]
+    pub fn set_beep_volume_pct(&mut self, pct: u8) {
+        let step = (pct.clamp(10, 100) + 5) / 10;
+        self.beep_volume = step.clamp(1, 10);
+    }
+
+    /// Cycle buzzer / tone volume in 10% steps (`10% -> 20% -> ... -> 100% -> 10%`).
+    #[inline]
+    pub fn cycle_beep_volume(&mut self) {
+        let cur = self.beep_volume_pct();
+        let next = if cur >= 100 { 10 } else { (cur + 10).min(100) };
+        self.set_beep_volume_pct(next);
+    }
 
     /// Return WAV/PCM voice playback volume (`0..=100%`, default `80%`).
     #[inline(always)]
@@ -774,12 +801,13 @@ pub struct ModelConfig {
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
     pub multiswitch_labels: [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 32 B (preset label IDs)
 
-    // --- Reserved v1.x extension tail (106 B -> 102 B) ---
+    // --- Reserved v1.x extension tail (106 B -> 101 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
     pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
     pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
     pub afhds2a_one_way: u8, // 0: 2-Way (Telemetry), 1: 1-Way (FS-A3 / No Telemetry, rx_id=0xFFFFFFFF)
-    pub _reserved: [u8; 102],
+    pub crsf_rx_num: u8,     // 0..=63: CRSF / ExpressLRS Model Match ID (Receiver Number)
+    pub _reserved: [u8; 101],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -882,7 +910,8 @@ impl ModelConfig {
             rssi_warn_low: 0,
             rssi_warn_crit: 0,
             afhds2a_one_way: 0,
-            _reserved: [0; 102],
+            crsf_rx_num: (idx as u8) & 0x3F,
+            _reserved: [0; 101],
         }
     }
 
@@ -915,6 +944,18 @@ impl ModelConfig {
     #[inline(always)]
     pub fn set_mpm_rx_num(&mut self, rx_num: u8) {
         self.mpm_rx_num = (self.mpm_rx_num & 0xF0) | (rx_num & 0x0F);
+    }
+
+    /// Get CRSF / ExpressLRS Model Match Receiver Number (`0..=63`).
+    #[inline(always)]
+    pub const fn crsf_rx_num(&self) -> u8 {
+        self.crsf_rx_num & 0x3F
+    }
+
+    /// Set CRSF / ExpressLRS Model Match Receiver Number (`0..=63`).
+    #[inline(always)]
+    pub fn set_crsf_rx_num(&mut self, rx_num: u8) {
+        self.crsf_rx_num = rx_num & 0x3F;
     }
 
     /// Get FrSky D16 (`FrSkyX` / `FrSkyX2`) bind option (`0` = Ch1-8 Tel ON, `1` = Ch1-8 Tel OFF,
@@ -1640,6 +1681,9 @@ impl RadioStorage {
         if self.radio.voice_interval > 4 {
             self.radio.voice_interval = 0; // Default 15s voice callout interval
         }
+        if self.radio.beep_volume > 10 {
+            self.radio.beep_volume = 0; // Default 50% beep volume
+        }
 
         for stick in self.radio.sticks.iter_mut() {
             if stick.min >= stick.center
@@ -1708,6 +1752,7 @@ impl RadioStorage {
         if m.crsf_baud > 4 {
             m.crsf_baud = 2;
         }
+        m.crsf_rx_num &= 0x3F;
         if m.crsf_half_duplex > 1 {
             m.crsf_half_duplex = 0;
         }
@@ -2155,7 +2200,8 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
         dst.rssi_warn_crit = v2_bytes[v2_tail + 2];
     }
     dst.afhds2a_one_way = 0;
-    dst._reserved = [0u8; 102];
+    dst.crsf_rx_num = 0;
+    dst._reserved = [0u8; 101];
     dst
 }
 
@@ -3092,6 +3138,35 @@ mod tests {
         assert_eq!(migrated.rssi_warn_low, 42);
         assert_eq!(migrated.rssi_warn_crit, 33);
         assert_eq!(migrated.afhds2a_one_way, 0);
-        assert_eq!(migrated._reserved, [0u8; 102]);
+        assert_eq!(migrated.crsf_rx_num, 0);
+        assert_eq!(migrated._reserved, [0u8; 101]);
+    }
+
+    #[test]
+    fn test_beep_volume_and_crsf_rx_num_config() {
+        let mut storage = RadioStorage::default_factory();
+        // Default beep volume is 50% (stored as 0 for backwards compatibility)
+        assert_eq!(storage.radio.beep_volume, 0);
+        assert_eq!(storage.radio.beep_volume_pct(), 50);
+
+        storage.radio.cycle_beep_volume();
+        assert_eq!(storage.radio.beep_volume_pct(), 60);
+        storage.radio.set_beep_volume_pct(100);
+        assert_eq!(storage.radio.beep_volume_pct(), 100);
+        storage.radio.cycle_beep_volume();
+        assert_eq!(storage.radio.beep_volume_pct(), 10);
+
+        // Out-of-range beep_volume sanitizes back to default 50%
+        storage.radio.beep_volume = 99;
+        storage.active_model.crsf_rx_num = 0xFF;
+        storage.sanitize();
+        assert_eq!(storage.radio.beep_volume_pct(), 50);
+        assert_eq!(storage.active_model.crsf_rx_num(), 63);
+
+        // Model defaults initialize CRSF RX Num from slot index, and setter supports 0..=63
+        let m5 = ModelConfig::default_for_index(5);
+        assert_eq!(m5.crsf_rx_num(), 5);
+        storage.active_model.set_crsf_rx_num(12);
+        assert_eq!(storage.active_model.crsf_rx_num(), 12);
     }
 }

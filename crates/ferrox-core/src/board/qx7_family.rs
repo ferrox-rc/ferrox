@@ -370,6 +370,7 @@ macro_rules! impl_qx7_board_profile {
             const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
                 RadioSetupItem::ThrottleTrim,
                 RadioSetupItem::Beeper,
+                RadioSetupItem::BeepVolume,
                 RadioSetupItem::ToneStyle,
                 #[cfg(feature = "voice-audio")]
                 RadioSetupItem::VoiceVolume,

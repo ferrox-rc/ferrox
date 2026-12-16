@@ -192,6 +192,7 @@ impl MainMenuItem {
 pub enum RadioSetupItem {
     ThrottleTrim,
     Beeper,
+    BeepVolume,
     ToneStyle,
     VoiceVolume,
     VoiceInterval,

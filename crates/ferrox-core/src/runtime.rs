@@ -304,7 +304,7 @@ impl FlightPipeline {
             match proto {
                 #[cfg(feature = "rf-crsf")]
                 crate::board::RfProtocol::Crsf => {
-                    crsf::send_model_id(storage.radio.active_model, model_changed);
+                    crsf::send_model_id(active_model.crsf_rx_num(), model_changed);
                     let arm_mode_switch = active_model.crsf_arm_mode != 0;
                     crsf::update_channels(now, &rf_chs, arm_mode_switch, is_armed);
                     #[cfg(any(feature = "multiswitch", test))]
@@ -1623,6 +1623,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     buzzer.init();
     buzzer.enabled = storage.radio.audio_enabled != 0;
     buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
+    buzzer.set_volume(storage.radio.beep_volume_pct());
     #[cfg(feature = "voice-audio")]
     crate::audio::init();
 

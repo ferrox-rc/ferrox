@@ -67,7 +67,7 @@ pub fn create_i6x_context() -> ferrox_core::hal::PlatformContext {
     });
 
     static mut SYSTEM_DRIVER: Stm32f0SystemDriver = Stm32f0SystemDriver;
-    static mut BUZZER: Tim1Buzzer = Tim1Buzzer;
+    static mut BUZZER: Tim1Buzzer = Tim1Buzzer::new();
     static mut DISPLAY: St7567ParallelBus = St7567ParallelBus;
     static mut STORAGE: EepromI2cBus = EepromI2cBus;
     static mut TRAINER: Stm32f0TrainerDriver = Stm32f0TrainerDriver::new();
@@ -261,7 +261,7 @@ pub fn create_i6s_context() -> ferrox_core::hal::PlatformContext {
     ferrox_core::board::set_evolution_variant(evolution);
 
     static mut SYSTEM_DRIVER: Stm32f0SystemDriver = Stm32f0SystemDriver;
-    static mut BUZZER: Tim1Buzzer = Tim1Buzzer;
+    static mut BUZZER: Tim1Buzzer = Tim1Buzzer::new();
     static mut DISPLAY: St7567ParallelBus = St7567ParallelBus;
     static mut STORAGE: EepromI2cBus = EepromI2cBus;
     static mut TRAINER: Stm32f0TrainerDriver = Stm32f0TrainerDriver::new();

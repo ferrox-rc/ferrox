@@ -71,6 +71,7 @@ impl BoardProfile for I6sSpec {
     const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
         RadioSetupItem::ThrottleTrim,
         RadioSetupItem::Beeper,
+        RadioSetupItem::BeepVolume,
         RadioSetupItem::ToneStyle,
         RadioSetupItem::BacklightTimeout,
         RadioSetupItem::BacklightBrightness,

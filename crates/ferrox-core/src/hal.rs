@@ -14,6 +14,9 @@ pub trait ToneOutput {
     /// Turn off hardware audio generation.
     fn off(&mut self);
 
+    /// Set hardware tone volume percentage (`0..=100`, default `50`).
+    fn set_volume(&mut self, _volume_pct: u8) {}
+
     /// Periodic tick for drivers that manage amplifier warm-up or delayed auto-mute.
     fn tick(&mut self, _elapsed_ms: u16) {}
 
