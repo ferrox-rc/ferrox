@@ -238,11 +238,20 @@ pub fn update_diag_anas(
             if route.external_bay {
                 lcd.draw_str_4x6(2, 13, "TARGET: EXT", false);
                 lcd.draw_str_4x6(50, 13, bay, false);
-            } else {
+            } else if ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
                 lcd.draw_str_4x6(2, 13, "TARGET: INTERNAL (U1)", false);
+            } else {
+                lcd.draw_str_4x6(2, 13, "TARGET: INT", false);
+                lcd.draw_str_4x6(50, 13, bay, false);
             }
 
-            let bus_str = if !route.external_bay {
+            let bus_str = if !ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
+                match route.duplex {
+                    crate::hal::SerialDuplex::HalfDuplexSport => "BUS: AUX UART 1W HD",
+                    _ if route.tx_inverted => "BUS: AUX UART INV",
+                    _ => "BUS: AUX UART FULL-DUP",
+                }
+            } else if !route.external_bay {
                 "BUS: USART1 FULL-DUP"
             } else {
                 match route.duplex {
@@ -266,6 +275,7 @@ pub fn update_diag_anas(
                 3 => "921.6k",
                 4 => "1.87M",
                 5 => "100k",
+                7 => "125k",
                 _ => "400k",
             };
             let fmt_str = match route.framing {

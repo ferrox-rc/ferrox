@@ -1364,4 +1364,45 @@ mod tests {
         assert_eq!(ctrl.selected_item, 7);
         assert_eq!(ctrl.scroll_offset, 4);
     }
+
+    #[cfg(all(feature = "rf-dsm", feature = "rf-mpm"))]
+    #[test]
+    fn test_rx_setup_module_target_toggles_uart_inversion() {
+        let mut ctrl = MenuController::new();
+        let mut buzzer = Buzzer::new();
+        let mut lcd = St7567::new();
+        let mut storage = RadioStorage::default_factory();
+
+        let nav_ok = NavKeys {
+            ok: true,
+            cancel: false,
+            up: false,
+            down: false,
+            bind: false,
+            sw_change: None,
+            dr_change: None,
+            pot_change: None,
+        };
+
+        for proto in [crate::board::RfProtocol::Dsm, crate::board::RfProtocol::Mpm] {
+            storage.active_model.rf_protocol = proto as u8;
+            storage.active_model.set_rf_module_target(0);
+            ctrl.state = MenuState::RxSetup;
+            ctrl.selected_item = 1; // Module: Internal / Ext Bay (Inv)
+            ctrl.scroll_offset = 0;
+
+            let int_route = crate::uart::resolve_serial_route(proto, false, false, 2);
+            assert!(!int_route.tx_inverted);
+
+            // Toggle to External Bay (inverted UART on modded FS-i6X/FS-i6S)
+            screens::setup::update_rx_setup(&mut ctrl, &mut lcd, &nav_ok, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.rf_module_target(), 1);
+            let ext_route = crate::uart::resolve_serial_route(proto, true, false, 2);
+            assert!(ext_route.tx_inverted);
+
+            // Toggle back to Internal (non-inverted UART)
+            screens::setup::update_rx_setup(&mut ctrl, &mut lcd, &nav_ok, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.rf_module_target(), 0);
+        }
+    }
 }

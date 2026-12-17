@@ -87,6 +87,8 @@ pub fn render(
         lcd.draw_str_4x6(72, 3, "BIND", false);
     } else if usb::is_sim_mode() {
         lcd.draw_str_4x6(72, 3, "U:SIM", false);
+    } else if storage.radio.is_ppm_out_enabled() {
+        lcd.draw_str_4x6(72, 3, "PPM", false);
     } else if telem.connected {
         let r = telem.rssi.min(100);
         if is_crsf {

@@ -145,6 +145,8 @@ impl BoardProfile for I6xSpec {
         RfProtocol::Cc2500,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm,
+        #[cfg(feature = "rf-mpm")]
+        RfProtocol::Mpm,
     ];
     const DEFAULT_PROTOCOL: RfProtocol = RfProtocol::Afhds2a;
     const HAS_INTERNAL_AFHDS2A: bool = true;
