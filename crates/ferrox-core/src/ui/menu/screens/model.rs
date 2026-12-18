@@ -59,7 +59,8 @@ pub fn update_select(
         trims.values.throttle = storage.active_model.trims[2];
         trims.values.yaw = storage.active_model.trims[3];
 
-        // Update RF driver receiver ID, RF power, and receiver settings
+        // Update RF driver receiver ID, 1-way mode, RF power, and receiver settings
+        rf::set_one_way(storage.active_model.afhds2a_one_way != 0);
         rf::set_rx_id(storage.active_model.rx_id);
         rf::set_rf_power(storage.active_model.rf_power);
         rf::set_rx_settings(
@@ -182,7 +183,9 @@ fn switch_mode_label(val: u8, one_label: &'static str) -> &'static str {
     match val {
         0 => "OFF",
         1 => one_label,
-        s if s <= 45 => crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize],
+        s if (s as usize) <= crate::ui::format::SWITCH_COND_NAMES.len() => {
+            crate::ui::format::SWITCH_COND_NAMES[(s - 1) as usize]
+        }
         _ => "OFF",
     }
 }

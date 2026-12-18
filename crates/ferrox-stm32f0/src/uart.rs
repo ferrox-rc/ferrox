@@ -3,8 +3,21 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(feature = "usb-passthrough")]
 use ferrox_core::hal::SerialFraming;
-use ferrox_core::hal::SerialPort;
+use ferrox_core::hal::{SerialDuplex, SerialPort, SerialRouteConfig};
 use stm32f0xx_hal::pac::{self, interrupt};
+
+/// RM0091 §27.8.2 (`USART_CR2`): 2 stop bits (`STOP[1:0] = 10` at bits 13:12),
+/// plus hardware RX/TX pin inversion (`RXINV` bit 16, `TXINV` bit 17; written while `UE = 0`).
+#[inline(always)]
+const fn f0_cr2_bits(baud_idx: u8, inverted: bool) -> u32 {
+    let stop_bits = if baud_idx == 5 { 2u32 << 12 } else { 0u32 };
+    let inv_bits = if inverted {
+        (1u32 << 16) | (1u32 << 17)
+    } else {
+        0u32
+    };
+    stop_bits | inv_bits
+}
 
 #[inline(always)]
 #[cfg(feature = "usb-passthrough")]
@@ -33,7 +46,7 @@ static I6X_TX_BUSY: AtomicBool = AtomicBool::new(false);
 static I6S_RX_TAIL: AtomicUsize = AtomicUsize::new(0);
 static I6S_TX_BUSY: AtomicBool = AtomicBool::new(false);
 
-/// USART2 CRSF driver for FlySky FS-i6X (PD5 TX / PA15 RX, PC13 Power).
+/// USART2 CRSF / MPM / DSM driver for FlySky FS-i6X (PD5 TX / PA15 RX, PC13 Power).
 pub struct I6xSerialPort {
     active_high: bool,
     power_on: bool,
@@ -63,49 +76,8 @@ impl I6xSerialPort {
             gpioc.bsrr.write(|w| w.br13().set_bit());
         }
     }
-}
 
-impl Default for I6xSerialPort {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SerialPort for I6xSerialPort {
-    fn init(&mut self, active_high: bool) {
-        self.active_high = active_high;
-        self.power_on = false;
-
-        unsafe {
-            let rcc = &*pac::RCC::ptr();
-            let gpioc = &*pac::GPIOC::ptr();
-
-            rcc.ahbenr.modify(|r, w| w.bits(r.bits() | (1 << 19)));
-
-            gpioc.moder.modify(|r, w| {
-                let val = r.bits();
-                w.bits((val & !(3 << 26)) | (1 << 26))
-            });
-
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_power_polarity(&mut self, active_high: bool) {
-        self.active_high = active_high;
-        unsafe {
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_module_power(&mut self, enabled: bool) {
-        self.power_on = enabled;
-        unsafe {
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_uart_enabled(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool) {
+    fn configure_uart(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool, inverted: bool) {
         self.half_duplex = half_duplex;
         unsafe {
             let rcc = &*pac::RCC::ptr();
@@ -153,10 +125,16 @@ impl SerialPort for I6xSerialPort {
                 gpiod.pupdr.modify(|_, w| w.pupdr5().floating());
 
                 gpioa.moder.modify(|_, w| w.moder15().alternate());
-                gpioa.pupdr.modify(|_, w| w.pupdr15().pull_up());
+                // Match RX idle bias to polarity: pull-down when RXINV=1 (idle LOW), pull-up otherwise.
+                if inverted {
+                    gpioa.pupdr.modify(|_, w| w.pupdr15().pull_down());
+                } else {
+                    gpioa.pupdr.modify(|_, w| w.pupdr15().pull_up());
+                }
                 gpioa.afrh.modify(|_, w| w.afrh15().af1());
             }
 
+            // Disable USART (UE = 0) before writing BRR, CR2 (STOP/RXINV/TXINV), and CR3.
             usart2.cr1.write(|w| w.bits(0));
 
             let brr = match baud_idx {
@@ -172,12 +150,8 @@ impl SerialPort for I6xSerialPort {
             };
             usart2.brr.write(|w| w.bits(brr));
 
-            // CR2: STOP bits (bit 13:12: 00 = 1 stop bit, 10 = 2 stop bits)
-            if baud_idx == 5 {
-                usart2.cr2.write(|w| w.bits(2 << 12)); // 2 stop bits
-            } else {
-                usart2.cr2.write(|w| w.bits(0));
-            }
+            // CR2: STOP bits (13:12) + optional hardware RXINV (16) / TXINV (17)
+            usart2.cr2.write(|w| w.bits(f0_cr2_bits(baud_idx, inverted)));
 
             if half_duplex {
                 usart2.cr3.write(|w| w.bits((1 << 3) | (1 << 6) | (1 << 7)));
@@ -222,6 +196,58 @@ impl SerialPort for I6xSerialPort {
             };
             usart2.cr1.write(|w| w.bits(cr1_flags));
         }
+    }
+}
+
+impl Default for I6xSerialPort {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SerialPort for I6xSerialPort {
+    fn init(&mut self, active_high: bool) {
+        self.active_high = active_high;
+        self.power_on = false;
+
+        unsafe {
+            let rcc = &*pac::RCC::ptr();
+            let gpioc = &*pac::GPIOC::ptr();
+
+            rcc.ahbenr.modify(|r, w| w.bits(r.bits() | (1 << 19)));
+            let _ = rcc.ahbenr.read().bits();
+
+            gpioc.moder.modify(|r, w| {
+                let val = r.bits();
+                w.bits((val & !(3 << 26)) | (1 << 26))
+            });
+
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_power_polarity(&mut self, active_high: bool) {
+        self.active_high = active_high;
+        unsafe {
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_module_power(&mut self, enabled: bool) {
+        self.power_on = enabled;
+        unsafe {
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_uart_enabled(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool) {
+        self.configure_uart(enabled, baud_idx, half_duplex, false);
+    }
+
+    fn configure_route(&mut self, enabled: bool, cfg: SerialRouteConfig) {
+        let half_duplex = cfg.duplex == SerialDuplex::HalfDuplexSport;
+        self.configure_uart(enabled, cfg.baud_idx, half_duplex, cfg.tx_inverted);
+        self.set_module_power(enabled);
     }
 
     #[cfg(feature = "usb-passthrough")]
@@ -332,7 +358,7 @@ fn USART2() {
     }
 }
 
-/// USART1 CRSF driver for FlySky FS-i6S (PB6 TX / PB7 RX, PF6 Power).
+/// USART1 CRSF / MPM / DSM driver for FlySky FS-i6S (PB6 TX / PB7 RX, PF6 Power).
 pub struct I6sSerialPort {
     active_high: bool,
     power_on: bool,
@@ -362,49 +388,8 @@ impl I6sSerialPort {
             gpiof.bsrr.write(|w| w.bits(1 << (6 + 16)));
         }
     }
-}
 
-impl Default for I6sSerialPort {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SerialPort for I6sSerialPort {
-    fn init(&mut self, active_high: bool) {
-        self.active_high = active_high;
-        self.power_on = false;
-
-        unsafe {
-            let rcc = &*pac::RCC::ptr();
-            let gpiof = &*pac::GPIOF::ptr();
-
-            rcc.ahbenr.modify(|r, w| w.bits(r.bits() | (1 << 22)));
-
-            gpiof.moder.modify(|r, w| {
-                let val = r.bits();
-                w.bits((val & !(3 << 12)) | (1 << 12))
-            });
-
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_power_polarity(&mut self, active_high: bool) {
-        self.active_high = active_high;
-        unsafe {
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_module_power(&mut self, enabled: bool) {
-        self.power_on = enabled;
-        unsafe {
-            self.apply_power_pin();
-        }
-    }
-
-    fn set_uart_enabled(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool) {
+    fn configure_uart(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool, inverted: bool) {
         self.half_duplex = half_duplex;
         unsafe {
             let rcc = &*pac::RCC::ptr();
@@ -444,10 +429,16 @@ impl SerialPort for I6sSerialPort {
                 gpiob.pupdr.modify(|_, w| w.pupdr6().floating());
 
                 gpiob.moder.modify(|_, w| w.moder7().alternate());
-                gpiob.pupdr.modify(|_, w| w.pupdr7().pull_up());
+                // Match RX idle bias to polarity: pull-down when RXINV=1 (idle LOW), pull-up otherwise.
+                if inverted {
+                    gpiob.pupdr.modify(|_, w| w.pupdr7().pull_down());
+                } else {
+                    gpiob.pupdr.modify(|_, w| w.pupdr7().pull_up());
+                }
                 gpiob.afrl.modify(|_, w| w.afrl7().af0());
             }
 
+            // Disable USART (UE = 0) before writing BRR, CR2 (STOP/RXINV/TXINV), and CR3.
             usart1.cr1.write(|w| w.bits(0));
 
             let brr = match baud_idx {
@@ -463,12 +454,8 @@ impl SerialPort for I6sSerialPort {
             };
             usart1.brr.write(|w| w.bits(brr));
 
-            // CR2: STOP bits (bit 13:12: 00 = 1 stop bit, 10 = 2 stop bits)
-            if baud_idx == 5 {
-                usart1.cr2.write(|w| w.bits(2 << 12)); // 2 stop bits
-            } else {
-                usart1.cr2.write(|w| w.bits(0));
-            }
+            // CR2: STOP bits (13:12) + optional hardware RXINV (16) / TXINV (17)
+            usart1.cr2.write(|w| w.bits(f0_cr2_bits(baud_idx, inverted)));
 
             if half_duplex {
                 usart1.cr3.write(|w| w.bits((1 << 3) | (1 << 6) | (1 << 7)));
@@ -513,6 +500,58 @@ impl SerialPort for I6sSerialPort {
             };
             usart1.cr1.write(|w| w.bits(cr1_flags));
         }
+    }
+}
+
+impl Default for I6sSerialPort {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SerialPort for I6sSerialPort {
+    fn init(&mut self, active_high: bool) {
+        self.active_high = active_high;
+        self.power_on = false;
+
+        unsafe {
+            let rcc = &*pac::RCC::ptr();
+            let gpiof = &*pac::GPIOF::ptr();
+
+            rcc.ahbenr.modify(|r, w| w.bits(r.bits() | (1 << 22)));
+            let _ = rcc.ahbenr.read().bits();
+
+            gpiof.moder.modify(|r, w| {
+                let val = r.bits();
+                w.bits((val & !(3 << 12)) | (1 << 12))
+            });
+
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_power_polarity(&mut self, active_high: bool) {
+        self.active_high = active_high;
+        unsafe {
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_module_power(&mut self, enabled: bool) {
+        self.power_on = enabled;
+        unsafe {
+            self.apply_power_pin();
+        }
+    }
+
+    fn set_uart_enabled(&mut self, enabled: bool, baud_idx: u8, half_duplex: bool) {
+        self.configure_uart(enabled, baud_idx, half_duplex, false);
+    }
+
+    fn configure_route(&mut self, enabled: bool, cfg: SerialRouteConfig) {
+        let half_duplex = cfg.duplex == SerialDuplex::HalfDuplexSport;
+        self.configure_uart(enabled, cfg.baud_idx, half_duplex, cfg.tx_inverted);
+        self.set_module_power(enabled);
     }
 
     #[cfg(feature = "usb-passthrough")]

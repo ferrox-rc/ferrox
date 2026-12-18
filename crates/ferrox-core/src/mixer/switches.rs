@@ -41,6 +41,7 @@ pub fn is_switch_active(condition: u8, switches: &Switches) -> bool {
         28 => switches.swm == SwitchPos::Down,
         29..=36 => (switches.logical & (1 << (condition - 29))) != 0,
         37..=44 => (switches.logical & (1 << (condition - 37))) == 0,
+        45..=50 => (switches.func_sw_mask & (1 << (condition - 45))) != 0,
         _ => true,
     }
 }
@@ -49,7 +50,7 @@ pub fn is_switch_active(condition: u8, switches: &Switches) -> bool {
 /// Returns false if `arm_switch` is 0 (unassigned) or out of range.
 #[inline]
 pub fn eval_arm_switch(arm_switch: u8, switches: &Switches) -> bool {
-    if arm_switch > 0 && arm_switch <= 44 {
+    if arm_switch > 0 && arm_switch <= 50 {
         is_switch_active(arm_switch, switches)
     } else {
         false
@@ -67,7 +68,7 @@ pub fn eval_feature_switch(
     match sw_mode {
         0 => false,
         1 => on_when_one,
-        sw if sw <= (max_mix_switch + 1) || (30..=45).contains(&sw) => {
+        sw if sw <= (max_mix_switch + 1) || (30..=51).contains(&sw) => {
             eval_arm_switch(sw - 1, switches)
         }
         _ => false,

@@ -52,23 +52,23 @@ For detailed controls, settings menus, and operations, see the **[User Guide & O
 
 ## 📻 Supported Radios & Hardware Targets
 
-Ferrox supports a growing ecosystem of transmitters via modular compile-time board profiles:
+Ferrox supports a growing ecosystem of transmitters via modular compile-time board profiles. For full per-board control mappings, RF routing, and known limitations, see the **[Hardware Support Matrix](docs/HARDWARE_SUPPORT.md)**.
 
 | Transmitter Target | Status | Architecture | Display | RF Protocol Support | Storage |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **FlySky FS-i6X** | Field-Tested | STM32F072 (M0 @ 48 MHz) | 128×64 Mono LCD | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM** | 16 KB EEPROM |
-| **FlySky FS-i6S / Turnigy i6S / Turnigy Evolution** | Field-Tested (Evolution: Auto-Detect) | STM32F072 (M0 @ 48 MHz) | 128×64 Touch + Jog | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM** | 16 KB EEPROM |
-| **RadioMaster Pocket** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External Nano Bay | EEPROM + MicroSD |
-| **RadioMaster Zorro** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + Nano Bay | EEPROM + MicroSD |
-| **RadioMaster TX12 MKII** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External JR Bay | EEPROM + MicroSD |
-| **RadioMaster GX12** | Field-Tested | STM32F407 (M4F @ 168 MHz) | 128×64 Mono OLED + Roller | Internal **ELRS Gemini** + External JR Bay | EEPROM + MicroSD |
-| **RadioMaster Boxer** | Beta | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + JR Bay | EEPROM + MicroSD |
-| **Jumper T-Pro V2** | Beta | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + Nano Bay | EEPROM + MicroSD |
-| **Jumper T12 / T12 Pro** | Beta | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **CC2500 / MPM** + External JR Bay | EEPROM + MicroSD |
-| **FrSky Taranis Q X7** | Beta | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal FrSky + External JR Bay | EEPROM + MicroSD |
-| **FrSky Taranis X9D / X9D+** | Beta | STM32F407 (M4F @ 168 MHz) | 212×64 Wide Mono LCD | Internal FrSky + External JR Bay | EEPROM + MicroSD |
-| **FrSky Taranis X9E** | Beta | STM32F407 (M4F @ 168 MHz) | 212×64 Wide Mono LCD | Internal FrSky + External JR Bay | EEPROM + MicroSD |
-| **RadioLink AT9S Pro / AT10II** | Beta | STM32F405/407 (M4F @ 168 MHz) | 320×240 Color TFT (4bpp) | Multi-Protocol + External CRSF/ELRS Bay | EEPROM + SPI Flash |
+| **FlySky FS-i6X** | **Verified** | STM32F072 (M0 @ 48 MHz) | 128×64 Mono LCD | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM**, **MPM** | 16 KB EEPROM |
+| **FlySky FS-i6S / Turnigy i6S / Turnigy Evolution** | **Verified** (Evolution: Auto-Detect) | STM32F072 (M0 @ 48 MHz) | 128×64 Touch + Jog | Internal **AFHDS 2A** + External **CRSF/ELRS**, **CC2500**, **DSM**, **MPM** | 16 KB EEPROM |
+| **RadioMaster TX12 MKII** | **Verified** | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External JR Bay | EEPROM + MicroSD |
+| **Jumper T-Pro V2** | **Verified** | STM32F407 (M4F @ 168 MHz) | 128×64 Mono OLED + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** (`USART3`) + Nano Bay | EEPROM + MicroSD |
+| **RadioMaster Pocket** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** + External Nano Bay | EEPROM + MicroSD |
+| **RadioMaster Zorro** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + Nano Bay | EEPROM + MicroSD |
+| **RadioMaster Boxer** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **ELRS** / **CC2500** / **4-in-1 MPM** + JR Bay | EEPROM + MicroSD |
+| **RadioMaster GX12** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono OLED + Roller | Internal **ELRS Gemini** + External Nano Bay | EEPROM + Internal SPI Flash |
+| **Jumper T12 / T12 Pro** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal **CC2500 / MPM** (`USART3`) + External JR Bay | EEPROM + MicroSD |
+| **FrSky Taranis Q X7** | Experimental | STM32F407 (M4F @ 168 MHz) | 128×64 Mono LCD + Roller | Internal FrSky + External JR Bay | EEPROM + MicroSD |
+| **FrSky Taranis X9D / X9D+** | Experimental | STM32F407 (M4F @ 168 MHz) | 212×64 Wide Mono LCD | Internal FrSky + External JR Bay | EEPROM + MicroSD |
+| **FrSky Taranis X9E** | Experimental | STM32F407 (M4F @ 168 MHz) | 212×64 Wide Mono LCD | Internal FrSky + External JR Bay | EEPROM + MicroSD |
+| **RadioLink AT9S Pro / AT10II** | Experimental | STM32F405/407 (M4F @ 168 MHz) | 320×240 Color TFT (4bpp) | Multi-Protocol + External CRSF/ELRS Bay | EEPROM + SPI Flash |
 
 ---
 

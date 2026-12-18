@@ -76,10 +76,82 @@ impl PowerDriver for Stm32f0PowerDriver {
 
     fn latch_off(&mut self) {
         unsafe {
+            cortex_m::interrupt::disable();
+
+            let rcc = &*pac::RCC::ptr();
             let gpiob = &*pac::GPIOB::ptr();
+            let gpioc = &*pac::GPIOC::ptr();
+            let gpiod = &*pac::GPIOD::ptr();
+            let gpiof = &*pac::GPIOF::ptr();
+
+            // Enable GPIOB/C/D/F clocks + dummy read-back per ES0260
+            rcc.ahbenr.modify(|r, w| {
+                w.bits(r.bits() | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 22))
+            });
+            let _ = rcc.ahbenr.read().bits();
+
+            // Turn off power-button LEDs (PD10/PD11) and LCD backlight (PC9/PF3)
+            gpiod.bsrr.write(|w| w.bits(((1 << 10) | (1 << 11)) << 16));
+            gpioc
+                .moder
+                .modify(|r, w| w.bits((r.bits() & !(3 << 18)) | (1 << 18)));
+            gpioc.bsrr.write(|w| w.bits(1 << (9 + 16)));
+            gpiof
+                .moder
+                .modify(|r, w| w.bits((r.bits() & !(3 << 6)) | (1 << 6)));
+            gpiof.bsrr.write(|w| w.bits(1 << (3 + 16)));
+
+            // Detach USB D+ pull-up cleanly if USB peripheral is clocked
+            if (rcc.apb1enr.read().bits() & (1 << 23)) != 0 {
+                let usb = &*pac::USB::ptr();
+                usb.bcdr.write(|w| w.bits(0));
+            }
+
+            // Release hardware battery power latch (PB15 LOW).
+            // On battery power this immediately cuts power to the MCU.
             gpiob.bsrr.write(|w| w.bits(1 << 31));
+
+            // If USB 5V keeps the MCU alive (Turnigy Evolution charging while OFF):
+            // drop to 125 kHz HSI so the LiPo charger reaches 4.20 V cleanly, feed IWDG
+            // so the watchdog never reboots the radio back ON, and wake on a fresh
+            // ~250 ms hold of PB14 after release.
+            rcc.cr.modify(|_, w| w.hsion().set_bit());
+            let mut t = 100_000u32;
+            while rcc.cr.read().hsirdy().bit_is_clear() && t > 0 {
+                t -= 1;
+            }
+            rcc.cfgr.modify(|r, w| w.bits(r.bits() & !0x03));
+            t = 100_000;
+            while (rcc.cfgr.read().bits() & 0x0C) != 0 && t > 0 {
+                t -= 1;
+            }
+            rcc.cr
+                .modify(|_, w| w.pllon().clear_bit().hseon().clear_bit());
+            #[cfg(not(feature = "apm32"))]
+            rcc.cr2.modify(|_, w| w.hsi48on().clear_bit());
+
+            // HPRE = /64 (125 kHz)
+            rcc.cfgr
+                .modify(|r, w| w.bits((r.bits() & !0xF0) | (0b1100 << 4)));
+
+            let mut released = false;
+            let mut hold_ticks = 0u8;
             loop {
-                cortex_m::asm::wfi();
+                crate::watchdog::feed();
+                cortex_m::asm::delay(1_250); // ~10 ms @ 125 kHz
+                let pressed = (gpiob.idr.read().bits() & (1 << 14)) == 0;
+                if !released {
+                    if !pressed {
+                        released = true;
+                    }
+                } else if pressed {
+                    hold_ticks = hold_ticks.saturating_add(1);
+                    if hold_ticks >= 25 {
+                        cortex_m::peripheral::SCB::sys_reset();
+                    }
+                } else {
+                    hold_ticks = 0;
+                }
             }
         }
     }

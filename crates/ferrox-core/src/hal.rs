@@ -14,6 +14,9 @@ pub trait ToneOutput {
     /// Turn off hardware audio generation.
     fn off(&mut self);
 
+    /// Set hardware tone volume percentage (`0..=100`, default `50`).
+    fn set_volume(&mut self, _volume_pct: u8) {}
+
     /// Periodic tick for drivers that manage amplifier warm-up or delayed auto-mute.
     fn tick(&mut self, _elapsed_ms: u16) {}
 
@@ -359,6 +362,14 @@ pub trait KeyDriver {
 
     /// Configure J4 pins as GPIO inputs with pull-ups.
     fn init_j4_keys(&mut self, _enabled: bool) {}
+
+    /// Read 6-button customizable function switch array raw pressed bitmask (bits 0..5 = SW1..SW6).
+    fn read_func_switches(&mut self) -> u8 {
+        0
+    }
+
+    /// Drive 6-button indicator LEDs bitmask (bits 0..5 = LED1..LED6, 1 = ON).
+    fn set_func_switch_leds(&mut self, _mask: u8) {}
 }
 
 /// Dummy key driver returning no keys pressed (0).

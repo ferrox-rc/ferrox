@@ -175,17 +175,26 @@ impl AdcDriver for Stm32f0AdcDriver {
         dest[..copy_len].copy_from_slice(&snapshot[..copy_len]);
 
         if self.is_evolution && copy_len >= 10 {
-            // Turnigy Evolution gimbals are reversed in channel order and inverted vs FS-i6S:
+            // Turnigy Evolution gimbals are reversed in channel order vs FS-i6S:
             // PA3 (ch3) -> RH (dest[0]), PA2 (ch2) -> RV (dest[1]),
             // PA1 (ch1) -> LV (dest[2]), PA0 (ch0) -> LH (dest[3]).
+            // RadioConfig::default_factory sets stick_invert_mask = 0x03 (RH & RV inverted)
+            // for FS-i6X pot polarity; Evolution's RH/RV match raw polarity after that mask,
+            // while LV/LH are inverted relative to FS-i6S/FS-i6X.
             // Switches/pots already align: PA4=SA (2-pos), PA5=SB (3-pos), PA6=VRA (center trim),
             // PB0=SC (3-pos), PC0=VBAT. PA7 (VRB) and PB1 (SD) are unpopulated on Evolution.
-            dest[0] = 4095 - snapshot[3].min(4095);
-            dest[1] = 4095 - snapshot[2].min(4095);
+            dest[0] = snapshot[3].min(4095);
+            dest[1] = snapshot[2].min(4095);
             dest[2] = 4095 - snapshot[1].min(4095);
             dest[3] = 4095 - snapshot[0].min(4095);
             dest[7] = 2048;
             dest[9] = 0;
+        } else if self.is_i6s && copy_len >= 4 {
+            // FS-i6S / Turnigy i6S right-gimbal pots (PA0=RH, PA1=RV) have opposite polarity
+            // to FS-i6X; pre-invert RH & RV here so default stick_invert_mask = 0x03 yields
+            // standard AETR stick and touch-trim directions out of the box.
+            dest[0] = 4095 - snapshot[0].min(4095);
+            dest[1] = 4095 - snapshot[1].min(4095);
         }
     }
 

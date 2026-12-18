@@ -63,6 +63,12 @@ pub fn update_radio_setup(
                 }
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::BeepVolume => {
+                storage.radio.cycle_beep_volume();
+                buzzer.set_volume(storage.radio.beep_volume_pct());
+                buzzer.click();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::ToneStyle => {
                 storage.radio.tone_style = if storage.radio.tone_style == 0 { 1 } else { 0 };
                 buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
@@ -191,6 +197,11 @@ pub fn update_radio_setup(
                 storage.radio.cycle_voice_lang();
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::Units => {
+                buzzer.click();
+                storage.radio.toggle_unit_system();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::InputSetupSubmenu => {
                 buzzer.click();
                 ctrl.state = MenuState::InputSetup;
@@ -239,6 +250,11 @@ fn render_radio_setup_item(
                 "MUTED"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Beeper:", Some(beeper_str));
+        }
+        RadioSetupItem::BeepVolume => {
+            let mut v_buf = [0u8; 4];
+            let v_str = format_pct_3(storage.radio.beep_volume_pct(), &mut v_buf);
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Beep Vol:", Some(v_str));
         }
         RadioSetupItem::ToneStyle => {
             let tone_str = if storage.radio.tone_style != 0 {
@@ -359,6 +375,14 @@ fn render_radio_setup_item(
                 "MUTED"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Switch Beep:", Some(swb_str));
+        }
+        RadioSetupItem::Units => {
+            let u_str = if storage.radio.is_imperial() {
+                "IMPERIAL"
+            } else {
+                "METRIC"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Units:", Some(u_str));
         }
         RadioSetupItem::InputSetupSubmenu => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "Input Modes", Some(">"));
@@ -553,6 +577,8 @@ const MODE_STRS: [&str; 8] = [
     "INST-TRIM",
 ];
 
+const FUNC_SW_MODE_STRS: [&str; 3] = ["6-POS", "MOMENT", "LATCH"];
+
 #[inline(never)]
 pub fn update_input_setup(
     ctrl: &mut MenuController,
@@ -561,7 +587,26 @@ pub fn update_input_setup(
     storage: &mut RadioStorage,
     buzzer: &mut Buzzer,
 ) {
+    use crate::board::InputModeKind;
+
+    let (rows, row_count) =
+        ActiveBoard::input_mode_rows(storage.radio.ext_switches != 0, storage.radio.ext_adc != 0);
+    if ctrl.selected_item >= row_count {
+        ctrl.selected_item = row_count.saturating_sub(1);
+    }
+    if ctrl.scroll_offset > ctrl.selected_item {
+        ctrl.scroll_offset = ctrl.selected_item;
+    }
+
     if keys.cancel {
+        if ctrl.editing {
+            ctrl.editing = false;
+            ctrl.edit_val = 0;
+            crate::input::apply_calibration(&storage.radio);
+            storage::save_radio_config(storage);
+            buzzer.click();
+            return;
+        }
         ctrl.state = MenuState::RadioSetup;
         let items = ActiveBoard::RADIO_SETUP_ITEMS;
         let pos = items
@@ -574,27 +619,88 @@ pub fn update_input_setup(
         return;
     }
 
-    let input_items = ActiveBoard::input_setup_items(storage.radio.ext_adc != 0);
+    let sel_row = if ctrl.selected_item < row_count {
+        rows[ctrl.selected_item]
+    } else {
+        crate::board::InputModeRow::EMPTY
+    };
 
-    widgets::navigate_4slot_list(
-        &mut ctrl.selected_item,
-        &mut ctrl.scroll_offset,
-        input_items,
-        keys.up,
-        keys.down,
-        buzzer,
-    );
+    if !ctrl.editing {
+        widgets::navigate_4slot_list(
+            &mut ctrl.selected_item,
+            &mut ctrl.scroll_offset,
+            row_count,
+            keys.up,
+            keys.down,
+            buzzer,
+        );
 
-    if keys.ok {
-        let ch = ctrl.selected_item;
-        if ch < input_items {
-            buzzer.click();
-            let current = storage.radio.get_adc_mode_val(ch);
-            storage
-                .radio
-                .set_adc_mode_val(ch, (current + 1) % (MODE_STRS.len() as u8));
-            crate::input::apply_calibration(&storage.radio);
-            storage::save_radio_config(storage);
+        if keys.ok && ctrl.selected_item < row_count {
+            match sel_row.kind {
+                InputModeKind::ExtSwitch(sw_idx) => {
+                    buzzer.click();
+                    storage.radio.toggle_aux_invert(11 + sw_idx as usize);
+                    crate::input::apply_calibration(&storage.radio);
+                    storage::save_radio_config(storage);
+                }
+                InputModeKind::Adc(_) | InputModeKind::FuncSwitchArray => {
+                    ctrl.editing = true;
+                    ctrl.edit_val = 0; // 0 = Mode, 1 = Direction (NORM / REV)
+                    buzzer.click();
+                }
+            }
+        }
+    } else {
+        let inv_bit = match sel_row.kind {
+            InputModeKind::Adc(ch) => ch as usize,
+            InputModeKind::ExtSwitch(sw) => 11 + sw as usize,
+            InputModeKind::FuncSwitchArray => 15,
+        };
+        if ctrl.edit_val == 0 {
+            if keys.up || keys.down {
+                match sel_row.kind {
+                    InputModeKind::Adc(ch) => {
+                        let cur = storage.radio.get_adc_mode_val(ch as usize);
+                        let n = MODE_STRS.len() as u8;
+                        let next = if keys.up {
+                            (cur + 1) % n
+                        } else {
+                            (cur + n - 1) % n
+                        };
+                        storage.radio.set_adc_mode_val(ch as usize, next);
+                    }
+                    InputModeKind::FuncSwitchArray => {
+                        let cur = storage.radio.func_sw_mode();
+                        let n = FUNC_SW_MODE_STRS.len() as u8;
+                        let next = if keys.up {
+                            (cur + 1) % n
+                        } else {
+                            (cur + n - 1) % n
+                        };
+                        storage.radio.set_func_sw_mode(next);
+                    }
+                    InputModeKind::ExtSwitch(_) => {}
+                }
+                crate::input::apply_calibration(&storage.radio);
+                buzzer.play_tone(2200, 20);
+            }
+            if keys.ok {
+                ctrl.edit_val = 1; // Advance to Direction (NORM / REV)
+                buzzer.click();
+            }
+        } else {
+            if keys.up || keys.down {
+                storage.radio.toggle_aux_invert(inv_bit);
+                crate::input::apply_calibration(&storage.radio);
+                buzzer.play_tone(2200, 20);
+            }
+            if keys.ok {
+                ctrl.editing = false;
+                ctrl.edit_val = 0;
+                crate::input::apply_calibration(&storage.radio);
+                storage::save_radio_config(storage);
+                buzzer.click();
+            }
         }
     }
 
@@ -602,28 +708,159 @@ pub fn update_input_setup(
 
     for slot in 0..4 {
         let idx = ctrl.scroll_offset + slot;
-        if idx >= input_items {
+        if idx >= row_count {
             break;
         }
+        let row = rows[idx];
         let is_sel = idx == ctrl.selected_item;
-        let mode_idx = (storage.radio.get_adc_mode_val(idx) as usize).min(MODE_STRS.len() - 1);
-        let mode_str = MODE_STRS[mode_idx];
-        let name = if idx < ActiveBoard::AUX_NAMES.len() {
-            ActiveBoard::AUX_NAMES[idx]
-        } else {
-            "AUX:"
+        let is_ed = ctrl.editing && is_sel;
+
+        let mut buf = [0u8; 16];
+        let val_str: &str = match row.kind {
+            InputModeKind::ExtSwitch(sw_idx) => {
+                if storage.radio.is_aux_inverted(11 + sw_idx as usize) {
+                    "REV"
+                } else {
+                    "NORM"
+                }
+            }
+            InputModeKind::Adc(ch) => {
+                let mode_idx = (storage.radio.get_adc_mode_val(ch as usize) as usize)
+                    .min(MODE_STRS.len() - 1);
+                let inv = storage.radio.is_aux_inverted(ch as usize);
+                if is_ed && ctrl.edit_val == 1 {
+                    if inv { "[REV]" } else { "[NORM]" }
+                } else {
+                    let base = MODE_STRS[mode_idx].as_bytes();
+                    let mut pos = 0usize;
+                    if is_ed {
+                        buf[pos] = b'[';
+                        pos += 1;
+                    }
+                    let copy_len = base.len().min(buf.len().saturating_sub(pos + 3));
+                    buf[pos..pos + copy_len].copy_from_slice(&base[..copy_len]);
+                    pos += copy_len;
+                    if is_ed {
+                        buf[pos] = b']';
+                        pos += 1;
+                    } else if inv && pos + 2 <= buf.len() {
+                        buf[pos] = b' ';
+                        buf[pos + 1] = b'R';
+                        pos += 2;
+                    }
+                    core::str::from_utf8(&buf[..pos]).unwrap_or("DEFAULT")
+                }
+            }
+            InputModeKind::FuncSwitchArray => {
+                let mode_idx = (storage.radio.func_sw_mode() as usize)
+                    .min(FUNC_SW_MODE_STRS.len() - 1);
+                let inv = storage.radio.is_aux_inverted(15);
+                if is_ed && ctrl.edit_val == 1 {
+                    if inv { "[REV]" } else { "[NORM]" }
+                } else {
+                    let base = FUNC_SW_MODE_STRS[mode_idx].as_bytes();
+                    let mut pos = 0usize;
+                    if is_ed {
+                        buf[pos] = b'[';
+                        pos += 1;
+                    }
+                    let copy_len = base.len().min(buf.len().saturating_sub(pos + 3));
+                    buf[pos..pos + copy_len].copy_from_slice(&base[..copy_len]);
+                    pos += copy_len;
+                    if is_ed {
+                        buf[pos] = b']';
+                        pos += 1;
+                    } else if inv && pos + 2 <= buf.len() {
+                        buf[pos] = b' ';
+                        buf[pos + 1] = b'R';
+                        pos += 2;
+                    }
+                    core::str::from_utf8(&buf[..pos]).unwrap_or("6-POS")
+                }
+            }
         };
-        widgets::draw_list_row_right(lcd, slot, is_sel, name, Some(mode_str));
+
+        widgets::draw_list_row_right(lcd, slot, is_sel, row.label, Some(val_str));
     }
 
-    widgets::draw_footer(lcd, "[OK] Cycle Mode    [ESC] Back");
+    let footer = if ctrl.editing {
+        if ctrl.edit_val == 0 {
+            "[UP/DN] Mode  [OK] Dir"
+        } else {
+            "[UP/DN] Rev   [OK] Save"
+        }
+    } else if matches!(sel_row.kind, InputModeKind::ExtSwitch(_)) {
+        "[OK] Toggle Rev   [ESC] Back"
+    } else {
+        "[OK] Mode/Rev     [ESC] Back"
+    };
+    widgets::draw_footer(lcd, footer);
 }
 
-pub const TELEM_SENSOR_NAMES: [&str; 23] = [
+pub const TELEM_SENSOR_NAMES: [&str; 29] = [
     "RX BAT", "LQ/RSSI", "TX BAT", "CURRENT", "CAP mAh", "TX PWR", "SNR", "PKT RATE", "ANTENNA",
     "PKTS TX", "PKTS RX", "TIMER", "VSPD", "ALT", "CELLS", "RPM", "TEMP", "GSPD", "SATS", "HDG",
-    "PITCH", "ROLL", "OFF",
+    "PITCH", "ROLL", "OFF", "1RSS dBm", "2RSS dBm", "GALT", "TRSS dBm", "TQLY", "TSNR",
 ];
+
+/// Return `true` if telemetry sensor index `sensor_id` is applicable for `proto`.
+pub const fn is_sensor_supported_for_protocol(sensor_id: u8, proto: RfProtocol) -> bool {
+    match sensor_id {
+        // Universal core sensors (RX BAT, LQ/RSSI, TX BAT, TIMER, VSPD, ALT, RPM, TEMP, OFF)
+        0 | 1 | 2 | 11 | 12 | 13 | 15 | 16 | 22 => true,
+        // Current, Capacity, Cells, GPS sensors (CRSF, MPM, CC2500, AFHDS2A)
+        3 | 4 | 14 | 17 | 18 | 25 => !matches!(proto, RfProtocol::Dsm),
+        // Heading (CRSF, MPM, CC2500)
+        19 => matches!(
+            proto,
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+        ),
+        // Downlink RSSI & LQI (CRSF, MPM, CC2500)
+        26 | 27 => matches!(
+            proto,
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+        ),
+        // CRSF / ELRS link & attitude sensors
+        5 | 6 | 7 | 8 | 20 | 21 | 23 | 24 | 28 => matches!(proto, RfProtocol::Crsf),
+        // AFHDS 2A raw RF packet counters (not applicable to ELRS / MPM / DSM)
+        9 | 10 => matches!(proto, RfProtocol::Afhds2a),
+        _ => false,
+    }
+}
+
+/// Protocol-specific display label for Telem Dash Setup rows.
+pub const fn sensor_label_for_protocol(sensor_id: u8, proto: RfProtocol) -> &'static str {
+    if sensor_id == 1 {
+        match proto {
+            RfProtocol::Crsf => "LINK Q %",
+            RfProtocol::Mpm | RfProtocol::Cc2500 => "RSSI dB",
+            RfProtocol::Afhds2a | RfProtocol::Dsm => "RSSI %",
+        }
+    } else if sensor_id == 26 {
+        match proto {
+            RfProtocol::Crsf => "TRSS dBm",
+            RfProtocol::Mpm | RfProtocol::Cc2500 => "TRSS dB",
+            _ => "TRSS",
+        }
+    } else if (sensor_id as usize) < TELEM_SENSOR_NAMES.len() {
+        TELEM_SENSOR_NAMES[sensor_id as usize]
+    } else {
+        "OFF"
+    }
+}
+
+/// Advance to the next sensor ID supported by `proto`.
+pub fn next_sensor_for_protocol(current: u8, proto: RfProtocol) -> u8 {
+    let count = TELEM_SENSOR_NAMES.len() as u8;
+    let mut next = (current + 1) % count;
+    for _ in 0..count {
+        if is_sensor_supported_for_protocol(next, proto) {
+            return next;
+        }
+        next = (next + 1) % count;
+    }
+    22 // OFF fallback
+}
 
 pub const SLOT_NAMES: [&str; 4] = ["Top-L:", "Top-R:", "Btm-L:", "Btm-R:"];
 
@@ -650,6 +887,7 @@ pub fn update_telem_setup(
     }
 
     const ITEM_COUNT: usize = 8;
+    let proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
 
     if !ctrl.editing {
         widgets::navigate_4slot_list(
@@ -666,8 +904,7 @@ pub fn update_telem_setup(
             if idx < 4 {
                 buzzer.click();
                 let current = storage.active_model.telem_slots[idx];
-                storage.active_model.telem_slots[idx] =
-                    (current + 1) % (TELEM_SENSOR_NAMES.len() as u8);
+                storage.active_model.telem_slots[idx] = next_sensor_for_protocol(current, proto);
                 storage::save_active_model(storage);
             } else if idx == 4 || idx == 6 || idx == 7 {
                 ctrl.editing = true;
@@ -720,7 +957,7 @@ pub fn update_telem_setup(
 
     widgets::draw_header(lcd, "TELEM DASH SETUP");
 
-    let is_crsf = storage.active_model.rf_protocol == RfProtocol::Crsf as u8;
+    let is_crsf = proto == RfProtocol::Crsf;
     let (eff_low, eff_crit) = storage.active_model.effective_rssi_thresholds();
 
     for slot in 0..4 {
@@ -732,14 +969,13 @@ pub fn update_telem_setup(
         let is_ed = ctrl.editing && is_sel;
         match idx {
             0..=3 => {
-                let sensor_idx = (storage.active_model.telem_slots[idx] as usize)
-                    .min(TELEM_SENSOR_NAMES.len() - 1);
+                let sensor_id = storage.active_model.telem_slots[idx];
                 widgets::draw_list_row_right(
                     lcd,
                     slot,
                     is_sel,
                     SLOT_NAMES[idx],
-                    Some(TELEM_SENSOR_NAMES[sensor_idx]),
+                    Some(sensor_label_for_protocol(sensor_id, proto)),
                 );
             }
             4 => {
@@ -843,6 +1079,14 @@ pub fn update_rx_setup(
         None => false,
     };
     let has_fs_thr = storage.active_model.failsafe_mode != 0;
+    #[cfg(feature = "dsm-fwd-prog")]
+    let has_mpm_dsm_tools = current_proto == RfProtocol::Mpm
+        && matches!(
+            active_mpm_spec,
+            Some(spec) if spec.wire_id == crate::rf::mpm::MPM_PROTO_DSM
+        );
+    #[cfg(not(feature = "dsm-fwd-prog"))]
+    let has_mpm_dsm_tools = false;
 
     #[derive(Copy, Clone, PartialEq, Eq)]
     enum MpmRow {
@@ -861,9 +1105,11 @@ pub fn update_rx_setup(
         RangeCheck,
         Failsafe,
         FailsafeThr,
+        #[cfg(feature = "dsm-fwd-prog")]
+        DsmTools,
     }
 
-    let mut mpm_rows = [MpmRow::Proto; 15];
+    let mut mpm_rows = [MpmRow::Proto; 16];
     let mut mpm_row_count = 0usize;
     {
         let mut push = |r: MpmRow| {
@@ -871,9 +1117,7 @@ pub fn update_rx_setup(
             mpm_row_count += 1;
         };
         push(MpmRow::Proto);
-        if HAS_EXT_BAY {
-            push(MpmRow::Module);
-        }
+        push(MpmRow::Module);
         push(MpmRow::Status);
         push(MpmRow::Mode);
         if has_sub_opt {
@@ -893,6 +1137,11 @@ pub fn update_rx_setup(
         if has_fs_thr {
             push(MpmRow::FailsafeThr);
         }
+        #[cfg(feature = "dsm-fwd-prog")]
+        if has_mpm_dsm_tools {
+            push(MpmRow::DsmTools);
+        }
+        let _ = has_mpm_dsm_tools;
     }
     let mpm_row_at = |idx: usize| -> Option<MpmRow> {
         if idx < mpm_row_count {
@@ -902,22 +1151,26 @@ pub fn update_rx_setup(
         }
     };
 
+    // DSM / MPM / CC2500 always expose Module: Internal vs External Bay (selecting
+    // hardware UART inversion on modded FS-i6X/FS-i6S bays as well as physical bay
+    // routing on STM32F4 targets).
+    const DSM_MOD_OFF: usize = 1;
     let item_count = match current_proto {
         #[cfg(feature = "rf-afhds2a")]
-        RfProtocol::Afhds2a => 7,
+        RfProtocol::Afhds2a => 8,
         #[cfg(feature = "rf-crsf")]
-        RfProtocol::Crsf => 5 + ext_off,
+        RfProtocol::Crsf => 6 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
             {
-                7 + ext_off
+                7 + DSM_MOD_OFF
             }
             #[cfg(not(feature = "dsm-fwd-prog"))]
             {
-                6 + ext_off
+                6 + DSM_MOD_OFF
             }
         }
         #[allow(unreachable_patterns)]
@@ -972,10 +1225,21 @@ pub fn update_rx_setup(
                 }
                 (RfProtocol::Afhds2a, 2) => {
                     buzzer.click();
-                    storage.active_model.rf_power = (storage.active_model.rf_power + 1) % 4;
+                    let next_one_way = storage.active_model.afhds2a_one_way == 0;
+                    storage.active_model.afhds2a_one_way = u8::from(next_one_way);
+                    crate::rf::set_one_way(next_one_way);
+                    if next_one_way {
+                        storage.active_model.rx_id = 0xFFFF_FFFF;
+                        crate::rf::set_rx_id(0xFFFF_FFFF);
+                    }
                     storage::save_active_model(storage);
                 }
                 (RfProtocol::Afhds2a, 3) => {
+                    buzzer.click();
+                    storage.active_model.rf_power = (storage.active_model.rf_power + 1) % 4;
+                    storage::save_active_model(storage);
+                }
+                (RfProtocol::Afhds2a, 4) => {
                     buzzer.click();
                     storage.active_model.servo_rate_hz = match storage.active_model.servo_rate_hz {
                         50 => 100,
@@ -986,7 +1250,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 4) => {
+                (RfProtocol::Afhds2a, 5) => {
                     buzzer.click();
                     storage.active_model.rx_out_mode = if storage.active_model.rx_out_mode == 0 {
                         1
@@ -995,7 +1259,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 5) => {
+                (RfProtocol::Afhds2a, 6) => {
                     buzzer.click();
                     storage.active_model.rx_serial_proto =
                         if storage.active_model.rx_serial_proto == 0 {
@@ -1005,7 +1269,7 @@ pub fn update_rx_setup(
                         };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Afhds2a, 6) => {
+                (RfProtocol::Afhds2a, 7) => {
                     buzzer.click();
                     let next_rc = !storage.active_model.mpm_range_check();
                     storage.active_model.set_mpm_range_check(next_rc);
@@ -1041,6 +1305,10 @@ pub fn update_rx_setup(
                                 storage::save_active_model(storage);
                             }
                             5 => {
+                                ctrl.editing = true;
+                                buzzer.click();
+                            }
+                            6 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1069,6 +1337,10 @@ pub fn update_rx_setup(
                                 storage::save_active_model(storage);
                             }
                             4 => {
+                                ctrl.editing = true;
+                                buzzer.click();
+                            }
+                            5 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1080,7 +1352,7 @@ pub fn update_rx_setup(
                         }
                     }
                 }
-                (RfProtocol::Dsm | RfProtocol::Cc2500 | RfProtocol::Mpm, 1) if has_ext_bay => {
+                (RfProtocol::Dsm | RfProtocol::Cc2500 | RfProtocol::Mpm, 1) => {
                     buzzer.click();
                     let next_target = if storage.active_model.rf_module_target() == 0 {
                         1
@@ -1091,7 +1363,7 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 #[cfg(feature = "rf-dsm")]
-                (RfProtocol::Dsm, idx) if idx == 1 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 1 + DSM_MOD_OFF => {
                     buzzer.click();
                     let native_bit = storage.active_model.dsm_sub_proto & crate::dsm::DSM_NATIVE_SERIAL_BIT;
                     let cur = DsmSubProtocol::from_u8(storage.active_model.dsm_sub_proto);
@@ -1099,24 +1371,24 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 #[cfg(feature = "rf-dsm")]
-                (RfProtocol::Dsm, idx) if idx == 2 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 2 + DSM_MOD_OFF => {
                     buzzer.click();
                     storage.active_model.dsm_sub_proto ^= crate::dsm::DSM_NATIVE_SERIAL_BIT;
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 3 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 3 + DSM_MOD_OFF => {
                     buzzer.click();
                     let next_rx = (storage.active_model.mpm_rx_num() + 1) & 0x0F;
                     storage.active_model.set_mpm_rx_num(next_rx);
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 4 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 4 + DSM_MOD_OFF => {
                     buzzer.click();
                     ctrl.request_bind = true;
                     ctrl.state = MenuState::Closed;
                     return;
                 }
-                (RfProtocol::Dsm, idx) if idx == 5 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 5 + DSM_MOD_OFF => {
                     buzzer.click();
                     storage.active_model.rf_power = if storage.active_model.rf_power == 0 {
                         1
@@ -1125,7 +1397,7 @@ pub fn update_rx_setup(
                     };
                     storage::save_active_model(storage);
                 }
-                (RfProtocol::Dsm, idx) if idx == 6 + ext_off => {
+                (RfProtocol::Dsm, idx) if idx == 6 + DSM_MOD_OFF => {
                     #[cfg(feature = "dsm-fwd-prog")]
                     {
                         ctrl.state = MenuState::DsmSetup;
@@ -1198,6 +1470,17 @@ pub fn update_rx_setup(
                         ctrl.editing = true;
                         buzzer.click();
                     }
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    Some(MpmRow::DsmTools) => {
+                        ctrl.state = MenuState::DsmSetup;
+                        ctrl.return_state = MenuState::RxSetup;
+                        ctrl.selected_item = 0;
+                        ctrl.scroll_offset = 0;
+                        ctrl.waiting_release = true;
+                        crate::dsm::start_forward_prog();
+                        buzzer.click();
+                        return;
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -1229,6 +1512,16 @@ pub fn update_rx_setup(
                     } else {
                         4
                     };
+                    buzzer.play_tone(2200, 30);
+                }
+            }
+            idx if current_proto == RfProtocol::Crsf && idx == 4 + ext_off => {
+                let cur = storage.active_model.crsf_rx_num();
+                if keys.up {
+                    storage.active_model.set_crsf_rx_num((cur + 1) & 0x3F);
+                    buzzer.play_tone(2200, 30);
+                } else if keys.down {
+                    storage.active_model.set_crsf_rx_num(cur.wrapping_sub(1) & 0x3F);
                     buzzer.play_tone(2200, 30);
                 }
             }
@@ -1373,7 +1666,9 @@ pub fn update_rx_setup(
                 || (has_ext_bay && (ctrl.selected_item == 3 || ctrl.selected_item == 4))
             {
                 "[OK] Toggle Mode  [ESC] Exit"
-            } else if (!has_ext_bay && ctrl.selected_item == 4) || (has_ext_bay && ctrl.selected_item == 5) {
+            } else if (!has_ext_bay && ctrl.selected_item == 5)
+                || (has_ext_bay && ctrl.selected_item == 6)
+            {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
@@ -1407,11 +1702,13 @@ pub fn update_rx_setup(
                             Some(proto_val),
                         );
                     }
-                    MpmRow::Module if has_ext_bay => {
+                    MpmRow::Module => {
                         let target_str = if storage.active_model.rf_module_target() == 0 {
                             "Internal"
-                        } else {
+                        } else if has_ext_bay {
                             "External (Bay)"
+                        } else {
+                            "Ext Bay (Inv)"
                         };
                         widgets::draw_list_row_right(
                             lcd,
@@ -1423,7 +1720,7 @@ pub fn update_rx_setup(
                     }
                     MpmRow::Status => {
                         let mt = crate::rf::mpm::get_telemetry();
-                        let mut buf = [0u8; 16];
+                        let mut buf = [0u8; 20];
                         let status_str = if mt.has_module_status {
                             let mut pos = 0;
                             buf[pos] = b'v';
@@ -1445,6 +1742,10 @@ pub fn update_rx_setup(
                                     buf[pos] = b'0' + (v % 10);
                                     pos += 1;
                                 }
+                            }
+                            if (mt.status_flags & 0x04) == 0 && pos + 4 <= buf.len() {
+                                buf[pos..pos + 4].copy_from_slice(b" INV");
+                                pos += 4;
                             }
                             core::str::from_utf8(&buf[..pos]).unwrap_or("OK")
                         } else {
@@ -1709,19 +2010,36 @@ pub fn update_rx_setup(
                             Some(val_str),
                         );
                     }
-                    _ => {}
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    MpmRow::DsmTools => {
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
+                            "DSM Tools:",
+                            Some("[Fwd Prog]"),
+                        );
+                    }
                 }
             }
             let footer = if ctrl.editing {
                 "[OK] Save   [UP/DN] Change"
-            } else if has_ext_bay && ctrl.selected_item == 1 {
-                "[OK] Toggle Module [ESC] Exit"
-            } else if ctrl.selected_item == 2 + ext_off {
-                "[OK] Start Bind   [ESC] Exit"
-            } else if ctrl.selected_item == 5 + ext_off {
-                "[OK] Toggle       [ESC] Exit"
             } else {
-                "[OK] Edit         [ESC] Exit"
+                match mpm_row_at(ctrl.selected_item) {
+                    Some(MpmRow::Module) => "[OK] Toggle Module [ESC] Exit",
+                    Some(MpmRow::Bind) => "[OK] Start Bind   [ESC] Exit",
+                    Some(
+                        MpmRow::ChMode
+                        | MpmRow::BindOpt
+                        | MpmRow::AutoBind
+                        | MpmRow::LowPower
+                        | MpmRow::RangeCheck
+                        | MpmRow::Failsafe,
+                    ) => "[OK] Toggle       [ESC] Exit",
+                    #[cfg(feature = "dsm-fwd-prog")]
+                    Some(MpmRow::DsmTools) => "[OK] Open FwdProg [ESC] Exit",
+                    _ => "[OK] Edit         [ESC] Exit",
+                }
             };
             widgets::draw_footer(lcd, footer);
         }
@@ -1747,11 +2065,13 @@ pub fn update_rx_setup(
                     );
                     continue;
                 }
-                if has_ext_bay && idx == 1 {
+                if idx == 1 {
                     let target_str = if storage.active_model.rf_module_target() == 0 {
                         "Internal"
-                    } else {
+                    } else if has_ext_bay {
                         "External (Bay)"
+                    } else {
+                        "Ext Bay (Inv)"
                     };
                     widgets::draw_list_row_right(
                         lcd,
@@ -1762,7 +2082,7 @@ pub fn update_rx_setup(
                     );
                     continue;
                 }
-                match idx - ext_off {
+                match idx - DSM_MOD_OFF {
                     1 => {
                         let sub = DsmSubProtocol::from_u8(storage.active_model.dsm_sub_proto);
                         widgets::draw_list_row_right(
@@ -1836,13 +2156,17 @@ pub fn update_rx_setup(
             }
             let footer = if ctrl.editing {
                 "[OK] Save   [UP/DN] Change"
-            } else if has_ext_bay && ctrl.selected_item == 1 {
+            } else if ctrl.selected_item == 1 {
                 "[OK] Toggle Module [ESC] Exit"
-            } else if ctrl.selected_item == 1 + ext_off || ctrl.selected_item == 3 + ext_off {
+            } else if ctrl.selected_item == 1 + DSM_MOD_OFF
+                || ctrl.selected_item == 2 + DSM_MOD_OFF
+                || ctrl.selected_item == 3 + DSM_MOD_OFF
+                || ctrl.selected_item == 5 + DSM_MOD_OFF
+            {
                 "[OK] Cycle Mode   [ESC] Exit"
-            } else if ctrl.selected_item == 2 + ext_off {
+            } else if ctrl.selected_item == 4 + DSM_MOD_OFF {
                 "[OK] Start Bind   [ESC] Exit"
-            } else if ctrl.selected_item == 4 + ext_off {
+            } else if ctrl.selected_item == 6 + DSM_MOD_OFF {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
@@ -1881,14 +2205,26 @@ fn render_afhds_row(
             widgets::draw_list_row_right(lcd, slot, is_sel, "Proto:", Some(val_str));
         }
         1 => {
-            let mut hex_buf = [b'0'; 8];
-            u32_to_hex(storage.active_model.rx_id, &mut hex_buf);
-            let mut bind_buf = *b"[Bind: 00000000]";
-            bind_buf[7..15].copy_from_slice(&hex_buf);
-            let bind_str = ascii_as_str(&bind_buf);
-            widgets::draw_list_row_right(lcd, slot, is_sel, bind_str, None);
+            if storage.active_model.afhds2a_one_way != 0 {
+                widgets::draw_list_row_right(lcd, slot, is_sel, "[Bind: 1-Way A3]", None);
+            } else {
+                let mut hex_buf = [b'0'; 8];
+                u32_to_hex(storage.active_model.rx_id, &mut hex_buf);
+                let mut bind_buf = *b"[Bind: 00000000]";
+                bind_buf[7..15].copy_from_slice(&hex_buf);
+                let bind_str = ascii_as_str(&bind_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, bind_str, None);
+            }
         }
         2 => {
+            let link_str = if storage.active_model.afhds2a_one_way != 0 {
+                "1-Way (A3)"
+            } else {
+                "2-Way (Tlm)"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Link:", Some(link_str));
+        }
+        3 => {
             let pwr_str = match storage.active_model.rf_power {
                 0 => "100mW (HI)",
                 1 => "10mW (MID)",
@@ -1898,12 +2234,12 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Power:", Some(pwr_str));
         }
-        3 => {
+        4 => {
             let mut hz_buf = [0u8; 8];
             let hz_str = format_servo_hz(storage.active_model.servo_rate_hz, &mut hz_buf);
             widgets::draw_list_row_right(lcd, slot, is_sel, "Servo Hz:", Some(hz_str));
         }
-        4 => {
+        5 => {
             let out_str = if storage.active_model.rx_out_mode == 0 {
                 "PWM"
             } else {
@@ -1911,7 +2247,7 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "RX Out:", Some(out_str));
         }
-        5 => {
+        6 => {
             let serial_str = if storage.active_model.rx_serial_proto == 0 {
                 "i-BUS"
             } else {
@@ -1919,7 +2255,7 @@ fn render_afhds_row(
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Serial:", Some(serial_str));
         }
-        6 => {
+        7 => {
             let rc_str = if storage.active_model.mpm_range_check() {
                 "ACTIVE"
             } else {
@@ -1987,6 +2323,22 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Arm Mode:", Some(arm_val));
             }
             5 => {
+                let rx_num = storage.active_model.crsf_rx_num();
+                let mut buf = [0u8; 4];
+                let val_str = if editing && is_sel {
+                    buf[0] = b'[';
+                    buf[1] = b'0' + (rx_num / 10);
+                    buf[2] = b'0' + (rx_num % 10);
+                    buf[3] = b']';
+                    ascii_as_str(&buf)
+                } else {
+                    buf[0] = b'0' + (rx_num / 10);
+                    buf[1] = b'0' + (rx_num % 10);
+                    ascii_as_str(&buf[..2])
+                };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
+            }
+            6 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}
@@ -2029,6 +2381,22 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Arm Mode:", Some(arm_val));
             }
             4 => {
+                let rx_num = storage.active_model.crsf_rx_num();
+                let mut buf = [0u8; 4];
+                let val_str = if editing && is_sel {
+                    buf[0] = b'[';
+                    buf[1] = b'0' + (rx_num / 10);
+                    buf[2] = b'0' + (rx_num % 10);
+                    buf[3] = b']';
+                    ascii_as_str(&buf)
+                } else {
+                    buf[0] = b'0' + (rx_num / 10);
+                    buf[1] = b'0' + (rx_num % 10);
+                    ascii_as_str(&buf[..2])
+                };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
+            }
+            5 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}
@@ -2036,7 +2404,7 @@ fn render_crsf_row(
     }
 }
 
-#[cfg(any(feature = "usb-passthrough", test))]
+#[cfg(any(feature = "usb-passthrough", feature = "sd-logging", test))]
 fn format_u32_dec(mut val: u32, buf: &mut [u8; 10]) -> &str {
     if val == 0 {
         buf[0] = b'0';

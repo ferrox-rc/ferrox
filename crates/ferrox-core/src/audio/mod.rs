@@ -28,6 +28,7 @@ pub fn has_audio_output() -> bool {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum VoiceUnit {
     Meters,
+    Feet,
     Volts,
     Decibels,
     Percent,
@@ -40,6 +41,7 @@ impl VoiceUnit {
         match self {
             Self::Volts => 116,    // 0116.wav ("volts")
             Self::Meters => 123,   // 0123.wav ("meters")
+            Self::Feet => 124,     // 0124.wav ("feet")
             Self::Minutes => 128,  // 0128.wav ("minutes")
             Self::Seconds => 129,  // 0129.wav ("seconds")
             Self::Percent => 134,  // 0134.wav ("percent")
@@ -52,6 +54,7 @@ impl VoiceUnit {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TelemetryCallout {
     Altitude,
+    AltitudeFeet,
     Distance,
     Rssi,
     LinkQuality,
@@ -70,7 +73,7 @@ impl TelemetryCallout {
     /// or `/SOUNDS/<lang>/`.
     const fn filename(self) -> &'static str {
         match self {
-            Self::Altitude => "altitude.wav",
+            Self::Altitude | Self::AltitudeFeet => "altitude.wav",
             Self::Distance => "distance.wav",
             Self::Rssi | Self::LinkQuality => "rssi.wav",
             Self::RxBat => "rxbat.wav",
@@ -247,6 +250,7 @@ impl AudioPlayer {
         self.push_item(QueuedClip::Label(kind));
         let unit = match kind {
             TelemetryCallout::Altitude | TelemetryCallout::Distance => Some(VoiceUnit::Meters),
+            TelemetryCallout::AltitudeFeet => Some(VoiceUnit::Feet),
             TelemetryCallout::Rssi => Some(VoiceUnit::Decibels),
             TelemetryCallout::LinkQuality => Some(VoiceUnit::Percent),
             TelemetryCallout::RxBat | TelemetryCallout::TxBat => Some(VoiceUnit::Volts),
@@ -618,6 +622,7 @@ impl CalloutScheduler {
     }
 
     /// Trigger periodic altitude/RSSI/LQ callouts when `interval_s > 0` and link is active.
+    #[allow(clippy::too_many_arguments)]
     pub fn maybe_announce(
         &mut self,
         now_ms: u32,
@@ -626,6 +631,7 @@ impl CalloutScheduler {
         altitude_m: Option<i16>,
         rssi_dbm: i8,
         lq_pct: u8,
+        is_imperial: bool,
     ) {
         if interval_s == 0 || !link_active || !has_audio_output() {
             return;
@@ -641,7 +647,12 @@ impl CalloutScheduler {
         }
         self.last_callout_ms = now_ms;
         if let Some(alt) = altitude_m {
-            announce_telemetry(TelemetryCallout::Altitude, alt as i32);
+            if is_imperial {
+                let alt_ft = ((alt as i32) * 328 + if alt >= 0 { 50 } else { -50 }) / 100;
+                announce_telemetry(TelemetryCallout::AltitudeFeet, alt_ft);
+            } else {
+                announce_telemetry(TelemetryCallout::Altitude, alt as i32);
+            }
         } else if rssi_dbm < 0 {
             announce_telemetry(TelemetryCallout::Rssi, rssi_dbm as i32);
         } else if lq_pct > 0 {

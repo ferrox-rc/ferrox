@@ -114,6 +114,16 @@ impl Buzzer {
         }
     }
 
+    /// Set hardware tone output volume (`0..=100%`).
+    pub fn set_volume(&mut self, volume_pct: u8) {
+        let pct = volume_pct.min(100);
+        unsafe {
+            if let Some(ref mut out) = TONE_OUTPUT {
+                out.set_volume(pct);
+            }
+        }
+    }
+
     /// Turn on the hardware PWM generator at the specified frequency (50% duty cycle).
     fn hardware_on(&self, freq_hz: u16) {
         if self.enabled && freq_hz >= 100 {

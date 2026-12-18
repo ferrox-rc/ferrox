@@ -239,8 +239,10 @@ impl UsbDriver for Stm32f0UsbDriver {
             let gpioa = &*pac::GPIOA::ptr();
             let usb = &*pac::USB::ptr();
 
-            // 2. Enable USB clock to access BCDR
+            // 2. Enable GPIOA and USB clocks (+ ES0260 read-back) to access PA11/PA12 and BCDR
+            rcc.ahbenr.modify(|_, w| w.iopaen().set_bit());
             rcc.apb1enr.modify(|_, w| w.usben().set_bit());
+            let _ = rcc.apb1enr.read().bits();
 
             // 3. Disable DPPU and drive PA11 (D-) and PA12 (D+) LOW (SE0) for 250 ms to force detach
             usb.bcdr.write(|w| w.bits(0));
@@ -674,6 +676,10 @@ unsafe fn handle_class_request(
 ) {
     if (bm_request_type & 0x80) != 0 {
         match b_request {
+            0x01 => {
+                // HID GET_REPORT: return latest joystick report snapshot
+                ep0_start_in(&LAST_REPORT, w_length);
+            }
             0x21 => {
                 let bytes = CURRENT_LINE_CODING.to_bytes();
                 ep0_start_in(&bytes, w_length);
@@ -682,6 +688,10 @@ unsafe fn handle_class_request(
         }
     } else {
         match b_request {
+            0x0A | 0x0B => {
+                // HID SET_IDLE / SET_PROTOCOL
+                ep0_send_zlp();
+            }
             0x20 => {
                 PENDING_SET_LINE_CODING = true;
                 ep0_expect_out(ControlStage::DataOut);

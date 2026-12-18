@@ -65,12 +65,36 @@ impl DashboardController {
         self.rssi_alarm_timer = 0;
     }
 
+    /// Dedicated blind-tappable Touch Trim page index (active only on `HAS_TOUCH` boards).
+    pub const TOUCH_TRIM_PAGE: usize = 5;
+
+    #[inline]
+    pub fn base_page_count() -> usize {
+        if crate::board::ActiveBoard::HAS_TOUCH {
+            6
+        } else {
+            5
+        }
+    }
+
+    #[inline]
+    pub fn is_touch_trim_page(&self) -> bool {
+        crate::board::ActiveBoard::HAS_TOUCH && self.page == Self::TOUCH_TRIM_PAGE
+    }
+
     #[allow(unused_mut, unused_variables)]
     pub fn configure_pages(&mut self, storage: &RadioStorage) {
-        let mut pages = 5usize;
+        let mut pages = Self::base_page_count();
         #[cfg(feature = "multiswitch")]
         {
-            pages += crate::multiswitch::enabled_count(&storage.active_model().multiswitch_addresses);
+            let is_crsf = crate::board::ActiveBoard::resolve_protocol(
+                storage.active_model().rf_protocol,
+            ) == crate::board::RfProtocol::Crsf;
+            if is_crsf {
+                pages += crate::multiswitch::enabled_count(
+                    &storage.active_model().multiswitch_addresses,
+                );
+            }
         }
         #[cfg(any(feature = "soaring", test))]
         if storage.active_model().soaring.is_active() {
@@ -84,10 +108,17 @@ impl DashboardController {
 
     #[cfg(feature = "multiswitch")]
     pub fn multiswitch_slot(&self, storage: &RadioStorage) -> Option<usize> {
-        if self.page < 5 {
+        let base = Self::base_page_count();
+        let is_crsf = crate::board::ActiveBoard::resolve_protocol(
+            storage.active_model().rf_protocol,
+        ) == crate::board::RfProtocol::Crsf;
+        if !is_crsf || self.page < base {
             None
         } else {
-            crate::multiswitch::slot_at(&storage.active_model().multiswitch_addresses, self.page - 5)
+            crate::multiswitch::slot_at(
+                &storage.active_model().multiswitch_addresses,
+                self.page - base,
+            )
         }
     }
 
@@ -265,6 +296,9 @@ impl DashboardController {
                     now_ms,
                 );
             }
+            5 if crate::board::ActiveBoard::HAS_TOUCH => {
+                pages::touch_trim::render(lcd, trims);
+            }
             #[cfg(any(feature = "soaring", test))]
             _ => pages::f5j::render(lcd, storage, telem, f5j, now_ms),
             #[cfg(not(any(feature = "soaring", test)))]
@@ -387,5 +421,27 @@ mod tests {
         storage_crsf.active_model.rf_protocol = 1;
         pages::model::render(&mut lcd, &storage_crsf, &telem, false, 2000);
         pages::model::render(&mut lcd, &storage_crsf, &telem, false, 5000);
+    }
+
+    #[cfg(feature = "multiswitch")]
+    #[test]
+    fn test_multiswitch_page_gated_on_crsf_only() {
+        let mut dash = DashboardController::new();
+        let mut storage = RadioStorage::default_factory();
+        let base = DashboardController::base_page_count();
+        storage.active_model.multiswitch_addresses[0] = 0x20; // Enable 1 MultiSwitch page
+
+        // On CRSF, MultiSwitch page appears right after base pages
+        storage.active_model.rf_protocol = crate::board::RfProtocol::Crsf as u8;
+        dash.configure_pages(&storage);
+        assert_eq!(dash.max_pages, base + 1);
+        dash.page = base;
+        assert_eq!(dash.multiswitch_slot(&storage), Some(0));
+
+        // On MPM, MultiSwitch page is hidden (base pages only)
+        storage.active_model.rf_protocol = crate::board::RfProtocol::Mpm as u8;
+        dash.configure_pages(&storage);
+        assert_eq!(dash.max_pages, base);
+        assert_eq!(dash.multiswitch_slot(&storage), None);
     }
 }

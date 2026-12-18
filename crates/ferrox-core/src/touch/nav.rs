@@ -21,6 +21,8 @@ use super::ft6236::TouchPoint;
 use super::ft6236::{Gesture, TouchEventKind, TouchSample};
 use crate::boot;
 use crate::input::Sticks;
+use crate::safety::StickMode;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Stick deflection threshold required to engage modifier trim mode.
 pub const TRIM_MODIFIER_STICK_THRESHOLD: i16 = 350;
@@ -105,6 +107,56 @@ static mut GLOBAL_SWIPE_TRACKER: SwipeTracker = SwipeTracker {
     pending_tap: None,
 };
 
+static TOUCH_TRIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TOUCH_TRIM_STICK_MODE: AtomicU8 = AtomicU8::new(1);
+
+/// Inform the touch navigation adapter whether the dedicated full-screen Touch Trim
+/// dashboard page is active, along with the current `RadioConfig::stick_mode` (0..=3).
+pub fn set_touch_trim_mode(active: bool, stick_mode: u8) {
+    TOUCH_TRIM_ACTIVE.store(active, Ordering::Relaxed);
+    TOUCH_TRIM_STICK_MODE.store(stick_mode, Ordering::Relaxed);
+}
+
+/// Map a touch point `(x, y)` on the dedicated 3x2 Touch Trim screen into the exact
+/// `TrimController` key bit for AIL / ELE / RUD regardless of Stick Mode (1..=4).
+///
+/// Returns `0` for `y < GRID_TOP_Y` (status bar exit zone is handled on release).
+pub fn evaluate_touch_trim_zone(x: u8, y: u8, stick_mode: StickMode) -> u16 {
+    use crate::ui::dashboard::pages::touch_trim::{COL1_X, COL2_X, GRID_TOP_Y, ROW1_Y};
+    if y < GRID_TOP_Y {
+        return 0;
+    }
+
+    let (ail_l, ail_r) = match stick_mode {
+        StickMode::Mode1 | StickMode::Mode2 => (KEY_TRIM_ROLL_L, KEY_TRIM_ROLL_R),
+        StickMode::Mode3 | StickMode::Mode4 => (KEY_TRIM_YAW_L, KEY_TRIM_YAW_R),
+    };
+    let (ele_d, ele_u) = match stick_mode {
+        StickMode::Mode2 | StickMode::Mode4 => (KEY_TRIM_PITCH_D, KEY_TRIM_PITCH_U),
+        StickMode::Mode1 | StickMode::Mode3 => (KEY_TRIM_THR_D, KEY_TRIM_THR_U),
+    };
+    let (rud_l, rud_r) = match stick_mode {
+        StickMode::Mode1 | StickMode::Mode2 => (KEY_TRIM_YAW_L, KEY_TRIM_YAW_R),
+        StickMode::Mode3 | StickMode::Mode4 => (KEY_TRIM_ROLL_L, KEY_TRIM_ROLL_R),
+    };
+
+    if y < ROW1_Y {
+        if x < COL1_X {
+            ail_l
+        } else if x < COL2_X {
+            ele_u
+        } else {
+            ail_r
+        }
+    } else if x < COL1_X {
+        rud_l
+    } else if x < COL2_X {
+        ele_d
+    } else {
+        rud_r
+    }
+}
+
 /// Evaluates a valid touch sample and screen tap zones into UI navigation key flags.
 ///
 /// Only invoked when a touch interrupt event (pulse on PC12) has occurred and a valid
@@ -124,6 +176,37 @@ pub fn touch_to_nav_keys_with_tracker(
     menu_active: bool,
     tracker: &mut SwipeTracker,
 ) -> u16 {
+    if !menu_active && TOUCH_TRIM_ACTIVE.load(Ordering::Relaxed) {
+        use crate::ui::dashboard::pages::touch_trim::GRID_TOP_Y;
+        let stick_mode = StickMode::from_u8(TOUCH_TRIM_STICK_MODE.load(Ordering::Relaxed));
+        if let Some(pt) = sample.point {
+            match pt.event {
+                TouchEventKind::PressDown => {
+                    tracker.reset_at(pt.x, pt.y);
+                    return evaluate_touch_trim_zone(pt.x, pt.y, stick_mode);
+                }
+                TouchEventKind::Contact => {
+                    if !tracker.active {
+                        tracker.reset_at(pt.x, pt.y);
+                    }
+                    tracker.last_x = pt.x;
+                    tracker.last_y = pt.y;
+                    return evaluate_touch_trim_zone(pt.x, pt.y, stick_mode);
+                }
+                TouchEventKind::LiftUp => {
+                    let exit = tracker.active && tracker.start_y < GRID_TOP_Y;
+                    tracker.clear();
+                    return if exit { KEY_NAV_DOWN } else { 0 };
+                }
+                TouchEventKind::NoEvent => return 0,
+            }
+        } else {
+            let exit = tracker.active && tracker.start_y < GRID_TOP_Y;
+            tracker.clear();
+            return if exit { KEY_NAV_DOWN } else { 0 };
+        }
+    }
+
     let mut keys = 0u16;
 
     // 1. Hardware Gesture Register Decoding (if provided by controller)
@@ -387,7 +470,7 @@ pub fn process_touch_release(menu_active: bool) -> u16 {
 pub fn active_touch_point() -> Option<(u8, u8)> {
     let tracker = unsafe { &*core::ptr::addr_of!(GLOBAL_SWIPE_TRACKER) };
     if tracker.active && !tracker.swiped {
-        Some((tracker.start_x, tracker.start_y))
+        Some((tracker.last_x, tracker.last_y))
     } else {
         None
     }
@@ -513,13 +596,21 @@ pub fn update_inputs(
             let now = crate::time::millis();
             #[cfg(test)]
             let now: u32 = 0;
+            let in_touch_trim = !menu_active && TOUCH_TRIM_ACTIVE.load(Ordering::Relaxed);
             if now.wrapping_sub(tracker.last_packet_ms) >= 40 {
                 let mut keys = 0u16;
-                if !tracker.swiped {
+                if in_touch_trim {
+                    if tracker.start_y < crate::ui::dashboard::pages::touch_trim::GRID_TOP_Y {
+                        keys |= KEY_NAV_DOWN;
+                    }
+                } else if !tracker.swiped {
                     keys |= evaluate_tap_zones(tracker.start_x, tracker.start_y, menu_active);
                 }
                 tracker.clear();
                 keys
+            } else if in_touch_trim {
+                let stick_mode = StickMode::from_u8(TOUCH_TRIM_STICK_MODE.load(Ordering::Relaxed));
+                evaluate_touch_trim_zone(tracker.last_x, tracker.last_y, stick_mode)
             } else {
                 0
             }
@@ -950,5 +1041,143 @@ mod tests {
             0
         );
         assert!(!tracker.active);
+    }
+
+    #[test]
+    fn test_touch_trim_screen_zones_all_stick_modes() {
+        use crate::buzzer::Buzzer;
+        use crate::trim::TrimController;
+
+        for mode in [
+            StickMode::Mode1,
+            StickMode::Mode2,
+            StickMode::Mode3,
+            StickMode::Mode4,
+        ] {
+            let mut trims = TrimController::new();
+            let mut buzzer = Buzzer::new();
+
+            // Upper-left -> AIL- (roll -1)
+            let k_ail_l = evaluate_touch_trim_zone(10, 20, mode);
+            trims.update(k_ail_l, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.roll, -1, "mode {:?} AIL-", mode);
+            trims.update(0, 10, mode, &mut buzzer);
+
+            // Upper-right -> AIL+ (roll 0)
+            let k_ail_r = evaluate_touch_trim_zone(110, 20, mode);
+            trims.update(k_ail_r, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.roll, 0, "mode {:?} AIL+", mode);
+            trims.update(0, 10, mode, &mut buzzer);
+
+            // Center-top -> ELE+ (pitch +1)
+            let k_ele_u = evaluate_touch_trim_zone(64, 20, mode);
+            trims.update(k_ele_u, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.pitch, 1, "mode {:?} ELE+", mode);
+            trims.update(0, 10, mode, &mut buzzer);
+
+            // Center-bottom -> ELE- (pitch 0)
+            let k_ele_d = evaluate_touch_trim_zone(64, 50, mode);
+            trims.update(k_ele_d, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.pitch, 0, "mode {:?} ELE-", mode);
+            trims.update(0, 10, mode, &mut buzzer);
+
+            // Lower-left -> RUD- (yaw -1)
+            let k_rud_l = evaluate_touch_trim_zone(10, 50, mode);
+            trims.update(k_rud_l, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.yaw, -1, "mode {:?} RUD-", mode);
+            trims.update(0, 10, mode, &mut buzzer);
+
+            // Lower-right -> RUD+ (yaw 0)
+            let k_rud_r = evaluate_touch_trim_zone(110, 50, mode);
+            trims.update(k_rud_r, 10, mode, &mut buzzer);
+            assert_eq!(trims.values.yaw, 0, "mode {:?} RUD+", mode);
+
+            // Status bar returns 0 from trim evaluator
+            assert_eq!(evaluate_touch_trim_zone(64, 6, mode), 0);
+        }
+    }
+
+    #[test]
+    fn test_touch_trim_screen_hold_and_status_bar_exit() {
+        set_touch_trim_mode(true, StickMode::Mode2.to_u8());
+        let mut tracker = SwipeTracker::default();
+
+        // Holding center-top (ELE+) must emit KEY_TRIM_PITCH_U and NEVER KEY_MENU_OPEN or swipe
+        let s_press = TouchSample {
+            gesture: Gesture::SwipeLeft, // hardware gesture suppressed on Touch Trim page
+            point: Some(TouchPoint {
+                x: 64,
+                y: 24,
+                raw_x: 48,
+                raw_y: 128,
+                event: TouchEventKind::PressDown,
+            }),
+        };
+        assert_eq!(
+            touch_to_nav_keys_with_tracker(&s_press, false, &mut tracker),
+            KEY_TRIM_PITCH_U
+        );
+
+        let s_hold = TouchSample {
+            gesture: Gesture::None,
+            point: Some(TouchPoint {
+                x: 62,
+                y: 25,
+                raw_x: 50,
+                raw_y: 132,
+                event: TouchEventKind::Contact,
+            }),
+        };
+        assert_eq!(
+            touch_to_nav_keys_with_tracker(&s_hold, false, &mut tracker),
+            KEY_TRIM_PITCH_U
+        );
+
+        let s_lift = TouchSample {
+            gesture: Gesture::None,
+            point: Some(TouchPoint {
+                x: 62,
+                y: 25,
+                raw_x: 50,
+                raw_y: 132,
+                event: TouchEventKind::LiftUp,
+            }),
+        };
+        assert_eq!(
+            touch_to_nav_keys_with_tracker(&s_lift, false, &mut tracker),
+            0
+        );
+
+        // Tapping top status bar (y < 12) exits Touch Trim screen via KEY_NAV_DOWN on release
+        let s_bar_down = TouchSample {
+            gesture: Gesture::None,
+            point: Some(TouchPoint {
+                x: 64,
+                y: 6,
+                raw_x: 12,
+                raw_y: 128,
+                event: TouchEventKind::PressDown,
+            }),
+        };
+        assert_eq!(
+            touch_to_nav_keys_with_tracker(&s_bar_down, false, &mut tracker),
+            0
+        );
+        let s_bar_up = TouchSample {
+            gesture: Gesture::None,
+            point: Some(TouchPoint {
+                x: 64,
+                y: 6,
+                raw_x: 12,
+                raw_y: 128,
+                event: TouchEventKind::LiftUp,
+            }),
+        };
+        assert_eq!(
+            touch_to_nav_keys_with_tracker(&s_bar_up, false, &mut tracker),
+            KEY_NAV_DOWN
+        );
+
+        set_touch_trim_mode(false, StickMode::Mode2.to_u8());
     }
 }

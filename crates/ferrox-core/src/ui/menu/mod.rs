@@ -1051,8 +1051,17 @@ mod tests {
             pot_change: None,
         };
 
-        // Cycle through all 23 sensor slots on slot 0: starts at 0
-        for expected in 1..=22 {
+        // Cycle through all protocol-supported sensors on slot 0 and confirm wrap back to 0
+        let proto = crate::board::ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
+        let mut expected_list = [0u8; 32];
+        let mut count = 0usize;
+        for id in 1..(screens::setup::TELEM_SENSOR_NAMES.len() as u8) {
+            if screens::setup::is_sensor_supported_for_protocol(id, proto) {
+                expected_list[count] = id;
+                count += 1;
+            }
+        }
+        for &expected in &expected_list[..count] {
             screens::setup::update_telem_setup(
                 &mut ctrl,
                 &mut lcd,
@@ -1062,7 +1071,6 @@ mod tests {
             );
             assert_eq!(storage.active_model.telem_slots[0], expected);
         }
-        // Slot 11 is TIMER, Slot 12 is VSPD, Slot 13 is ALT, Slot 14 is CELLS, Slot 15 is RPM, Slot 16 is TEMP, ... Slot 22 is OFF
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[11], "TIMER");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[12], "VSPD");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[13], "ALT");
@@ -1075,6 +1083,9 @@ mod tests {
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[20], "PITCH");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[21], "ROLL");
         assert_eq!(screens::setup::TELEM_SENSOR_NAMES[22], "OFF");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[23], "1RSS dBm");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[24], "2RSS dBm");
+        assert_eq!(screens::setup::TELEM_SENSOR_NAMES[25], "GALT");
 
         // Next cycle wraps back to 0 (RX BAT)
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
@@ -1352,5 +1363,46 @@ mod tests {
         assert_eq!(ctrl.state, MenuState::ModelSetup);
         assert_eq!(ctrl.selected_item, 7);
         assert_eq!(ctrl.scroll_offset, 4);
+    }
+
+    #[cfg(all(feature = "rf-dsm", feature = "rf-mpm"))]
+    #[test]
+    fn test_rx_setup_module_target_toggles_uart_inversion() {
+        let mut ctrl = MenuController::new();
+        let mut buzzer = Buzzer::new();
+        let mut lcd = St7567::new();
+        let mut storage = RadioStorage::default_factory();
+
+        let nav_ok = NavKeys {
+            ok: true,
+            cancel: false,
+            up: false,
+            down: false,
+            bind: false,
+            sw_change: None,
+            dr_change: None,
+            pot_change: None,
+        };
+
+        for proto in [crate::board::RfProtocol::Dsm, crate::board::RfProtocol::Mpm] {
+            storage.active_model.rf_protocol = proto as u8;
+            storage.active_model.set_rf_module_target(0);
+            ctrl.state = MenuState::RxSetup;
+            ctrl.selected_item = 1; // Module: Internal / Ext Bay (Inv)
+            ctrl.scroll_offset = 0;
+
+            let int_route = crate::uart::resolve_serial_route(proto, false, false, 2);
+            assert!(!int_route.tx_inverted);
+
+            // Toggle to External Bay (inverted UART on modded FS-i6X/FS-i6S)
+            screens::setup::update_rx_setup(&mut ctrl, &mut lcd, &nav_ok, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.rf_module_target(), 1);
+            let ext_route = crate::uart::resolve_serial_route(proto, true, false, 2);
+            assert!(ext_route.tx_inverted);
+
+            // Toggle back to Internal (non-inverted UART)
+            screens::setup::update_rx_setup(&mut ctrl, &mut lcd, &nav_ok, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.rf_module_target(), 0);
+        }
     }
 }

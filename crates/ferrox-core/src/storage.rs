@@ -200,14 +200,7 @@ impl AdcInputMode {
         if mode != Self::Default {
             return mode;
         }
-        // Default hardware mapping:
-        match channel_idx {
-            0 => Self::TwoPos,                               // SA (2-pos stock)
-            1 => crate::board::ActiveBoard::DEFAULT_SB_MODE, // SB (2-pos stock on i6X, 3-pos stock on i6S)
-            2 => Self::ThreePos,                             // SC (3-pos stock)
-            3 => Self::TwoPos,                               // SD (2-pos stock)
-            _ => Self::Pot,                                  // VRA..VRG (Pots stock)
-        }
+        crate::board::ActiveBoard::default_adc_mode(channel_idx)
     }
 }
 
@@ -245,7 +238,11 @@ pub struct RadioConfig {
     pub stick_invert_mask: u8,     // 140: 4 bits (bit 0: RH, 1: RV, 2: LV, 3: LH), default 0x03
     pub voice_cfg: u8,             // 141: Low nibble = volume step, High nibble = language index
     pub voice_interval: u8,        // 142: Periodic voice telemetry callout interval index (0..=4)
-    pub _reserved: [u8; 17],       // 143..160: Zero-initialized tail for v1.x extensions
+    pub unit_system: u8,           // 143: 0: Metric (m, km/h, C), 1: Imperial (ft, mph, F)
+    pub aux_invert_mask: u16,      // 144..146: Bits 0..10 aux ADC, 11..14 SE..SH, 15 6-button array
+    pub func_sw_mode: u8,          // 146: 0: 6-Pos Group, 1: Discrete Momentary, 2: Discrete 2-Pos Latch
+    pub beep_volume: u8,           // 147: 0 = default (50%), 1..=10 = 10%..100%
+    pub _reserved: [u8; 12],       // 148..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -361,8 +358,60 @@ impl RadioConfig {
             stick_invert_mask: 0x03, // RH (bit 0) and RV (bit 1) inverted by default for factory pot gimbals
             voice_cfg: 0,
             voice_interval: 0,
-            _reserved: [0; 17],
+            unit_system: 0,
+            aux_invert_mask: 0,
+            func_sw_mode: 0,
+            beep_volume: 0,
+            _reserved: [0; 12],
         }
+    }
+
+    /// Return `true` if auxiliary input bit `idx` (`0..=15`) is inverted.
+    /// Bits `0..=10`: aux ADC 0..10 (`SA..SD`, `S1..S2`, `SL1..SL2`/`6P`/`VRC..VRG`);
+    /// bits `11..=14`: ext digital switches `SE..SH`; bit `15`: 6-button function switch array.
+    #[inline(always)]
+    pub const fn is_aux_inverted(&self, idx: usize) -> bool {
+        if idx < 16 {
+            (self.aux_invert_mask & (1u16 << idx)) != 0
+        } else {
+            false
+        }
+    }
+
+    /// Toggle direction inversion for auxiliary input bit `idx` (`0..=15`).
+    #[inline]
+    pub fn toggle_aux_invert(&mut self, idx: usize) {
+        if idx < 16 {
+            self.aux_invert_mask ^= 1u16 << idx;
+        }
+    }
+
+    /// Return 6-button function switch array mode (`0` = 6-Pos Group, `1` = Momentary, `2` = 2-Pos Latch).
+    #[inline(always)]
+    pub const fn func_sw_mode(&self) -> u8 {
+        if self.func_sw_mode <= 2 {
+            self.func_sw_mode
+        } else {
+            0
+        }
+    }
+
+    /// Set 6-button function switch array mode (`0..=2`).
+    #[inline]
+    pub fn set_func_sw_mode(&mut self, mode: u8) {
+        self.func_sw_mode = if mode <= 2 { mode } else { 0 };
+    }
+
+    /// Return `true` when Imperial display/voice units (`ft`, `ft/s`, `mph`, `F`) are selected.
+    #[inline(always)]
+    pub const fn is_imperial(&self) -> bool {
+        self.unit_system == 1
+    }
+
+    /// Toggle between Metric (`0`) and Imperial (`1`) telemetry units.
+    #[inline]
+    pub fn toggle_unit_system(&mut self) {
+        self.unit_system = if self.unit_system == 0 { 1 } else { 0 };
     }
 
     /// Check if aftermarket Hall effect gimbals mode is enabled.
@@ -375,6 +424,31 @@ impl RadioConfig {
     pub const VOICE_LANGS: [&'static str; 12] = [
         "en", "de", "fr", "nl", "es", "it", "pt", "cs", "pl", "ru", "zh", "ja",
     ];
+
+    /// Return buzzer / tone volume (`10..=100%`, default `50%`).
+    #[inline(always)]
+    pub const fn beep_volume_pct(&self) -> u8 {
+        match self.beep_volume {
+            0 => 50,
+            step @ 1..=10 => step * 10,
+            _ => 50,
+        }
+    }
+
+    /// Set buzzer / tone volume (`10..=100%` in 10% steps).
+    #[inline]
+    pub fn set_beep_volume_pct(&mut self, pct: u8) {
+        let step = (pct.clamp(10, 100) + 5) / 10;
+        self.beep_volume = step.clamp(1, 10);
+    }
+
+    /// Cycle buzzer / tone volume in 10% steps (`10% -> 20% -> ... -> 100% -> 10%`).
+    #[inline]
+    pub fn cycle_beep_volume(&mut self) {
+        let cur = self.beep_volume_pct();
+        let next = if cur >= 100 { 10 } else { (cur + 10).min(100) };
+        self.set_beep_volume_pct(next);
+    }
 
     /// Return WAV/PCM voice playback volume (`0..=100%`, default `80%`).
     #[inline(always)]
@@ -727,11 +801,13 @@ pub struct ModelConfig {
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
     pub multiswitch_labels: [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 32 B (preset label IDs)
 
-    // --- Reserved v1.x extension tail (106 B -> 103 B) ---
+    // --- Reserved v1.x extension tail (106 B -> 101 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
     pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
     pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
-    pub _reserved: [u8; 103],
+    pub afhds2a_one_way: u8, // 0: 2-Way (Telemetry), 1: 1-Way (FS-A3 / No Telemetry, rx_id=0xFFFFFFFF)
+    pub crsf_rx_num: u8,     // 0..=63: CRSF / ExpressLRS Model Match ID (Receiver Number)
+    pub _reserved: [u8; 101],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -833,7 +909,9 @@ impl ModelConfig {
             telem_reset_src: 0,
             rssi_warn_low: 0,
             rssi_warn_crit: 0,
-            _reserved: [0; 103],
+            afhds2a_one_way: 0,
+            crsf_rx_num: (idx as u8) & 0x3F,
+            _reserved: [0; 101],
         }
     }
 
@@ -866,6 +944,18 @@ impl ModelConfig {
     #[inline(always)]
     pub fn set_mpm_rx_num(&mut self, rx_num: u8) {
         self.mpm_rx_num = (self.mpm_rx_num & 0xF0) | (rx_num & 0x0F);
+    }
+
+    /// Get CRSF / ExpressLRS Model Match Receiver Number (`0..=63`).
+    #[inline(always)]
+    pub const fn crsf_rx_num(&self) -> u8 {
+        self.crsf_rx_num & 0x3F
+    }
+
+    /// Set CRSF / ExpressLRS Model Match Receiver Number (`0..=63`).
+    #[inline(always)]
+    pub fn set_crsf_rx_num(&mut self, rx_num: u8) {
+        self.crsf_rx_num = rx_num & 0x3F;
     }
 
     /// Get FrSky D16 (`FrSkyX` / `FrSkyX2`) bind option (`0` = Ch1-8 Tel ON, `1` = Ch1-8 Tel OFF,
@@ -1591,6 +1681,9 @@ impl RadioStorage {
         if self.radio.voice_interval > 4 {
             self.radio.voice_interval = 0; // Default 15s voice callout interval
         }
+        if self.radio.beep_volume > 10 {
+            self.radio.beep_volume = 0; // Default 50% beep volume
+        }
 
         for stick in self.radio.sticks.iter_mut() {
             if stick.min >= stick.center
@@ -1617,6 +1710,9 @@ impl RadioStorage {
                 *mode = 0; // Default
             }
         }
+        if self.radio.unit_system > 1 {
+            self.radio.unit_system = 0;
+        }
         if self.radio.trainer_config > 7 {
             self.radio.trainer_config = 0;
         } else if (self.radio.trainer_config & 0x06) == 0x06 {
@@ -1626,7 +1722,7 @@ impl RadioStorage {
 
         let m = &mut self.active_model;
         for slot in m.telem_slots.iter_mut() {
-            if *slot > 22 {
+            if *slot > 28 {
                 *slot = 22; // OFF
             }
         }
@@ -1656,6 +1752,7 @@ impl RadioStorage {
         if m.crsf_baud > 4 {
             m.crsf_baud = 2;
         }
+        m.crsf_rx_num &= 0x3F;
         if m.crsf_half_duplex > 1 {
             m.crsf_half_duplex = 0;
         }
@@ -1684,10 +1781,10 @@ impl RadioStorage {
         }
         for mix in m.mixes.iter_mut() {
             if mix.target_ch > 18
-                || mix.source > 71
+                || mix.source > 77
                 || mix.weight_src > 41
                 || mix.mode > 2
-                || mix.switch > 44
+                || mix.switch > 50
             {
                 *mix = MixLine::disabled();
             }
@@ -1711,22 +1808,22 @@ impl RadioStorage {
             m.thr_curve_pts = 5;
             m.thr_curve = [0, 25, 50, 75, 100, 0, 0, 0, 0];
         }
-        if m.arm_switch > 44 {
+        if m.arm_switch > 50 {
             m.arm_switch = 0;
         }
         if m.crsf_arm_mode > 1 {
             m.crsf_arm_mode = 0;
         }
-        if m.timer_source > 47 {
+        if m.timer_source > 53 {
             m.timer_source = 0;
         }
         if m.timer_secs > 3600 {
             m.timer_secs = 0;
         }
-        if m.timer1_stop_src > 44 {
+        if m.timer1_stop_src > 50 {
             m.timer1_stop_src = 0;
         }
-        if m.timer1_reset_src > 44 {
+        if m.timer1_reset_src > 50 {
             m.timer1_reset_src = 0;
         }
         if m.timer1_flags > 0x07 {
@@ -1736,13 +1833,13 @@ impl RadioStorage {
             if timer.secs > 3600 {
                 timer.secs = 0;
             }
-            if timer.start_src > 47 {
+            if timer.start_src > 53 {
                 timer.start_src = 0;
             }
-            if timer.stop_src > 44 {
+            if timer.stop_src > 50 {
                 timer.stop_src = 0;
             }
-            if timer.reset_src > 44 {
+            if timer.reset_src > 50 {
                 timer.reset_src = 0;
             }
             if timer.flags > 0x07 {
@@ -1770,6 +1867,9 @@ impl RadioStorage {
         if m.rx_serial_proto > max_serial_proto {
             m.rx_serial_proto = 0;
         }
+        if m.afhds2a_one_way > 1 {
+            m.afhds2a_one_way = 0;
+        }
         m.set_mpm_range_check(false);
         if m.name[0] == 0 || m.name[0] == 0xFF {
             let num = self.radio.active_model + 1;
@@ -1779,7 +1879,7 @@ impl RadioStorage {
                 b'M', b'O', b'D', b'E', b'L', b' ', digit1, digit2, b' ', b' ',
             ];
         }
-        if m.vario_switch > 44 {
+        if m.vario_switch > 50 {
             m.vario_switch = 0;
         }
         if m.vario_climb_deadband < 1 || m.vario_climb_deadband > 10 {
@@ -1801,30 +1901,30 @@ impl RadioStorage {
                 continue;
             }
             if ls.is_boolean_func() {
-                if ls.v1 > 44 {
+                if ls.v1 > 50 {
                     ls.v1 = 0;
                 }
-                if ls.v2 < 0 || ls.v2 > 44 {
+                if ls.v2 < 0 || ls.v2 > 50 {
                     ls.v2 = 0;
                 }
             } else if ls.is_edge_func() {
-                if ls.v1 > 44 {
+                if ls.v1 > 50 {
                     ls.v1 = 0;
                 }
                 ls.v2 = ls.v2.clamp(0, 100);
             } else {
-                if ls.v1 > 58 {
+                if ls.v1 > 77 {
                     ls.v1 = 0;
                 }
                 if ls.is_dual_source_func() {
-                    if ls.v2 < 0 || ls.v2 > 58 {
+                    if ls.v2 < 0 || ls.v2 > 77 {
                         ls.v2 = 0;
                     }
                 } else {
                     ls.v2 = ls.v2.clamp(-100, 100);
                 }
             }
-            if ls.and_sw > 44 {
+            if ls.and_sw > 50 {
                 ls.and_sw = 0;
             }
             if ls.delay_tenths > 100 {
@@ -2099,7 +2199,9 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
         dst.rssi_warn_low = v2_bytes[v2_tail + 1];
         dst.rssi_warn_crit = v2_bytes[v2_tail + 2];
     }
-    dst._reserved = [0u8; 103];
+    dst.afhds2a_one_way = 0;
+    dst.crsf_rx_num = 0;
+    dst._reserved = [0u8; 101];
     dst
 }
 
@@ -2653,9 +2755,9 @@ mod tests {
     #[test]
     fn test_telem_slots_sanitize() {
         let mut storage = RadioStorage::default_factory();
-        storage.active_model.telem_slots = [0, 11, 22, 23];
+        storage.active_model.telem_slots = [0, 23, 28, 29];
         storage.sanitize();
-        assert_eq!(storage.active_model.telem_slots, [0, 11, 22, 22]);
+        assert_eq!(storage.active_model.telem_slots, [0, 23, 28, 22]);
     }
 
     #[test]
@@ -2979,20 +3081,20 @@ mod tests {
     #[test]
     fn test_sanitize_extended_bounds() {
         let mut storage = RadioStorage::default_factory();
-        storage.active_model.channels[0].source = 71;
-        storage.active_model.channels[1].source = 72;
-        storage.active_model.channels[4].source = 58;
-        storage.active_model.mixes[0].switch = 44;
-        storage.active_model.mixes[1].switch = 45;
+        storage.active_model.channels[0].source = 77;
+        storage.active_model.channels[1].source = 78;
+        storage.active_model.channels[4].source = 59;
+        storage.active_model.mixes[0].switch = 50;
+        storage.active_model.mixes[1].switch = 51;
         storage.active_model.multiswitch_addresses[0] = 16;
         storage.active_model.multiswitch_addresses[1] = 999;
 
         storage.sanitize();
 
-        assert_eq!(storage.active_model.channels[0].source, 71);
+        assert_eq!(storage.active_model.channels[0].source, 77);
         assert_eq!(storage.active_model.channels[1].source, 0);
-        assert_eq!(storage.active_model.channels[4].source, 58);
-        assert_eq!(storage.active_model.mixes[0].switch, 44);
+        assert_eq!(storage.active_model.channels[4].source, 59);
+        assert_eq!(storage.active_model.mixes[0].switch, 50);
         assert_eq!(storage.active_model.mixes[1].switch, 0);
         assert_eq!(storage.active_model.multiswitch_addresses[0], 16);
         assert_eq!(storage.active_model.multiswitch_addresses[1], -1);
@@ -3035,6 +3137,36 @@ mod tests {
         assert_eq!(migrated.telem_reset_src, 17);
         assert_eq!(migrated.rssi_warn_low, 42);
         assert_eq!(migrated.rssi_warn_crit, 33);
-        assert_eq!(migrated._reserved, [0u8; 103]);
+        assert_eq!(migrated.afhds2a_one_way, 0);
+        assert_eq!(migrated.crsf_rx_num, 0);
+        assert_eq!(migrated._reserved, [0u8; 101]);
+    }
+
+    #[test]
+    fn test_beep_volume_and_crsf_rx_num_config() {
+        let mut storage = RadioStorage::default_factory();
+        // Default beep volume is 50% (stored as 0 for backwards compatibility)
+        assert_eq!(storage.radio.beep_volume, 0);
+        assert_eq!(storage.radio.beep_volume_pct(), 50);
+
+        storage.radio.cycle_beep_volume();
+        assert_eq!(storage.radio.beep_volume_pct(), 60);
+        storage.radio.set_beep_volume_pct(100);
+        assert_eq!(storage.radio.beep_volume_pct(), 100);
+        storage.radio.cycle_beep_volume();
+        assert_eq!(storage.radio.beep_volume_pct(), 10);
+
+        // Out-of-range beep_volume sanitizes back to default 50%
+        storage.radio.beep_volume = 99;
+        storage.active_model.crsf_rx_num = 0xFF;
+        storage.sanitize();
+        assert_eq!(storage.radio.beep_volume_pct(), 50);
+        assert_eq!(storage.active_model.crsf_rx_num(), 63);
+
+        // Model defaults initialize CRSF RX Num from slot index, and setter supports 0..=63
+        let m5 = ModelConfig::default_for_index(5);
+        assert_eq!(m5.crsf_rx_num(), 5);
+        storage.active_model.set_crsf_rx_num(12);
+        assert_eq!(storage.active_model.crsf_rx_num(), 12);
     }
 }

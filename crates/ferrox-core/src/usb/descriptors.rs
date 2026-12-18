@@ -33,25 +33,50 @@ pub struct DeviceIdentity {
 }
 
 pub fn identity(mode: UsbMode) -> DeviceIdentity {
-    use crate::board::{ActiveBoard, BoardProfile};
+    use crate::board::{is_evolution_variant, ActiveBoard, BoardProfile};
+    let is_evo = is_evolution_variant();
     match mode {
         UsbMode::Serial => DeviceIdentity {
             vid: 0x0483,
             pid: 0x5740,
-            product: ActiveBoard::USB_PRODUCT_SERIAL,
-            serial: ActiveBoard::USB_SERIAL_SERIAL,
+            product: if is_evo {
+                "Turnigy Evo Serial"
+            } else {
+                ActiveBoard::USB_PRODUCT_SERIAL
+            },
+            serial: if is_evo {
+                "TGY-EVO-VCP"
+            } else {
+                ActiveBoard::USB_SERIAL_SERIAL
+            },
         },
         UsbMode::Composite => DeviceIdentity {
             vid: 0x1209,
             pid: 0x4968,
-            product: ActiveBoard::USB_PRODUCT_COMPOSITE,
-            serial: ActiveBoard::USB_SERIAL_COMPOSITE,
+            product: if is_evo {
+                "Turnigy Evo Radio"
+            } else {
+                ActiveBoard::USB_PRODUCT_COMPOSITE
+            },
+            serial: if is_evo {
+                "TGY-EVO-COMP"
+            } else {
+                ActiveBoard::USB_SERIAL_COMPOSITE
+            },
         },
         UsbMode::Joystick | UsbMode::Off => DeviceIdentity {
             vid: 0x1209,
             pid: 0x4F54,
-            product: ActiveBoard::USB_PRODUCT_JOYSTICK,
-            serial: ActiveBoard::USB_SERIAL_JOYSTICK,
+            product: if is_evo {
+                "Turnigy Evo Joystick"
+            } else {
+                ActiveBoard::USB_PRODUCT_JOYSTICK
+            },
+            serial: if is_evo {
+                "TGY-EVO-SIM"
+            } else {
+                ActiveBoard::USB_SERIAL_JOYSTICK
+            },
         },
     }
 }

@@ -192,10 +192,12 @@ impl MainMenuItem {
 pub enum RadioSetupItem {
     ThrottleTrim,
     Beeper,
+    BeepVolume,
     ToneStyle,
     VoiceVolume,
     VoiceInterval,
     VoiceLang,
+    Units,
     SwitchBeep,
     BacklightTimeout,
     BacklightBrightness,
@@ -277,6 +279,31 @@ pub enum DiagPage {
     RfUart,
 }
 
+/// Category of configurable physical input in the `INPUT MODES` screen.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InputModeKind {
+    /// Auxiliary ADC slot `0..=10` (mode selectable + direction reversible).
+    Adc(u8),
+    /// Digital extended switch `0..=3` (`SE`, `SF`, `SG`, `SH` — direction reversible).
+    ExtSwitch(u8),
+    /// 6-button Function Switch array (`SW1..SW6`: 6-Pos Group / Momentary / Latch + reversible).
+    FuncSwitchArray,
+}
+
+/// Declarative row entry for the board-aware `INPUT MODES` screen.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InputModeRow {
+    pub label: &'static str,
+    pub kind: InputModeKind,
+}
+
+impl InputModeRow {
+    pub const EMPTY: Self = Self {
+        label: "",
+        kind: InputModeKind::Adc(0),
+    };
+}
+
 /// Static board capabilities, bounds, and hardware hooks.
 pub trait BoardProfile: Copy + Clone + 'static {
     // Identity & USB Strings
@@ -297,7 +324,10 @@ pub trait BoardProfile: Copy + Clone + 'static {
 
     // Analog & Switch Topology
     const EXT_ADC_COUNT: usize;
+    const BUILTIN_ADC_COUNT: usize = 6;
     const TOTAL_ADC_COUNT: usize = 6 + Self::EXT_ADC_COUNT;
+    const HAS_FUNC_SWITCHES: bool = false;
+    const HAS_ADC_6POS_BUTTONS: bool = false;
     const DEFAULT_SB_MODE: AdcInputMode;
     const MAX_ADC_MODE: u8 = 7;
     const MAX_MIX_SRC: u8;
@@ -360,14 +390,61 @@ pub trait BoardProfile: Copy + Clone + 'static {
     /// Convert raw 12-bit battery ADC sample into millivolts.
     fn calculate_battery_mv(raw: u16) -> u16;
 
+    /// Default hardware input mode for auxiliary ADC slot `channel_idx` (`0..=10`).
+    #[inline]
+    fn default_adc_mode(channel_idx: usize) -> AdcInputMode {
+        match channel_idx {
+            0 => AdcInputMode::TwoPos,
+            1 => Self::DEFAULT_SB_MODE,
+            2 => AdcInputMode::ThreePos,
+            3 => AdcInputMode::TwoPos,
+            _ => AdcInputMode::Pot,
+        }
+    }
+
     /// Number of visible items in `INPUT MODES` setup screen.
     #[inline]
     fn input_setup_items(ext_adc_enabled: bool) -> usize {
         if ext_adc_enabled {
             Self::TOTAL_ADC_COUNT
         } else {
-            6
+            Self::BUILTIN_ADC_COUNT
         }
+    }
+
+    /// Populate board-aware `INPUT MODES` rows covering every physical switch, pot, slider,
+    /// and 6-button function switch array on this radio.
+    fn input_mode_rows(
+        ext_switches_enabled: bool,
+        ext_adc_enabled: bool,
+    ) -> ([InputModeRow; 16], usize) {
+        let mut rows = [InputModeRow::EMPTY; 16];
+        let mut count = 0usize;
+        let adc_n = Self::input_setup_items(ext_adc_enabled).min(11);
+        for i in 0..adc_n {
+            let label = if i < Self::AUX_NAMES.len() {
+                Self::AUX_NAMES[i]
+            } else {
+                "AUX:"
+            };
+            rows[count] = InputModeRow {
+                label,
+                kind: InputModeKind::Adc(i as u8),
+            };
+            count += 1;
+        }
+        if ext_switches_enabled {
+            for (idx, lbl) in [(0u8, "SE:"), (1u8, "SF:")] {
+                if count < rows.len() {
+                    rows[count] = InputModeRow {
+                        label: lbl,
+                        kind: InputModeKind::ExtSwitch(idx),
+                    };
+                    count += 1;
+                }
+            }
+        }
+        (rows, count)
     }
 
     /// Resolve a stored `u8` protocol ID against `Self::SUPPORTED_PROTOCOLS`,

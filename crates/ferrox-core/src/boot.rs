@@ -12,6 +12,10 @@ static TEST_KEYS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32:
 static TEST_FRONT_BUTTONS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 #[cfg(test)]
 static TEST_J4_BUTTONS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+static TEST_FUNC_SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+static TEST_FUNC_LEDS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Register platform-specific key driver.
 pub fn register_key_driver(driver: &'static mut dyn KeyDriver) {
@@ -125,6 +129,42 @@ pub fn init_j4_keys(enabled: bool) {
     if let Some(ref mut d) = unsafe { KEY_DRIVER.as_mut() } {
         d.init_j4_keys(enabled);
     }
+}
+
+/// Read 6-button function switch raw pressed bitmask (bits 0..5 = SW1..SW6).
+pub fn read_func_switches() -> u8 {
+    #[cfg(test)]
+    {
+        TEST_FUNC_SWITCHES.load(core::sync::atomic::Ordering::Relaxed) as u8
+    }
+    #[cfg(not(test))]
+    if let Some(ref mut d) = unsafe { KEY_DRIVER.as_mut() } {
+        d.read_func_switches()
+    } else {
+        0
+    }
+}
+
+/// Drive 6-button function switch indicator LEDs (bits 0..5 = LED1..LED6).
+pub fn set_func_switch_leds(mask: u8) {
+    #[cfg(test)]
+    {
+        TEST_FUNC_LEDS.store(mask as u32, core::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(test))]
+    if let Some(ref mut d) = unsafe { KEY_DRIVER.as_mut() } {
+        d.set_func_switch_leds(mask);
+    }
+}
+
+#[cfg(test)]
+pub fn test_set_func_switches(mask: u8) {
+    TEST_FUNC_SWITCHES.store((mask & 0x3F) as u32, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub fn test_get_func_leds() -> u8 {
+    TEST_FUNC_LEDS.load(core::sync::atomic::Ordering::Relaxed) as u8
 }
 
 #[cfg(test)]

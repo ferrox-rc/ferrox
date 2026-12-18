@@ -56,7 +56,7 @@ impl ChannelCfg {
     }
 
     pub fn sanitize(&mut self) {
-        if self.source > 71 {
+        if self.source > 77 {
             self.source = 0;
         }
         self.subtrim = self.subtrim.clamp(-100, 100);
@@ -73,7 +73,7 @@ pub struct InputMod {
     pub input: u8,
     /// `0` = Dual-Rate + Cubic Expo, `1` = Curve (`curve_ref`)
     pub kind: u8,
-    /// Switch condition (`0` = Always High, `1..=44` = High when active else Low)
+    /// Switch condition (`0` = Always High, `1..=50` = High when active else Low)
     pub switch: u8,
     /// High rate in percent (`10..=100`, default `100`)
     pub rate_hi: u8,
@@ -123,7 +123,7 @@ impl InputMod {
         if self.kind > 1 {
             self.kind = 0;
         }
-        if self.switch > 44 {
+        if self.switch > 50 {
             self.switch = 0;
         }
         self.rate_hi = self.rate_hi.clamp(10, 100);
@@ -144,7 +144,7 @@ pub struct ChanMod {
     pub channel: u8,
     /// Curve reference (`0` = model curve)
     pub curve_ref: u8,
-    /// Activation switch condition (`0` = Always On, `1..=44`)
+    /// Activation switch condition (`0` = Always On, `1..=50`)
     pub switch: u8,
     pub _pad: u8,
 }
@@ -168,7 +168,7 @@ impl ChanMod {
         if self.curve_ref > 0 {
             self.curve_ref = 0;
         }
-        if self.switch > 44 {
+        if self.switch > 50 {
             self.switch = 0;
         }
         self._pad = 0;

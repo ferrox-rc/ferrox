@@ -67,6 +67,7 @@ impl BoardProfile for I6xSpec {
     const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
         RadioSetupItem::ThrottleTrim,
         RadioSetupItem::Beeper,
+        RadioSetupItem::BeepVolume,
         RadioSetupItem::ToneStyle,
         RadioSetupItem::BacklightTimeout,
         RadioSetupItem::BacklightBrightness,
@@ -78,6 +79,7 @@ impl BoardProfile for I6xSpec {
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::StickMode,
         RadioSetupItem::GimbalType,
+        RadioSetupItem::Units,
         RadioSetupItem::InputSetupSubmenu,
     ];
 
@@ -143,6 +145,8 @@ impl BoardProfile for I6xSpec {
         RfProtocol::Cc2500,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm,
+        #[cfg(feature = "rf-mpm")]
+        RfProtocol::Mpm,
     ];
     const DEFAULT_PROTOCOL: RfProtocol = RfProtocol::Afhds2a;
     const HAS_INTERNAL_AFHDS2A: bool = true;
