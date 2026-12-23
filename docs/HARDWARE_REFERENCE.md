@@ -33,7 +33,7 @@ All 11 STM32F4 boards declare their physical connector (`BayConnectorKind`) and 
 | Parameter | STM32F072VB | APM32F072VB |
 | :--- | :--- | :--- |
 | **96-bit Silicon UID** | `0x1FFFF7AC` | `0x1FFFF7E8` |
-| **System Memory ROM (DFU)** | `0x1FFFC800` | `0x1FFFF000` / `0x1FFFC400` |
+| **System Memory ROM (DFU)** | `0x1FFFC800` | `0x1FFFC800` |
 | **USB DFU VID:PID** | `0483:df11` | `314b:0106` |
 | **Flash Page Size** | 2048 bytes (64 pages) | 2048 bytes |
 
