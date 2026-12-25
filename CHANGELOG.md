@@ -5,9 +5,12 @@ All notable changes to the `ferrox` project (unifying `flysky-i6s-rs` and `flysk
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-25
+
+First stable production release of Ferrox across STM32F072 / APM32F072 (FlySky FS-i6X, FS-i6S, Turnigy i6S, Turnigy Evolution) and STM32F407 / STM32F405 (RadioMaster, Jumper, FrSky, RadioLink) transmitters. Consolidates all work from `v1.0.0-rc1` through `v1.0.0-rc16` plus final pre-release fixes below.
 
 ### Fixed
+- **FrSky Q X7 ACCESS Mirrored Display (#68)**: Enabled `LCD_HORIZ_INVERT = true` (`ST7567` `MX=1` + 4-column offset) on `Qx7Hal` to match EdgeTX `x7` / `x7access` display orientation.
 - **APM32F072 System Memory DFU Jump (#69)**: Jump to `0x1FFFC800` on APM32F072 clones so software DFU reboot works reliably on FlySky FS-i6X and FS-i6S clone MCUs.
 
 ### Changed
