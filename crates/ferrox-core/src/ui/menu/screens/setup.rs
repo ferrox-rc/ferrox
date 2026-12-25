@@ -891,20 +891,57 @@ pub fn prev_sensor_for_protocol(current: u8, proto: RfProtocol) -> u8 {
 }
 
 pub const SLOT_NAMES: [&str; 4] = ["Top-L:", "Top-R:", "Btm-L:", "Btm-R:"];
+#[cfg(feature = "advanced-telem")]
 pub const SLOT_NAMES_EXT: [&str; 8] = [
     "Slot 1:", "Slot 2:", "Slot 3:", "Slot 4:", "Slot 5:", "Slot 6:", "Slot 7:", "Slot 8:",
 ];
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum TelemSetupRow {
+    #[cfg(feature = "advanced-telem")]
     Layout,
     Slot(u8),
+    #[cfg(feature = "advanced-telem")]
     FlightViewMode,
+    #[cfg(feature = "advanced-telem")]
     FlightViewSlot(u8),
     ResetSw,
     ResetAction,
     RssiLow,
     RssiCrit,
+}
+
+#[inline(never)]
+fn build_telem_rows(model: &storage::ModelConfig, rows: &mut [TelemSetupRow; 16]) -> usize {
+    let mut n = 0usize;
+    let mut push = |r: TelemSetupRow| {
+        rows[n] = r;
+        n += 1;
+    };
+    #[cfg(feature = "advanced-telem")]
+    {
+        push(TelemSetupRow::Layout);
+        for i in 0..model.telem_slot_count() {
+            push(TelemSetupRow::Slot(i as u8));
+        }
+        push(TelemSetupRow::FlightViewMode);
+        if model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT {
+            push(TelemSetupRow::FlightViewSlot(0));
+            push(TelemSetupRow::FlightViewSlot(1));
+        }
+    }
+    #[cfg(not(feature = "advanced-telem"))]
+    {
+        let _ = model;
+        for i in 0..4u8 {
+            push(TelemSetupRow::Slot(i));
+        }
+    }
+    push(TelemSetupRow::ResetSw);
+    push(TelemSetupRow::ResetAction);
+    push(TelemSetupRow::RssiLow);
+    push(TelemSetupRow::RssiCrit);
+    n
 }
 
 fn format_bracketed_str<'a>(s: &'a str, bracketed: bool, buf: &'a mut [u8; 14]) -> &'a str {
@@ -928,31 +965,9 @@ pub fn update_telem_setup(
     buzzer: &mut Buzzer,
 ) {
     let proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
-    let slot_count = storage.active_model.telem_slot_count();
-    let is_flight_view =
-        storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT;
-
-    let mut rows = [TelemSetupRow::Layout; 16];
-    let mut row_count = 0usize;
-    {
-        let mut push = |r: TelemSetupRow| {
-            rows[row_count] = r;
-            row_count += 1;
-        };
-        push(TelemSetupRow::Layout);
-        for i in 0..slot_count {
-            push(TelemSetupRow::Slot(i as u8));
-        }
-        push(TelemSetupRow::FlightViewMode);
-        if is_flight_view {
-            push(TelemSetupRow::FlightViewSlot(0));
-            push(TelemSetupRow::FlightViewSlot(1));
-        }
-        push(TelemSetupRow::ResetSw);
-        push(TelemSetupRow::ResetAction);
-        push(TelemSetupRow::RssiLow);
-        push(TelemSetupRow::RssiCrit);
-    }
+    let mut rows = [TelemSetupRow::Slot(0); 16];
+    #[allow(unused_mut)]
+    let mut row_count = build_telem_rows(&storage.active_model, &mut rows);
 
     if ctrl.selected_item >= row_count {
         ctrl.selected_item = row_count.saturating_sub(1);
@@ -989,6 +1004,7 @@ pub fn update_telem_setup(
 
         if keys.ok {
             match cur_row {
+                #[cfg(feature = "advanced-telem")]
                 TelemSetupRow::Layout => {
                     buzzer.click();
                     storage.active_model.ensure_ext_telem_init();
@@ -996,6 +1012,7 @@ pub fn update_telem_setup(
                         (storage.active_model.telem_layout + 1) % 3;
                     storage::save_active_model(storage);
                 }
+                #[cfg(feature = "advanced-telem")]
                 TelemSetupRow::FlightViewMode => {
                     buzzer.click();
                     storage.active_model.ensure_flight_view_init();
@@ -1009,10 +1026,14 @@ pub fn update_telem_setup(
                     storage::save_active_model(storage);
                 }
                 TelemSetupRow::Slot(_)
-                | TelemSetupRow::FlightViewSlot(_)
                 | TelemSetupRow::ResetSw
                 | TelemSetupRow::RssiLow
                 | TelemSetupRow::RssiCrit => {
+                    ctrl.editing = true;
+                    buzzer.click();
+                }
+                #[cfg(feature = "advanced-telem")]
+                TelemSetupRow::FlightViewSlot(_) => {
                     ctrl.editing = true;
                     buzzer.click();
                 }
@@ -1041,6 +1062,7 @@ pub fn update_telem_setup(
                     buzzer.click();
                 }
             }
+            #[cfg(feature = "advanced-telem")]
             TelemSetupRow::FlightViewSlot(idx) => {
                 let cur = storage.active_model.effective_flight_view_slots()[idx as usize];
                 if keys.up {
@@ -1103,38 +1125,20 @@ pub fn update_telem_setup(
         }
     }
 
-    // Recompute row list after potential Layout / FlightViewMode toggle
-    let slot_count = storage.active_model.telem_slot_count();
-    let is_flight_view =
-        storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT;
-    row_count = 0;
+    #[cfg(feature = "advanced-telem")]
     {
-        let mut push = |r: TelemSetupRow| {
-            rows[row_count] = r;
-            row_count += 1;
-        };
-        push(TelemSetupRow::Layout);
-        for i in 0..slot_count {
-            push(TelemSetupRow::Slot(i as u8));
+        row_count = build_telem_rows(&storage.active_model, &mut rows);
+        if ctrl.selected_item >= row_count {
+            ctrl.selected_item = row_count.saturating_sub(1);
         }
-        push(TelemSetupRow::FlightViewMode);
-        if is_flight_view {
-            push(TelemSetupRow::FlightViewSlot(0));
-            push(TelemSetupRow::FlightViewSlot(1));
-        }
-        push(TelemSetupRow::ResetSw);
-        push(TelemSetupRow::ResetAction);
-        push(TelemSetupRow::RssiLow);
-        push(TelemSetupRow::RssiCrit);
-    }
-    if ctrl.selected_item >= row_count {
-        ctrl.selected_item = row_count.saturating_sub(1);
     }
 
     widgets::draw_header(lcd, "TELEM DASH SETUP");
 
     let is_crsf = proto == RfProtocol::Crsf;
     let (eff_low, eff_crit) = storage.active_model.effective_rssi_thresholds();
+    #[cfg(feature = "advanced-telem")]
+    let slot_count = storage.active_model.telem_slot_count();
 
     for slot in 0..4 {
         let idx = ctrl.scroll_offset + slot;
@@ -1145,6 +1149,7 @@ pub fn update_telem_setup(
         let is_ed = ctrl.editing && is_sel;
         let mut s_buf = [0u8; 14];
         match rows[idx] {
+            #[cfg(feature = "advanced-telem")]
             TelemSetupRow::Layout => {
                 let val_str = match storage.active_model.telem_layout {
                     storage::TELEM_LAYOUT_6 => "6-TILE",
@@ -1155,19 +1160,29 @@ pub fn update_telem_setup(
             }
             TelemSetupRow::Slot(i) => {
                 let sensor_id = storage.active_model.effective_telem_slot(i as usize);
+                #[cfg(feature = "advanced-telem")]
                 let label = if slot_count == 4 {
                     SLOT_NAMES[i as usize]
                 } else {
                     SLOT_NAMES_EXT[i as usize]
                 };
+                #[cfg(not(feature = "advanced-telem"))]
+                let label = SLOT_NAMES[i as usize];
                 let raw_val = sensor_label_for_protocol(sensor_id, proto);
                 let val_str = format_bracketed_str(raw_val, is_ed, &mut s_buf);
                 widgets::draw_list_row_right(lcd, slot, is_sel, label, Some(val_str));
             }
+            #[cfg(feature = "advanced-telem")]
             TelemSetupRow::FlightViewMode => {
-                let val_str = if is_flight_view { "FLIGHT" } else { "MODEL" };
+                let val_str =
+                    if storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT {
+                        "FLIGHT"
+                    } else {
+                        "MODEL"
+                    };
                 widgets::draw_list_row_right(lcd, slot, is_sel, "P4 View:", Some(val_str));
             }
+            #[cfg(feature = "advanced-telem")]
             TelemSetupRow::FlightViewSlot(i) => {
                 let sensor_id = storage.active_model.effective_flight_view_slots()[i as usize];
                 let label = if i == 0 { "P4 Left:" } else { "P4 Rght:" };

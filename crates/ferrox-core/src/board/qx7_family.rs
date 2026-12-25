@@ -241,9 +241,14 @@ impl BoardIdleHook for Qx7IdleState {
         let enter_opens_menu = true;
         #[cfg(feature = "multiswitch")]
         let enter_opens_menu = dashboard.multiswitch_key_slot(storage).is_none();
+        #[cfg(feature = "advanced-telem")]
         if enter == PressEvent::Short && !menu_active && dashboard.page == 4 {
             dashboard.cycle_telem_view_mode(buzzer);
         } else if enter == PressEvent::Long && !menu_active && enter_opens_menu {
+            menu_controller.open_at(MenuState::MainMenu, buzzer);
+        }
+        #[cfg(not(feature = "advanced-telem"))]
+        if enter == PressEvent::Long && !menu_active && enter_opens_menu {
             menu_controller.open_at(MenuState::MainMenu, buzzer);
         }
 

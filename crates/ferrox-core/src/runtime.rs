@@ -1096,6 +1096,7 @@ impl BackgroundIdleManager {
                     self.board_idle.clear_menu_open_state();
                 }
             } else {
+                #[cfg(feature = "advanced-telem")]
                 if self.ok_hold_ms > 0 && self.ok_hold_ms < 500 && dashboard.page == 4 {
                     dashboard.cycle_telem_view_mode(buzzer);
                 }
@@ -1117,6 +1118,7 @@ impl BackgroundIdleManager {
         let active_idx = storage.radio.active_model;
         let model = storage.active_model();
         let timer_configs = model.all_timer_configs();
+        #[cfg(feature = "advanced-telem")]
         let active_proto = ActiveBoard::resolve_protocol(model.rf_protocol);
 
         let model_changed = self.prev_timer_model != active_idx;
@@ -1126,6 +1128,7 @@ impl BackgroundIdleManager {
                 buzzer.play_tone(2400, 100);
             }
         } else {
+            #[cfg(feature = "advanced-telem")]
             dashboard.update_telem_minmax(active_proto, &flight.telem, flight.state.battery_mv);
         }
 

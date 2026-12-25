@@ -362,6 +362,7 @@ impl St7567 {
 
     /// Render a 2x-scaled 8x12 bold character (derived from `FONT_4X6_DATA` with zero extra ROM).
     /// If `invert` is true, lit glyph pixels are cleared (useful over solid inverted bars).
+    #[cfg(any(feature = "advanced-telem", test))]
     #[inline(never)]
     pub fn draw_char_8x12(&mut self, x: i32, y: i32, c: u8, invert: bool) {
         if !(0x20..=0x7E).contains(&c) {
@@ -384,6 +385,7 @@ impl St7567 {
     }
 
     /// Render a 2x-scaled 8x12 bold ASCII string starting at top-left (x, y).
+    #[cfg(any(feature = "advanced-telem", test))]
     #[inline(never)]
     pub fn draw_str_8x12(&mut self, mut x: i32, y: i32, text: &str, invert: bool) {
         for &byte in text.as_bytes() {

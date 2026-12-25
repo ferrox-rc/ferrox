@@ -994,11 +994,10 @@ mod tests {
         let mut storage = RadioStorage::default_factory();
 
         ctrl.state = MenuState::TelemSetup;
-        ctrl.selected_item = 0; // P5 Layout:
+        ctrl.selected_item = 0;
         ctrl.scroll_offset = 0;
 
         assert_eq!(storage.active_model.telem_slots, [0, 1, 2, 3]);
-        assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_4);
 
         let mut nav = NavKeys {
             ok: true,
@@ -1011,23 +1010,28 @@ mod tests {
             pot_change: None,
         };
 
-        // Press OK on row 0 (P5 Layout) -> 6-TILE, then 8-TILE, then back to 4-TILE
-        screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_6);
-        screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_8);
-        screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_4);
+        #[cfg(feature = "advanced-telem")]
+        {
+            assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_4);
+            // Press OK on row 0 (P5 Layout) -> 6-TILE, then 8-TILE, then back to 4-TILE
+            screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_6);
+            screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_8);
+            screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
+            assert_eq!(storage.active_model.telem_layout, crate::storage::TELEM_LAYOUT_4);
 
-        // Move down to Slot 0 (row 1: Top-L)
-        nav.ok = false;
-        nav.down = true;
-        screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(ctrl.selected_item, 1);
+            // Move down to Slot 0 (row 1: Top-L)
+            nav.ok = false;
+            nav.down = true;
+            screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
+            assert_eq!(ctrl.selected_item, 1);
+            nav.down = false;
+            nav.ok = true;
+        }
 
+        let slot0_row = ctrl.selected_item;
         // Press OK to enter edit mode on Slot 0, then UP to advance 0 -> 1 (LQ/RSSI), then OK to save
-        nav.down = false;
-        nav.ok = true;
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
         assert!(ctrl.editing);
         nav.ok = false;
@@ -1039,11 +1043,11 @@ mod tests {
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
         assert!(!ctrl.editing);
 
-        // Move down to Slot 1 (row 2: Top-R), enter edit mode, step UP 1 -> 2 (TX BAT), save
+        // Move down to Slot 1 (Top-R), enter edit mode, step UP 1 -> 2 (TX BAT), save
         nav.ok = false;
         nav.down = true;
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(ctrl.selected_item, 2);
+        assert_eq!(ctrl.selected_item, slot0_row + 1);
         nav.down = false;
         nav.ok = true;
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
@@ -1073,7 +1077,14 @@ mod tests {
         let mut storage = RadioStorage::default_factory();
 
         ctrl.state = MenuState::TelemSetup;
-        ctrl.selected_item = 1; // Slot 0 (Top-L)
+        #[cfg(feature = "advanced-telem")]
+        {
+            ctrl.selected_item = 1; // Slot 0 (Top-L)
+        }
+        #[cfg(not(feature = "advanced-telem"))]
+        {
+            ctrl.selected_item = 0; // Slot 0 (Top-L)
+        }
         ctrl.scroll_offset = 0;
 
         let mut nav = NavKeys {
@@ -1186,12 +1197,13 @@ mod tests {
         let mut lcd = St7567::new();
         let mut storage = RadioStorage::default_factory();
 
-        // 4-tile + Flight View rows:
-        // 0: Layout, 1..4: Slots 1..4, 5: P4 View, 6: P4 Left, 7: P4 Rght,
-        // 8: Reset Sw, 9: Action [Reset], 10: Low, 11: Crit
         ctrl.state = MenuState::TelemSetup;
-        ctrl.selected_item = 8; // Reset Sw:
-        ctrl.scroll_offset = 5;
+        #[cfg(feature = "advanced-telem")]
+        let reset_row = 8usize;
+        #[cfg(not(feature = "advanced-telem"))]
+        let reset_row = 4usize;
+        ctrl.selected_item = reset_row;
+        ctrl.scroll_offset = reset_row.saturating_sub(3);
 
         let mut nav = NavKeys {
             ok: true,
@@ -1220,11 +1232,11 @@ mod tests {
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
         assert!(!ctrl.editing);
 
-        // Move down to Action: [Reset] (item 9) and press OK
+        // Move down to Action: [Reset] and press OK
         nav.ok = false;
         nav.down = true;
         screens::setup::update_telem_setup(&mut ctrl, &mut lcd, &nav, &mut storage, &mut buzzer);
-        assert_eq!(ctrl.selected_item, 9);
+        assert_eq!(ctrl.selected_item, reset_row + 1);
 
         nav.down = false;
         nav.ok = true;
@@ -1232,6 +1244,7 @@ mod tests {
         assert!(ctrl.request_telem_reset);
     }
 
+    #[cfg(feature = "advanced-telem")]
     #[test]
     fn test_telem_setup_flight_view_and_ext_slots() {
         let mut ctrl = MenuController::new();

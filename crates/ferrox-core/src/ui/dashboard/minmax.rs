@@ -5,6 +5,7 @@
 //! model change, telemetry reset switch, or `Telem Dash Setup -> [Reset]`.
 
 use crate::board::RfProtocol;
+#[cfg(any(feature = "rf-crsf", test))]
 use crate::crsf;
 use crate::rf::afhds2a::TelemetryData;
 
@@ -126,7 +127,7 @@ impl Default for SessionMinMax {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn rec_u8(mask: &mut u32, bit: u32, min_v: &mut u8, max_v: &mut u8, val: u8) {
     if (*mask & bit) == 0 {
         *mask |= bit;
@@ -142,7 +143,8 @@ fn rec_u8(mask: &mut u32, bit: u32, min_v: &mut u8, max_v: &mut u8, val: u8) {
     }
 }
 
-#[inline(always)]
+#[cfg(any(feature = "rf-crsf", test))]
+#[inline(never)]
 fn rec_i8(mask: &mut u32, bit: u32, min_v: &mut i8, max_v: &mut i8, val: i8) {
     if (*mask & bit) == 0 {
         *mask |= bit;
@@ -158,7 +160,7 @@ fn rec_i8(mask: &mut u32, bit: u32, min_v: &mut i8, max_v: &mut i8, val: i8) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn rec_u16(mask: &mut u32, bit: u32, min_v: &mut u16, max_v: &mut u16, val: u16) {
     if (*mask & bit) == 0 {
         *mask |= bit;
@@ -174,7 +176,7 @@ fn rec_u16(mask: &mut u32, bit: u32, min_v: &mut u16, max_v: &mut u16, val: u16)
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn rec_i16(mask: &mut u32, bit: u32, min_v: &mut i16, max_v: &mut i16, val: i16) {
     if (*mask & bit) == 0 {
         *mask |= bit;
@@ -190,7 +192,7 @@ fn rec_i16(mask: &mut u32, bit: u32, min_v: &mut i16, max_v: &mut i16, val: i16)
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn rec_u32(mask: &mut u32, bit: u32, min_v: &mut u32, max_v: &mut u32, val: u32) {
     if (*mask & bit) == 0 {
         *mask |= bit;
@@ -262,7 +264,7 @@ impl SessionMinMax {
         (self.seen_mask & bit) != 0
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn pick_u8(&self, bit: u32, min_v: u8, max_v: u8, mode: TelemViewMode) -> Option<u8> {
         if !self.has(bit) {
             return None;
@@ -270,7 +272,7 @@ impl SessionMinMax {
         Some(if mode.is_min() { min_v } else { max_v })
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn pick_i8(&self, bit: u32, min_v: i8, max_v: i8, mode: TelemViewMode) -> Option<i8> {
         if !self.has(bit) {
             return None;
@@ -278,7 +280,7 @@ impl SessionMinMax {
         Some(if mode.is_min() { min_v } else { max_v })
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn pick_u16(&self, bit: u32, min_v: u16, max_v: u16, mode: TelemViewMode) -> Option<u16> {
         if !self.has(bit) {
             return None;
@@ -286,7 +288,7 @@ impl SessionMinMax {
         Some(if mode.is_min() { min_v } else { max_v })
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn pick_i16(&self, bit: u32, min_v: i16, max_v: i16, mode: TelemViewMode) -> Option<i16> {
         if !self.has(bit) {
             return None;
@@ -294,7 +296,7 @@ impl SessionMinMax {
         Some(if mode.is_min() { min_v } else { max_v })
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn pick_u32(&self, bit: u32, min_v: u32, max_v: u32, mode: TelemViewMode) -> Option<u32> {
         if !self.has(bit) {
             return None;
@@ -315,15 +317,18 @@ impl SessionMinMax {
             );
         }
 
+        #[cfg(any(feature = "rf-crsf", test))]
         if proto == RfProtocol::Crsf {
             let ct = crsf::get_telemetry();
             self.update_from_crsf(&ct, telem);
-        } else {
-            self.update_from_telem(proto, telem);
+            return;
         }
+        self.update_from_telem(proto, telem);
     }
 
     /// Update CRSF-specific session min/max values from a snapshot.
+    #[cfg(any(feature = "rf-crsf", test))]
+    #[inline(never)]
     pub fn update_from_crsf(&mut self, ct: &crsf::protocol::CrsfTelemetry, telem: &TelemetryData) {
         if !ct.connected {
             return;
