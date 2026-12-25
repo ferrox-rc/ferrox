@@ -268,16 +268,7 @@ pub fn update_diag_anas(
             };
             lcd.draw_str_4x6(2, 22, bus_str, false);
 
-            let baud_str = match route.baud_idx {
-                0 | 6 => "115.2k",
-                1 => "400k",
-                2 => "420k",
-                3 => "921.6k",
-                4 => "1.87M",
-                5 => "100k",
-                7 => "125k",
-                _ => "400k",
-            };
+            let baud_str = crate::uart::baud_short_label(route.baud_idx);
             let fmt_str = match route.framing {
                 crate::hal::SerialFraming::Format8N1 => "8N1",
                 crate::hal::SerialFraming::Format8E2 => "8E2",

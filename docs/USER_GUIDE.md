@@ -76,7 +76,7 @@ Cycle through the standard dashboard pages during flight:
 ## 6. RF Protocols and Module Bay Routing
 
 ### Supported Protocols
-- **CRSF / ExpressLRS:** Runs at `115.2k` to `1.875M` 8N1. Open `Protocol Setup -> Configure Module` to edit ELRS/Crossfire settings without Lua scripts. Exposes `LQ`, `1RSS`, `2RSS`, `SNR`, `TX PWR`, `PKT RATE`, `TRSS`, `TQLY`, `TSNR`, and auto-zeroed GPS altitude (`GAlt`).
+- **CRSF / ExpressLRS:** Runs from `115.2k` up to `2.25M` (STM32F0), `3.75M` (STM32F4 external 1-wire S.Port), and `5.25M` (STM32F4 internal / external 2-wire) 8N1. Open `Protocol Setup -> Configure Module` to edit ELRS/Crossfire settings without Lua scripts. Exposes `LQ`, `1RSS`, `2RSS`, `SNR`, `TX PWR`, `PKT RATE`, `TRSS`, `TQLY`, `TSNR`, and auto-zeroed GPS altitude (`GAlt`).
 - **CC2500 (`rf-cc2500`):** 16 native TI CC2500 protocols over `100k 8E2` with RX Num, Freq Tune, Failsafe, and Range Check.
 - **MPM 4-in-1 (`rf-mpm`):** 85 protocols aligned with DIY-Multiprotocol-TX-Module v1.3.4+, including extended IDs (`>= 64`), FrSky S.Port (`RSSI`, `TRSS`, `TQLY`), HoTT, and DSM telemetry. Supports **DSM Forward Programming** directly over MPM in `DSMX`/`DSM2` mode.
 - **Spektrum DSM (`rf-dsm`, `dsm-fwd-prog`):** Supports native `125k 8N1` serial modules and `100k 8E2` MPM buses with on-radio Forward Programming.

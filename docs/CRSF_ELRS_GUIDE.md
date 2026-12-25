@@ -23,12 +23,15 @@ Select internal or external bay per model in `Model Setup -> Module:`. Verify li
 - **A7105 Deep Sleep:** Selecting `CRSF` automatically places the internal A7105 transceiver into deep sleep (`0x0F`) and turns off its PA/LNA switches.
 
 ### Supported Baud Rates
-Set per model in `Protocol Setup -> Baud:`:
+Set per model in `Protocol Setup -> Baud:` (automatically capped to each board and bus ceiling):
 - `115.2k (Low)`: Legacy or bench debugging
-- `416.6k (TBS)`: Standard TBS Crossfire
-- `420k (ELRS)`: Default ExpressLRS
-- `921.6k (Fast)`: High-rate ExpressLRS
-- `1.875M (Max)`: Maximum ExpressLRS packet rates
+- `400k (ELRS)`: Standard ExpressLRS / TBS Crossfire
+- `420k (CRSF)`: Default CRSF legacy rate
+- `921.6k (Fast)`: High-rate ExpressLRS (up to 500 Hz)
+- `1.87M (1kHz)`: Minimum ExpressLRS baud rate for 1000 Hz (`F1000`)
+- `2.25M`: High-speed ExpressLRS (max on STM32F072 `FS-i6S`/`FS-i6X`, `OVER8 = 0`)
+- `3.75M`: High-speed STM32F4 ExpressLRS (max on STM32F4 external 1-wire S.Port Pin 5)
+- `5.25M (Max)`: Maximum STM32F4 ExpressLRS (internal `USART1`/`USART3` DMA & external 2-wire `USART6` DMA)
 
 ### Arming Mode (`Protocol Setup -> Arm Mode:`)
 - **`CH5 (Std)`:** Standard 26-byte `0x16` channel frame using `CH5` (`AUX1`) for arming.

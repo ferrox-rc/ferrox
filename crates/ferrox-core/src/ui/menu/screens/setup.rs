@@ -1285,6 +1285,11 @@ pub fn update_rx_setup(
                                 buzzer.click();
                                 let next_target = if storage.active_model.rf_module_target() == 0 { 1 } else { 0 };
                                 storage.active_model.set_rf_module_target(next_target);
+                                storage.active_model.crsf_baud = crate::uart::clamp_crsf_baud_idx(
+                                    storage.active_model.crsf_baud,
+                                    next_target != 0,
+                                    storage.active_model.crsf_half_duplex != 0,
+                                );
                                 storage::save_active_model(storage);
                             }
                             2 => {
@@ -1295,6 +1300,11 @@ pub fn update_rx_setup(
                                 buzzer.click();
                                 storage.active_model.crsf_half_duplex =
                                     if storage.active_model.crsf_half_duplex == 0 { 1 } else { 0 };
+                                storage.active_model.crsf_baud = crate::uart::clamp_crsf_baud_idx(
+                                    storage.active_model.crsf_baud,
+                                    storage.active_model.rf_module_target() != 0,
+                                    storage.active_model.crsf_half_duplex != 0,
+                                );
                                 storage::save_active_model(storage);
                             }
                             4 => {
@@ -1331,6 +1341,11 @@ pub fn update_rx_setup(
                                 buzzer.click();
                                 storage.active_model.crsf_half_duplex =
                                     if storage.active_model.crsf_half_duplex == 0 { 1 } else { 0 };
+                                storage.active_model.crsf_baud = crate::uart::clamp_crsf_baud_idx(
+                                    storage.active_model.crsf_baud,
+                                    false,
+                                    storage.active_model.crsf_half_duplex != 0,
+                                );
                                 storage::save_active_model(storage);
                             }
                             3 => {
@@ -1504,15 +1519,15 @@ pub fn update_rx_setup(
                 }
             }
             idx if current_proto == RfProtocol::Crsf && idx == 1 + ext_off => {
+                let ext = has_ext_bay && storage.active_model.rf_module_target() != 0;
+                let hd = storage.active_model.crsf_half_duplex != 0;
+                let max_baud = crate::uart::max_crsf_baud_idx(ext, hd);
+                let cur = crate::uart::clamp_crsf_baud_idx(storage.active_model.crsf_baud, ext, hd);
                 if keys.up {
-                    storage.active_model.crsf_baud = (storage.active_model.crsf_baud + 1) % 5;
+                    storage.active_model.crsf_baud = if cur >= max_baud { 0 } else { cur + 1 };
                     buzzer.play_tone(2200, 30);
                 } else if keys.down {
-                    storage.active_model.crsf_baud = if storage.active_model.crsf_baud > 0 {
-                        storage.active_model.crsf_baud - 1
-                    } else {
-                        4
-                    };
+                    storage.active_model.crsf_baud = if cur > 0 { cur - 1 } else { max_baud };
                     buzzer.play_tone(2200, 30);
                 }
             }
@@ -2155,14 +2170,6 @@ pub fn update_rx_setup(
     }
 }
 
-const CRSF_BAUD_NAMES: [&str; 5] = [
-    "115.2k (Low)",
-    "416.6k (TBS)",
-    "420k (ELRS)",
-    "921.6k (Fast)",
-    "1.875M (Max)",
-];
-
 #[inline(never)]
 fn render_afhds_row(
     lcd: &mut St7567,
@@ -2277,8 +2284,12 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Module:", Some(target_str));
             }
             2 => {
-                let baud_idx = (storage.active_model.crsf_baud as usize).min(CRSF_BAUD_NAMES.len() - 1);
-                let name = CRSF_BAUD_NAMES[baud_idx];
+                let baud_idx = crate::uart::clamp_crsf_baud_idx(
+                    storage.active_model.crsf_baud,
+                    storage.active_model.rf_module_target() != 0,
+                    storage.active_model.crsf_half_duplex != 0,
+                ) as usize;
+                let name = crate::uart::CRSF_BAUD_MENU_NAMES[baud_idx];
                 if editing && is_sel {
                     let mut b_buf = [0u8; 20];
                     b_buf[0] = b'[';
@@ -2338,8 +2349,12 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Proto:", Some(proto_val));
             }
             1 => {
-                let baud_idx = (storage.active_model.crsf_baud as usize).min(CRSF_BAUD_NAMES.len() - 1);
-                let name = CRSF_BAUD_NAMES[baud_idx];
+                let baud_idx = crate::uart::clamp_crsf_baud_idx(
+                    storage.active_model.crsf_baud,
+                    false,
+                    storage.active_model.crsf_half_duplex != 0,
+                ) as usize;
+                let name = crate::uart::CRSF_BAUD_MENU_NAMES[baud_idx];
                 if editing && is_sel {
                     let mut b_buf = [0u8; 20];
                     b_buf[0] = b'[';

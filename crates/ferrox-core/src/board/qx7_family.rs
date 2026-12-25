@@ -301,6 +301,7 @@ pub trait Qx7FamilyProfile: Copy + Clone + 'static {
     const DISPLAY_WIDTH: usize = 128;
     const DISPLAY_HEIGHT: usize = 64;
     const BAY_CONNECTOR: crate::board::BayConnectorKind = crate::board::BayConnectorKind::Jr5Pin;
+    const HAS_EXTERNAL_FULL_DUPLEX_UART: bool = true;
 }
 
 macro_rules! impl_qx7_board_profile {
@@ -475,6 +476,10 @@ macro_rules! impl_qx7_board_profile {
             const HAS_INTERNAL_AFHDS2A: bool = false;
             const HAS_INTERNAL_CRSF: bool = true;
             const HAS_EXTERNAL_MODULE_BAY: bool = true;
+            const MAX_CRSF_BAUD_IDX_FULL: u8 = crate::uart::CRSF_BAUD_5M25;
+            const MAX_CRSF_BAUD_IDX_HALF: u8 = crate::uart::CRSF_BAUD_3M75;
+            const HAS_EXTERNAL_FULL_DUPLEX_UART: bool =
+                <$spec as Qx7FamilyProfile>::HAS_EXTERNAL_FULL_DUPLEX_UART;
 
             #[inline]
             fn eeprom_crc16(data: &[u8]) -> u16 {

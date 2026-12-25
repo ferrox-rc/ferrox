@@ -354,6 +354,15 @@ pub trait BoardProfile: Copy + Clone + 'static {
     const HAS_INTERNAL_AFHDS2A: bool;
     const HAS_INTERNAL_CRSF: bool;
     const HAS_EXTERNAL_MODULE_BAY: bool = false;
+    /// Maximum CRSF menu baud index for full-duplex DMA UART routes
+    /// (`5` = 2.25M on STM32F0 `OVER8=0`; `7` = 5.25M on STM32F4).
+    const MAX_CRSF_BAUD_IDX_FULL: u8 = 5;
+    /// Maximum CRSF menu baud index for 1-wire half-duplex S.Port routes
+    /// (`5` = 2.25M on STM32F0; `6` = 3.75M on STM32F4 Pin 5 `USART2`).
+    const MAX_CRSF_BAUD_IDX_HALF: u8 = 5;
+    /// True when the external bay has a dedicated full-duplex DMA UART (`USART6` PC6/PC7 on F4).
+    /// Boards where PC6 is `INT_RF_PWR` (T-Pro V2, T12) route external CRSF over Pin 5 (`USART2`).
+    const HAS_EXTERNAL_FULL_DUPLEX_UART: bool = false;
     const BAY_CONNECTOR: BayConnectorKind = BayConnectorKind::Jr5Pin;
     const INTERNAL_MODULE: InternalModuleKind = InternalModuleKind::UartCrsf;
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol];

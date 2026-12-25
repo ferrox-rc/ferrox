@@ -192,10 +192,21 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
     }
 
     /// Configure `USART3` (`PB10`/`PB11`, APB1 42 MHz) + `DMA1_Stream1` Ch 4 RX circular ring.
-    unsafe fn enable_internal_usart3(brr_apb1: u32, cr1_extra: u32, cr2_extra: u32, hdsel: bool) {
+    unsafe fn enable_internal_usart3(
+        brr_apb1: u32,
+        over8_apb1: bool,
+        cr1_extra: u32,
+        cr2_extra: u32,
+        hdsel: bool,
+    ) {
         let usart3 = &*pac::USART3::ptr();
         let dma1 = &*pac::DMA1::ptr();
 
+        // RM0090 §30.6.4: write OVER8 while UE = 0 before programming BRR and enabling UE.
+        let over8_bit = if over8_apb1 { 1u32 << 15 } else { 0u32 };
+        if over8_apb1 {
+            usart3.cr1.write(|w| w.bits(over8_bit));
+        }
         usart3.cr2.write(|w| w.bits(cr2_extra));
         let hdsel_bit = if hdsel { 1 << 3 } else { 0 };
         usart3.cr3.write(|w| w.bits((1 << 6) | hdsel_bit)); // DMAR (+ optional HDSEL)
@@ -224,7 +235,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         RX_TAIL = 0;
         usart3
             .cr1
-            .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+            .write(|w| w.bits(over8_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
     }
 
     fn apply_passthrough_config(
@@ -274,8 +285,12 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         }
 
         let baud = baud_rate.clamp(9_600, 2_000_000);
-        let brr_apb2 = ((84_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
-        let brr_apb1 = ((42_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (brr_apb2, over8_apb2) = ferrox_core::uart::compute_usart_brr(84_000_000, baud);
+        let (brr_apb1, over8_apb1) = ferrox_core::uart::compute_usart_brr(42_000_000, baud);
+        let over8_apb2_bit = if over8_apb2 { 1u32 << 15 } else { 0u32 };
+        let over8_apb1_bit = if over8_apb1 { 1u32 << 15 } else { 0u32 };
+        let brr_apb2 = brr_apb2 as u32;
+        let brr_apb1 = brr_apb1 as u32;
         let (cr1_extra, cr2_extra) = Self::framing_cr_bits(framing);
 
         let mode = if !external_bay {
@@ -290,6 +305,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         unsafe {
             match mode {
                 BusMode::InternalUsart1 => {
+                    if over8_apb2 {
+                        usart1.cr1.write(|w| w.bits(over8_apb2_bit));
+                    }
                     usart1.cr2.write(|w| w.bits(cr2_extra));
                     usart1.cr3.write(|w| w.bits(1 << 6)); // DMAR, full-duplex
                     usart1.brr.write(|w| w.bits(brr_apb2));
@@ -312,21 +330,26 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     });
 
                     RX_TAIL = 0;
-                    usart1
-                        .cr1
-                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                    usart1.cr1.write(|w| {
+                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    });
                 }
                 BusMode::InternalUsart3 => {
-                    Self::enable_internal_usart3(brr_apb1, cr1_extra, cr2_extra, false);
+                    Self::enable_internal_usart3(brr_apb1, over8_apb1, cr1_extra, cr2_extra, false);
                 }
                 BusMode::ExternalSportUsart2 => {
+                    if over8_apb1 {
+                        usart2.cr1.write(|w| w.bits(over8_apb1_bit));
+                    }
                     usart2.cr2.write(|w| w.bits(cr2_extra));
                     usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
                     usart2.brr.write(|w| w.bits(brr_apb1));
                     let _ = usart2.sr.read().bits();
                     let _ = usart2.dr.read().bits();
                     usart2.cr1.write(|w| {
-                        w.bits((1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra)
+                        w.bits(
+                            over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra,
+                        )
                     });
                     let mut cp = cortex_m::peripheral::Peripherals::steal();
                     cp.NVIC.set_priority(pac::Interrupt::USART2, 0x30);
@@ -335,6 +358,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 }
                 BusMode::ExternalFullUsart6 => {
                     Self::set_pc6_af(8);
+                    if over8_apb2 {
+                        usart6.cr1.write(|w| w.bits(over8_apb2_bit));
+                    }
                     usart6.cr2.write(|w| w.bits(cr2_extra));
                     usart6.cr3.write(|w| w.bits(1 << 6)); // DMAR
                     usart6.brr.write(|w| w.bits(brr_apb2));
@@ -357,9 +383,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     });
 
                     RX_TAIL = 0;
-                    usart6
-                        .cr1
-                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                    usart6.cr1.write(|w| {
+                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    });
                 }
                 BusMode::ExternalSplitMpm => {}
             }
@@ -415,18 +441,15 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             return;
         }
 
-        // APB2 = 84 MHz (USART1, USART6); APB1 = 42 MHz (USART2, USART3)
-        let (brr_apb2, brr_apb1) = match cfg.baud_idx {
-            0 => (729, 365), // 115200 baud
-            1 => (210, 105), // 400000 baud
-            2 => (200, 100), // 420000 baud
-            3 => (91, 46),   // 921600 baud
-            4 => (45, 22),   // 1875000 baud
-            5 => (840, 420), // 100000 baud (MPM / CC2500)
-            6 => (729, 365), // 115200 baud (DSM Satellite)
-            7 => (672, 336), // 125000 baud (Native DSM serial TX, exact 0.00% error)
-            _ => (210, 105), // fallback 400k
-        };
+        // APB2 = 84 MHz (USART1, USART6); APB1 = 42 MHz (USART2, USART3).
+        // Uses OVER8=0 whenever N>=16, and OVER8=1 with BRR[3]=0 for APB1 rates > 2.625 Mbaud
+        // (3.75M -> 0x13, 5.25M -> 0x10 exact) per RM0090 §30.3.4.
+        let (brr_apb2, over8_apb2) = ferrox_core::uart::route_brr_for_clock(84_000_000, cfg.baud_idx);
+        let (brr_apb1, over8_apb1) = ferrox_core::uart::route_brr_for_clock(42_000_000, cfg.baud_idx);
+        let over8_apb2_bit = if over8_apb2 { 1u32 << 15 } else { 0u32 };
+        let over8_apb1_bit = if over8_apb1 { 1u32 << 15 } else { 0u32 };
+        let brr_apb2 = brr_apb2 as u32;
+        let brr_apb1 = brr_apb1 as u32;
         let (cr1_extra, cr2_extra) = Self::framing_cr_bits(cfg.framing);
 
         let mode = Self::bus_mode_from_route(cfg);
@@ -435,6 +458,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         unsafe {
             match mode {
                 BusMode::InternalUsart1 => {
+                    if over8_apb2 {
+                        usart1.cr1.write(|w| w.bits(over8_apb2_bit));
+                    }
                     usart1.cr2.write(|w| w.bits(cr2_extra));
                     let hdsel = if self.last_half_duplex { 1 << 3 } else { 0 };
                     usart1.cr3.write(|w| w.bits((1 << 6) | hdsel));
@@ -459,13 +485,14 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     });
 
                     RX_TAIL = 0;
-                    usart1
-                        .cr1
-                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                    usart1.cr1.write(|w| {
+                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    });
                 }
                 BusMode::InternalUsart3 => {
                     Self::enable_internal_usart3(
                         brr_apb1,
+                        over8_apb1,
                         cr1_extra,
                         cr2_extra,
                         self.last_half_duplex,
@@ -476,13 +503,18 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     // USART2 (PD5 TX / PD6 RX) with external PD4 direction buffer.
                     // ONEBIT=1 (RM0090 §30.6.6) tolerates slow S.Port transistor inverter edges;
                     // RXNEIE ISR feeds a 256-byte ring buffer (avoids DMA1 Stream 5 DAC1 conflict).
+                    if over8_apb1 {
+                        usart2.cr1.write(|w| w.bits(over8_apb1_bit));
+                    }
                     usart2.cr2.write(|w| w.bits(cr2_extra));
                     usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
                     usart2.brr.write(|w| w.bits(brr_apb1));
                     let _ = usart2.sr.read().bits();
                     let _ = usart2.dr.read().bits();
                     usart2.cr1.write(|w| {
-                        w.bits((1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra)
+                        w.bits(
+                            over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra,
+                        )
                     });
                     let mut cp = cortex_m::peripheral::Peripherals::steal();
                     cp.NVIC.set_priority(pac::Interrupt::USART2, 0x30);
@@ -492,6 +524,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 BusMode::ExternalFullUsart6 => {
                     // External CRSF Full-Duplex on JR Pins 1/2: USART6 (PC6 TX / PC7 RX)
                     Self::set_pc6_af(8);
+                    if over8_apb2 {
+                        usart6.cr1.write(|w| w.bits(over8_apb2_bit));
+                    }
                     usart6.cr2.write(|w| w.bits(cr2_extra));
                     usart6.cr3.write(|w| w.bits(1 << 6)); // DMAR
                     usart6.brr.write(|w| w.bits(brr_apb2));
@@ -515,9 +550,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     });
 
                     RX_TAIL = 0;
-                    usart6
-                        .cr1
-                        .write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+                    usart6.cr1.write(|w| {
+                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    });
                 }
                 BusMode::ExternalSplitMpm => {
                     // External MPM 4-in-1 / CC2500 / DSM:

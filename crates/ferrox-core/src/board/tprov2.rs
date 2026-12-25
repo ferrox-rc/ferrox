@@ -50,6 +50,7 @@ impl Qx7FamilyProfile for TProV2Spec {
         0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 33, 34, 58, 59, 72, 73, 74, 75, 76, 77,
     ];
     const BAY_CONNECTOR: crate::board::BayConnectorKind = crate::board::BayConnectorKind::Nano8Pin;
+    const HAS_EXTERNAL_FULL_DUPLEX_UART: bool = false;
 }
 
 impl_qx7_board_profile!(TProV2Spec);

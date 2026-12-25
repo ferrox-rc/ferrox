@@ -778,7 +778,7 @@ pub struct ModelConfig {
     pub rf_protocol: u8,          // 69: 0: AFHDS 2A, 1: CRSF, 2: CC2500, 3: DSM, 4: MPM
     pub rf_module_target: u8,     // 70: 0: Internal Module, 1: External Bay
     pub rf_power: u8,             // 71: AFHDS 2A RF power (0: 100mW, 1: 10mW, 2: 1mW, 3: 100uW)
-    pub crsf_baud: u8,            // 72: 0: 115.2k, 1: 416.6k, 2: 420k, 3: 921.6k, 4: 1.875M
+    pub crsf_baud: u8,            // 72: 0: 115.2k, 1: 400k, 2: 420k, 3: 921.6k, 4: 1.87M, 5: 2.25M, 6: 3.75M, 7: 5.25M
     pub crsf_half_duplex: u8,     // 73: 0: Full-Duplex, 1: Half-Duplex (S.Port Pin 5)
     pub crsf_arm_mode: u8,        // 74: 0: CH5, 1: Switch (ELRS 4.0)
     pub dsm_sub_proto: u8,        // 75: DSM sub-protocol (0..3)
@@ -1837,13 +1837,15 @@ impl RadioStorage {
         if (m.dsm_sub_proto & 0x7F) > 3 {
             m.dsm_sub_proto &= 0x80;
         }
-        if m.crsf_baud > 4 {
-            m.crsf_baud = 2;
-        }
-        m.crsf_rx_num &= 0x3F;
         if m.crsf_half_duplex > 1 {
             m.crsf_half_duplex = 0;
         }
+        m.crsf_baud = crate::uart::clamp_crsf_baud_idx(
+            m.crsf_baud,
+            crate::board::ActiveBoard::HAS_EXTERNAL_MODULE_BAY && m.rf_module_target() != 0,
+            m.crsf_half_duplex != 0,
+        );
+        m.crsf_rx_num &= 0x3F;
         if m.trim_mode > 2 {
             m.trim_mode = 0;
         }

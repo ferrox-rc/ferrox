@@ -44,6 +44,7 @@ impl Qx7FamilyProfile for T12Spec {
         &["SA:", "SB:", "SC:", "SD:", "S1:", "S2:", "SE:", "SF:"];
     const ADAPTIVE_CH_NAMES: &'static [&'static str] = &["A", "B", "C", "D", "1", "2", "E", "F"];
     const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 58];
+    const HAS_EXTERNAL_FULL_DUPLEX_UART: bool = false;
 }
 
 impl_qx7_board_profile!(T12Spec);

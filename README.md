@@ -86,7 +86,7 @@ Ferrox selects hardware pinouts and UI layouts at compile time. For per-board sw
 
 ### RF Protocols (Native Configurators, No Lua)
 - Dual-module UART routing on STM32F4 lets each model select the internal module or external JR/Nano bay.
-- CRSF and ExpressLRS up to 1.875 Mbaud with a built-in parameter configurator, Model Match (`RX Num`), signed RSSI/LQ/SNR/GAlt telemetry, and optional CRSF MultiSwitch (`Set4`).
+- CRSF and ExpressLRS up to 5.25 Mbaud on STM32F4 (3.75 Mbaud external 1-wire S.Port, 2.25 Mbaud on STM32F0) with a built-in parameter configurator, Model Match (`RX Num`), signed RSSI/LQ/SNR/GAlt telemetry, and optional CRSF MultiSwitch (`Set4`).
 - Dedicated CC2500 catalog (16 TI CC2500 protocols) and 4-in-1 Multi-Protocol Module catalog (85 protocols aligned with upstream v1.3.4+) with FrSky S.Port, HoTT, and DSM telemetry.
 - Spektrum DSM2 and DSMX over native 125k 8N1 serial or 4-in-1 MPM, including on-radio Spektrum Forward Programming (`dsm-fwd-prog`).
 - FlySky AFHDS 2A over internal A7105 SPI on STM32F0 radios, supporting 18-channel output, 2-way i-BUS telemetry, 1-way receivers (`FS-A3`), and range test mode.

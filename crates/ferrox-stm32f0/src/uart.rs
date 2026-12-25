@@ -134,21 +134,16 @@ impl I6xSerialPort {
                 gpioa.afrh.modify(|_, w| w.afrh15().af1());
             }
 
-            // Disable USART (UE = 0) before writing BRR, CR2 (STOP/RXINV/TXINV), and CR3.
+            // Disable USART (UE = 0) before writing OVER8, BRR, CR2 (STOP/RXINV/TXINV), and CR3.
+            // RM0091 §27.8.1: OVER8 can only be written while UE = 0, before BRR and enabling UE.
             usart2.cr1.write(|w| w.bits(0));
 
-            let brr = match baud_idx {
-                0 => 417,
-                1 => 115,
-                2 => 114,
-                3 => 52,
-                4 => 26,
-                5 => 480, // 100,000 baud (MULTI-Module DSM 8E2)
-                6 => 417, // 115,200 baud (Spektrum Satellite 8N1)
-                7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
-                _ => 115,
-            };
-            usart2.brr.write(|w| w.bits(brr));
+            let (brr, over8) = ferrox_core::uart::route_brr_for_clock(48_000_000, baud_idx);
+            let over8_bit = if over8 { 1u32 << 15 } else { 0u32 };
+            if over8 {
+                usart2.cr1.write(|w| w.bits(over8_bit));
+            }
+            usart2.brr.write(|w| w.bits(brr as u32));
 
             // CR2: STOP bits (13:12) + optional hardware RXINV (16) / TXINV (17)
             usart2.cr2.write(|w| w.bits(f0_cr2_bits(baud_idx, inverted)));
@@ -187,14 +182,14 @@ impl I6xSerialPort {
             cp.NVIC.set_priority(pac::Interrupt::USART2, 0x40);
             cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USART2);
 
-            // Enable USART, TX, RX, TCIE
+            // Enable USART, TX, RX, TCIE (+ OVER8 if required)
             // If baud_idx == 5 (100k 8E2): M0=1 (bit 12, 9 data bits), PCE=1 (bit 10, parity enable), PS=0 (even parity)
             let cr1_flags = if baud_idx == 5 {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | (1 << 10) | (1 << 12)
             } else {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
             };
-            usart2.cr1.write(|w| w.bits(cr1_flags));
+            usart2.cr1.write(|w| w.bits(over8_bit | cr1_flags));
         }
     }
 }
@@ -264,16 +259,20 @@ impl SerialPort for I6xSerialPort {
             return;
         }
         let baud = baud_rate.clamp(9_600, 2_000_000);
-        let brr = ((48_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (brr, over8) = ferrox_core::uart::compute_usart_brr(48_000_000, baud);
+        let over8_bit = if over8 { 1u32 << 15 } else { 0u32 };
         let (cr1_extra, cr2_extra) = f0_framing_cr_bits(framing);
         unsafe {
             let usart2 = &*pac::USART2::ptr();
             usart2.cr1.write(|w| w.bits(0));
-            usart2.brr.write(|w| w.bits(brr));
+            if over8 {
+                usart2.cr1.write(|w| w.bits(over8_bit));
+            }
+            usart2.brr.write(|w| w.bits(brr as u32));
             usart2.cr2.write(|w| w.bits(cr2_extra));
-            usart2
-                .cr1
-                .write(|w| w.bits((1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra));
+            usart2.cr1.write(|w| {
+                w.bits(over8_bit | (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra)
+            });
         }
     }
 
@@ -438,21 +437,16 @@ impl I6sSerialPort {
                 gpiob.afrl.modify(|_, w| w.afrl7().af0());
             }
 
-            // Disable USART (UE = 0) before writing BRR, CR2 (STOP/RXINV/TXINV), and CR3.
+            // Disable USART (UE = 0) before writing OVER8, BRR, CR2 (STOP/RXINV/TXINV), and CR3.
+            // RM0091 §27.8.1: OVER8 can only be written while UE = 0, before BRR and enabling UE.
             usart1.cr1.write(|w| w.bits(0));
 
-            let brr = match baud_idx {
-                0 => 417,
-                1 => 115,
-                2 => 114,
-                3 => 52,
-                4 => 26,
-                5 => 480, // 100,000 baud (MULTI-Module DSM 8E2)
-                6 => 417, // 115,200 baud (Spektrum Satellite 8N1)
-                7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
-                _ => 115,
-            };
-            usart1.brr.write(|w| w.bits(brr));
+            let (brr, over8) = ferrox_core::uart::route_brr_for_clock(48_000_000, baud_idx);
+            let over8_bit = if over8 { 1u32 << 15 } else { 0u32 };
+            if over8 {
+                usart1.cr1.write(|w| w.bits(over8_bit));
+            }
+            usart1.brr.write(|w| w.bits(brr as u32));
 
             // CR2: STOP bits (13:12) + optional hardware RXINV (16) / TXINV (17)
             usart1.cr2.write(|w| w.bits(f0_cr2_bits(baud_idx, inverted)));
@@ -491,14 +485,14 @@ impl I6sSerialPort {
             cp.NVIC.set_priority(pac::Interrupt::USART1, 0x40);
             cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USART1);
 
-            // Enable USART, TX, RX, TCIE
+            // Enable USART, TX, RX, TCIE (+ OVER8 if required)
             // If baud_idx == 5 (100k 8E2): M0=1 (bit 12, 9 data bits), PCE=1 (bit 10, parity enable), PS=0 (even parity)
             let cr1_flags = if baud_idx == 5 {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | (1 << 10) | (1 << 12)
             } else {
                 (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
             };
-            usart1.cr1.write(|w| w.bits(cr1_flags));
+            usart1.cr1.write(|w| w.bits(over8_bit | cr1_flags));
         }
     }
 }
@@ -568,16 +562,20 @@ impl SerialPort for I6sSerialPort {
             return;
         }
         let baud = baud_rate.clamp(9_600, 2_000_000);
-        let brr = ((48_000_000u32 + baud / 2) / baud).clamp(16, 0xFFFF);
+        let (brr, over8) = ferrox_core::uart::compute_usart_brr(48_000_000, baud);
+        let over8_bit = if over8 { 1u32 << 15 } else { 0u32 };
         let (cr1_extra, cr2_extra) = f0_framing_cr_bits(framing);
         unsafe {
             let usart1 = &*pac::USART1::ptr();
             usart1.cr1.write(|w| w.bits(0));
-            usart1.brr.write(|w| w.bits(brr));
+            if over8 {
+                usart1.cr1.write(|w| w.bits(over8_bit));
+            }
+            usart1.brr.write(|w| w.bits(brr as u32));
             usart1.cr2.write(|w| w.bits(cr2_extra));
-            usart1
-                .cr1
-                .write(|w| w.bits((1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra));
+            usart1.cr1.write(|w| {
+                w.bits(over8_bit | (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | cr1_extra)
+            });
         }
     }
 

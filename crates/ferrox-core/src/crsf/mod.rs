@@ -4449,12 +4449,13 @@ mod tests {
 
     #[test]
     fn test_crsf_baud_and_half_duplex_configuration() {
-        // Test BRR calculation for 1.875M baud (index 4)
+        // Test BRR calculation for CRSF baud rates @ 48 MHz (STM32F0)
         assert_eq!(uart::get_brr_for_baud(0), 417); // 115.2k
-        assert_eq!(uart::get_brr_for_baud(1), 115); // 416.6k
+        assert_eq!(uart::get_brr_for_baud(1), 120); // 400k (exact ELRS)
         assert_eq!(uart::get_brr_for_baud(2), 114); // 420k
         assert_eq!(uart::get_brr_for_baud(3), 52); // 921.6k
-        assert_eq!(uart::get_brr_for_baud(4), 26); // 1.875M
+        assert_eq!(uart::get_brr_for_baud(4), 26); // 1.87M
+        assert_eq!(uart::get_brr_for_baud(uart::BAUD_IDX_CRSF_2M25), 21); // 2.25M
 
         // Test configuring external CRSF half-duplex at 1.875M baud via configure_route
         let hd_route = uart::resolve_serial_route(crate::board::RfProtocol::Crsf, true, true, 4);

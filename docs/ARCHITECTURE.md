@@ -57,7 +57,7 @@ flowchart TD
 ```
 
 ### Priority Rules
-- **RF Serial Telemetry RX (`USART1`/`USART2`/`USART3`/`USART6`):** Assigned high NVIC priority (and circular DMA on STM32F4) so high-rate CRSF frames (up to 1.875 Mbaud) never overrun during LCD flushes or SD reads.
+- **RF Serial Telemetry RX (`USART1`/`USART2`/`USART3`/`USART6`):** Assigned high NVIC priority (and circular DMA on STM32F4) so high-rate CRSF frames (up to 5.25 Mbaud internal / 3.75 Mbaud external 1-wire on STM32F4, 2.25 Mbaud on STM32F0) never overrun during LCD flushes or SD reads.
 - **RF Packet Timing (`TIM16` and `EXTI2_3` on STM32F0):** Priority `0x80` fires every `3.850 ms` (`259.74 Hz`) for AFHDS 2A hopping and reads channel pulses from the lock-free SPSC triple buffer (`CHANNEL_BUFFER`) without disabling interrupts.
 - **USB Full-Speed / OTG_FS:** Assigned lower priority (`0xC0`) than RF timing and UART RX so host stalls or bulk transfers cannot delay an RF frame.
 - **Flight Pipeline vs. UI:** `FlightPipeline::tick` computes conditioned inputs and Q10 mixer outputs every main loop pass, while `BackgroundIdleManager::tick` throttles LCD rendering to ~30 Hz and defers EEPROM/SD writes until the model is disarmed.
