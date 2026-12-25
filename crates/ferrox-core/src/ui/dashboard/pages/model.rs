@@ -1,22 +1,25 @@
-//! Page 3 (P4/5): Large-Font Customizable Flight View & Classic Model Dashboard.
-//!
-//! - `FLIGHT_VIEW_MODE_FLIGHT` (default): 2 large-font (`8x12`) customizable hero tiles
-//!   (default Timer 1 + RX Battery), live trim readout + Arm/Type badge, and the adaptive
-//!   switch/pot strip.
-//! - `FLIGHT_VIEW_MODE_MODEL`: Classic model info (Name, Type, RxID, Throttle Curve, RX V, RSSI/LQ).
+//! Page 3 (P4/5): Large-Font Customizable Flight View (`advanced-telem`) & Classic Model Dashboard.
 
 use crate::board::BoardProfile;
 use crate::display::St7567;
+#[cfg(feature = "advanced-telem")]
 use crate::input::InputState;
 use crate::rf::afhds2a::TelemetryData;
-use crate::storage::{RadioStorage, FLIGHT_VIEW_MODE_MODEL};
+use crate::storage::RadioStorage;
+#[cfg(feature = "advanced-telem")]
+use crate::storage::FLIGHT_VIEW_MODE_MODEL;
+#[cfg(feature = "advanced-telem")]
 use crate::timer::TimerBank;
+#[cfg(feature = "advanced-telem")]
 use crate::trim::TrimController;
+#[cfg(feature = "advanced-telem")]
 use crate::ui::dashboard::minmax::{SessionMinMax, TelemViewMode};
+#[cfg(feature = "advanced-telem")]
 use crate::ui::dashboard::pages::{gimbals, telemetry};
 use crate::ui::format::{ascii_as_str, format_vbat, u32_to_hex};
 use crate::ui::widgets;
 
+#[cfg(feature = "advanced-telem")]
 fn write_trim_token(axis: u8, val: i8, out: &mut [u8], mut pos: usize) -> usize {
     if pos + 3 > out.len() {
         return pos;
@@ -43,21 +46,22 @@ fn write_trim_token(axis: u8, val: i8, out: &mut [u8], mut pos: usize) -> usize 
     pos
 }
 
+#[cfg(feature = "advanced-telem")]
 #[inline(never)]
 fn render_hero_tile(
     lcd: &mut St7567,
     x: i32,
-    reading: &telemetry::SensorReading<'_>,
+    label: &str,
+    val: &str,
+    meta: telemetry::ReadingMeta,
     blink_on: bool,
 ) {
-    lcd.draw_str_4x6(x, 13, reading.label, false);
-    if reading.is_stale {
+    lcd.draw_str_4x6(x, 13, label, false);
+    if meta.is_stale() {
         lcd.draw_str_4x6(x + 54, 13, "*", false);
     }
 
-    let val = reading.val;
-    let invert_alert = reading.is_alert && blink_on;
-    // Use crisp 2x bold 8x12 font when value fits inside 60px column (<= 7 chars)
+    let invert_alert = meta.is_alert() && blink_on;
     if val.len() <= 7 {
         let w = (val.len() as u32) * 8;
         if invert_alert && w > 0 {
@@ -77,6 +81,7 @@ fn render_hero_tile(
     }
 }
 
+#[cfg(feature = "advanced-telem")]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn render_flight_view(
@@ -94,64 +99,53 @@ fn render_flight_view(
 ) {
     let active = storage.active_model();
     let proto = crate::board::ActiveBoard::resolve_protocol(active.rf_protocol);
+    let is_crsf = proto == crate::board::RfProtocol::Crsf;
     let is_imperial = storage.radio.is_imperial();
     let slots = active.effective_flight_view_slots();
 
-    // Top half (y = 13..34): 2 large-font customizable hero tiles
     let mut buf = [0u8; 12];
-    let left_reading = telemetry::format_sensor_reading(
-        slots[0],
-        proto,
-        is_imperial,
-        telem,
-        state.battery_mv,
-        storage,
-        timers,
-        minmax,
-        TelemViewMode::Live,
-        now_ms,
-        &mut buf,
-    );
-    render_hero_tile(lcd, 3, &left_reading, blink_on);
-
-    let mut buf2 = [0u8; 12];
-    let right_reading = telemetry::format_sensor_reading(
-        slots[1],
-        proto,
-        is_imperial,
-        telem,
-        state.battery_mv,
-        storage,
-        timers,
-        minmax,
-        TelemViewMode::Live,
-        now_ms,
-        &mut buf2,
-    );
-    render_hero_tile(lcd, 67, &right_reading, blink_on);
+    for (i, &x) in [3i32, 67i32].iter().enumerate() {
+        let sensor_id = slots[i];
+        let meta = telemetry::format_sensor_value(
+            sensor_id,
+            proto,
+            is_imperial,
+            telem,
+            state.battery_mv,
+            storage,
+            timers,
+            minmax,
+            TelemViewMode::Live,
+            now_ms,
+            &mut buf,
+        );
+        render_hero_tile(
+            lcd,
+            x,
+            telemetry::tile_label(sensor_id, is_crsf),
+            ascii_as_str(&buf[..meta.len as usize]),
+            meta,
+            blink_on,
+        );
+    }
 
     lcd.draw_vline(64, 12, 23, true);
     lcd.draw_hline(2, 35, 124, true);
 
-    // Middle strip (y = 37..43): Compact trim summary + Arm/Safe (or Model Type) badge
     let mut trm_buf = [b' '; 24];
     let mut pos = 0;
-    pos = write_trim_token(b'A', trims.values.roll, &mut trm_buf, pos);
-    if pos < trm_buf.len() {
-        trm_buf[pos] = b' ';
-        pos += 1;
+    for &(axis, val) in &[
+        (b'A', trims.values.roll),
+        (b'E', trims.values.pitch),
+        (b'T', trims.values.throttle),
+        (b'R', trims.values.yaw),
+    ] {
+        if pos > 0 && pos < trm_buf.len() {
+            trm_buf[pos] = b' ';
+            pos += 1;
+        }
+        pos = write_trim_token(axis, val, &mut trm_buf, pos);
     }
-    pos = write_trim_token(b'E', trims.values.pitch, &mut trm_buf, pos);
-    if pos < trm_buf.len() {
-        trm_buf[pos] = b' ';
-        pos += 1;
-    }
-    pos = write_trim_token(b'T', trims.values.throttle, &mut trm_buf, pos);
-    if pos < trm_buf.len() {
-        trm_buf[pos] = b' ';
-        pos += 1;
-    }
-    pos = write_trim_token(b'R', trims.values.yaw, &mut trm_buf, pos);
     lcd.draw_str_4x6(2, 37, ascii_as_str(&trm_buf[..pos]), false);
 
     let screen_w = crate::display::st7567::WIDTH as i32;
@@ -171,7 +165,6 @@ fn render_flight_view(
         lcd.draw_str_4x6(bx, 37, mtype, false);
     }
 
-    // Bottom strip (y = 46..53): Live Switches & Pots (board-adaptive)
     let ext_adc = storage.radio.ext_adc != 0;
     let has_custom_modes = storage.radio.adc_modes.iter().any(|&m| m != 0);
     if !has_custom_modes && !ext_adc {
@@ -180,7 +173,6 @@ fn render_flight_view(
         gimbals::render_adaptive_layout(lcd, state, storage);
     }
 
-    // Standardized Footer (y = 55..63)
     if is_binding {
         widgets::draw_footer(lcd, "[ESC] Finish Bind");
     } else {
@@ -200,21 +192,18 @@ pub fn render_model_info(
     let proto = crate::board::ActiveBoard::resolve_protocol(active.rf_protocol);
     let is_crsf = proto == crate::board::RfProtocol::Crsf;
 
-    // Line 1 (y = 14): Model Name & Type
     let m_name = ascii_as_str(&active.name);
     lcd.draw_str_6x10(2, 14, m_name, false);
 
     let type_str = active.model_type().as_str();
     lcd.draw_str_6x10(74, 14, type_str, false);
 
-    // Line 2 (y = 24): Receiver ID
     let mut rx_buf = [b'0'; 8];
     u32_to_hex(active.rx_id, &mut rx_buf);
     let rx_str = ascii_as_str(&rx_buf);
     lcd.draw_str_6x10(2, 24, "RxID:", false);
     lcd.draw_str_6x10(36, 24, rx_str, false);
 
-    // Line 3 (y = 34): Throttle Curve info
     let c_pts = match active.thr_curve_pts {
         9 => "9-PT",
         7 => "7-PT",
@@ -229,7 +218,6 @@ pub fn render_model_info(
     lcd.draw_str_6x10(36, 34, c_pts, false);
     lcd.draw_str_6x10(74, 34, c_sm, false);
 
-    // Line 4 (y = 44): Telemetry Voltage & RSSI
     if telem.connected {
         lcd.draw_str_6x10(2, 44, "RX:", false);
         if telem.rx_voltage_mv > 0 {
@@ -264,8 +252,7 @@ pub fn render_model_info(
                 lq_buf[4] = b' ';
                 lq_buf[5] = b'0' + lq;
             }
-            let lq_str = ascii_as_str(&lq_buf);
-            lcd.draw_str_6x10(70, 44, lq_str, false);
+            lcd.draw_str_6x10(70, 44, ascii_as_str(&lq_buf), false);
         } else {
             let mut r_buf = *b"RSSI:   %";
             let r = telem.rssi.min(100);
@@ -280,8 +267,7 @@ pub fn render_model_info(
                 r_buf[5] = b' ';
                 r_buf[6] = b'0' + r;
             }
-            let r_str = ascii_as_str(&r_buf);
-            lcd.draw_str_6x10(64, 44, r_str, false);
+            lcd.draw_str_6x10(64, 44, ascii_as_str(&r_buf), false);
         }
     } else {
         let disc_str = match proto {
@@ -294,7 +280,6 @@ pub fn render_model_info(
         lcd.draw_str_6x10(2, 44, disc_str, false);
     }
 
-    // Standardized Footer (y = 55..63)
     if is_binding {
         widgets::draw_footer(lcd, "[ESC] Finish Bind");
     } else {
@@ -302,6 +287,7 @@ pub fn render_model_info(
     }
 }
 
+#[cfg(feature = "advanced-telem")]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -325,4 +311,16 @@ pub fn render(
             now_ms,
         );
     }
+}
+
+#[cfg(not(feature = "advanced-telem"))]
+#[inline(always)]
+pub fn render(
+    lcd: &mut St7567,
+    storage: &RadioStorage,
+    telem: &TelemetryData,
+    is_binding: bool,
+    now_ms: u32,
+) {
+    render_model_info(lcd, storage, telem, is_binding, now_ms);
 }
