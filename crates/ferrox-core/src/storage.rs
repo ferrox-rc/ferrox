@@ -732,9 +732,29 @@ pub const fn default_multiswitch_labels() -> [[u8; NUM_MULTISWITCH_SWITCHES]; NU
     [[0u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS]
 }
 
-/// Complete profile for an individual aircraft/model (SCHEMA_VERSION = 2, exactly 760 bytes).
+/// Number of per-channel failsafe slots persisted per model (AFHDS 2A 14 ch & MPM/CC2500 16 ch).
+pub const NUM_FAILSAFE_CHANNELS: usize = 16;
+/// Minimum custom failsafe pulse width in µs (below INAV/Betaflight 885 µs invalid-pulse threshold).
+pub const FAILSAFE_MIN_US: u16 = 850;
+/// Maximum custom failsafe pulse width in µs.
+pub const FAILSAFE_MAX_US: u16 = 2150;
+/// Per-channel failsafe sentinel: hold last received channel position (zero-default compatible with v1.0.0).
+pub const FAILSAFE_CH_HOLD: u16 = 0;
+/// Per-channel failsafe sentinel: stop pulses on this channel (MPM/CC2500; treated as Hold on AFHDS 2A).
+pub const FAILSAFE_CH_NOPULSE: u16 = 0xFFFF;
+
+/// Model-level failsafe modes stored in `ModelConfig::failsafe_mode`.
+pub const FAILSAFE_MODE_HOLD: u8 = 0;
+pub const FAILSAFE_MODE_CUSTOM: u8 = 1;
+pub const FAILSAFE_MODE_NOPULSE: u8 = 2;
+pub const FAILSAFE_MODE_RECEIVER: u8 = 3;
+
+/// `ModelConfig::failsafe_flags` bit 0: per-channel failsafe table has been explicitly configured.
+pub const FAILSAFE_FLAG_CUSTOM_INIT: u8 = 0x01;
+
+/// Complete profile for an individual aircraft/model (SCHEMA_VERSION = 3, exactly 760 bytes).
 /// Fits cleanly inside `MODEL_SLOT_SIZE` (`768 B` = `8 B` header + `760 B` payload) with
-/// natural alignment and a 12-byte `_reserved` tail for v1.x extensions.
+/// natural alignment and a 68-byte `_reserved` tail for v1.x extensions.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -801,13 +821,15 @@ pub struct ModelConfig {
     pub multiswitch_momentary: [u8; NUM_MULTISWITCH_SLOTS], // 4 B
     pub multiswitch_labels: [[u8; NUM_MULTISWITCH_SWITCHES]; NUM_MULTISWITCH_SLOTS], // 32 B (preset label IDs)
 
-    // --- Reserved v1.x extension tail (106 B -> 101 B) ---
+    // --- Reserved v1.x extension tail (106 B -> 68 B) ---
     pub telem_reset_src: u8, // 0: None, 1..=44: SA^..SWMv, L1..!L8
     pub rssi_warn_low: u8,   // 0: protocol default (CRSF 35 LQ, others 45 RSSI), 1..=99: custom
     pub rssi_warn_crit: u8,  // 0: protocol default (CRSF 30 LQ, others 38 RSSI), 1..=99: custom
     pub afhds2a_one_way: u8, // 0: 2-Way (Telemetry), 1: 1-Way (FS-A3 / No Telemetry, rx_id=0xFFFFFFFF)
     pub crsf_rx_num: u8,     // 0..=63: CRSF / ExpressLRS Model Match ID (Receiver Number)
-    pub _reserved: [u8; 101],
+    pub failsafe_flags: u8,  // bit 0: per-channel failsafe table explicitly initialized (offset 659)
+    pub failsafe_channels: [u16; NUM_FAILSAFE_CHANNELS], // 660..692: 0=Hold, 0xFFFF=NoPulse, 850..=2150=µs
+    pub _reserved: [u8; 68],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -911,7 +933,73 @@ impl ModelConfig {
             rssi_warn_crit: 0,
             afhds2a_one_way: 0,
             crsf_rx_num: (idx as u8) & 0x3F,
-            _reserved: [0; 101],
+            failsafe_flags: 0,
+            failsafe_channels: [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS],
+            _reserved: [0; 68],
+        }
+    }
+
+    /// Materialize legacy v1.0.0 `failsafe_mode == 1` (`motor_mask` + `failsafe_thr`) into
+    /// `failsafe_channels` when opening or editing per-channel failsafe for the first time.
+    pub fn ensure_custom_failsafe_init(&mut self) {
+        if (self.failsafe_flags & FAILSAFE_FLAG_CUSTOM_INIT) != 0 {
+            return;
+        }
+        if self.failsafe_mode == FAILSAFE_MODE_CUSTOM
+            && self.failsafe_channels.iter().all(|&v| v == FAILSAFE_CH_HOLD)
+        {
+            let thr = self.failsafe_thr.clamp(FAILSAFE_MIN_US, FAILSAFE_MAX_US);
+            for ch in 0..NUM_FAILSAFE_CHANNELS {
+                let bit = 1u32 << ch;
+                if (self.motor_mask & bit) != 0 {
+                    self.failsafe_channels[ch] = if (self.bidir_mask & bit) != 0 {
+                        1500
+                    } else {
+                        thr
+                    };
+                }
+            }
+        }
+        self.failsafe_flags |= FAILSAFE_FLAG_CUSTOM_INIT;
+    }
+
+    /// Resolve the effective 16-channel failsafe table for over-the-air transmission.
+    ///
+    /// - `FAILSAFE_MODE_HOLD` -> all `FAILSAFE_CH_HOLD` (`0`).
+    /// - `FAILSAFE_MODE_NOPULSE` -> all `FAILSAFE_CH_NOPULSE` (`0xFFFF`).
+    /// - `FAILSAFE_MODE_CUSTOM` -> persisted `failsafe_channels`, with seamless v1.0.0 fallback
+    ///   to `motor_mask` + `failsafe_thr` when `FAILSAFE_FLAG_CUSTOM_INIT` is not yet set.
+    /// - `FAILSAFE_MODE_RECEIVER` -> all `FAILSAFE_CH_HOLD` (callers skip TX failsafe frames).
+    pub fn effective_failsafe_channels(&self) -> [u16; NUM_FAILSAFE_CHANNELS] {
+        match self.failsafe_mode {
+            FAILSAFE_MODE_NOPULSE => [FAILSAFE_CH_NOPULSE; NUM_FAILSAFE_CHANNELS],
+            FAILSAFE_MODE_CUSTOM => {
+                if (self.failsafe_flags & FAILSAFE_FLAG_CUSTOM_INIT) == 0
+                    && self.failsafe_channels.iter().all(|&v| v == FAILSAFE_CH_HOLD)
+                {
+                    let mut out = [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS];
+                    let thr = self.failsafe_thr.clamp(FAILSAFE_MIN_US, FAILSAFE_MAX_US);
+                    for (ch, slot) in out.iter_mut().enumerate() {
+                        let bit = 1u32 << ch;
+                        if (self.motor_mask & bit) != 0 {
+                            *slot = if (self.bidir_mask & bit) != 0 {
+                                1500
+                            } else {
+                                thr
+                            };
+                        }
+                    }
+                    return out;
+                }
+                let mut out = self.failsafe_channels;
+                for slot in out.iter_mut() {
+                    if *slot != FAILSAFE_CH_HOLD && *slot != FAILSAFE_CH_NOPULSE {
+                        *slot = (*slot).clamp(FAILSAFE_MIN_US, FAILSAFE_MAX_US);
+                    }
+                }
+                out
+            }
+            _ => [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS],
         }
     }
 
@@ -1776,8 +1864,16 @@ impl RadioStorage {
         for cm in m.chan_mods.iter_mut() {
             cm.sanitize();
         }
-        if m.failsafe_thr < 900 || m.failsafe_thr > 2100 {
+        if m.failsafe_thr < FAILSAFE_MIN_US || m.failsafe_thr > FAILSAFE_MAX_US {
             m.failsafe_thr = 1000;
+        }
+        if m.failsafe_mode > FAILSAFE_MODE_RECEIVER {
+            m.failsafe_mode = FAILSAFE_MODE_HOLD;
+        }
+        for ch in m.failsafe_channels.iter_mut() {
+            if *ch != FAILSAFE_CH_HOLD && *ch != FAILSAFE_CH_NOPULSE {
+                *ch = (*ch).clamp(FAILSAFE_MIN_US, FAILSAFE_MAX_US);
+            }
         }
         for mix in m.mixes.iter_mut() {
             if mix.target_ch > 18
@@ -2201,7 +2297,9 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
     }
     dst.afhds2a_one_way = 0;
     dst.crsf_rx_num = 0;
-    dst._reserved = [0u8; 101];
+    dst.failsafe_flags = 0;
+    dst.failsafe_channels = [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS];
+    dst._reserved = [0u8; 68];
     dst
 }
 
@@ -3139,7 +3237,9 @@ mod tests {
         assert_eq!(migrated.rssi_warn_crit, 33);
         assert_eq!(migrated.afhds2a_one_way, 0);
         assert_eq!(migrated.crsf_rx_num, 0);
-        assert_eq!(migrated._reserved, [0u8; 101]);
+        assert_eq!(migrated.failsafe_flags, 0);
+        assert_eq!(migrated.failsafe_channels, [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS]);
+        assert_eq!(migrated._reserved, [0u8; 68]);
     }
 
     #[test]
@@ -3168,5 +3268,66 @@ mod tests {
         assert_eq!(m5.crsf_rx_num(), 5);
         storage.active_model.set_crsf_rx_num(12);
         assert_eq!(storage.active_model.crsf_rx_num(), 12);
+    }
+
+    #[test]
+    fn test_per_channel_failsafe_modes_and_v1_fallback() {
+        let mut storage = RadioStorage::default_factory();
+        let m = &mut storage.active_model;
+
+        // Default Hold mode -> all 16 channels HOLD
+        assert_eq!(m.failsafe_mode, FAILSAFE_MODE_HOLD);
+        assert_eq!(
+            m.effective_failsafe_channels(),
+            [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS]
+        );
+
+        // Legacy v1.0.0 fallback: failsafe_mode=1, failsafe_flags=0, all channels=0 -> motor_mask + failsafe_thr
+        m.failsafe_mode = FAILSAFE_MODE_CUSTOM;
+        m.failsafe_thr = 988;
+        m.motor_mask = (1 << 2) | (1 << 3);
+        m.bidir_mask = 1 << 3;
+        let legacy = m.effective_failsafe_channels();
+        assert_eq!(legacy[0], FAILSAFE_CH_HOLD);
+        assert_eq!(legacy[2], 988);
+        assert_eq!(legacy[3], 1500);
+
+        // Materialize legacy fallback into explicit table
+        m.ensure_custom_failsafe_init();
+        assert_ne!(m.failsafe_flags & FAILSAFE_FLAG_CUSTOM_INIT, 0);
+        assert_eq!(m.failsafe_channels[2], 988);
+        assert_eq!(m.failsafe_channels[3], 1500);
+
+        // Explicit custom per-channel values (including <885 us INAV trigger and NoPulse sentinel)
+        m.failsafe_channels[2] = 860;
+        m.failsafe_channels[4] = FAILSAFE_CH_NOPULSE;
+        m.failsafe_channels[5] = 2000;
+        let eff = m.effective_failsafe_channels();
+        assert_eq!(eff[2], 860);
+        assert_eq!(eff[4], FAILSAFE_CH_NOPULSE);
+        assert_eq!(eff[5], 2000);
+
+        // Global No Pulses mode overrides all channels to FAILSAFE_CH_NOPULSE
+        m.failsafe_mode = FAILSAFE_MODE_NOPULSE;
+        assert_eq!(
+            m.effective_failsafe_channels(),
+            [FAILSAFE_CH_NOPULSE; NUM_FAILSAFE_CHANNELS]
+        );
+
+        // Sanitize clamps out-of-range channel pulses and invalid mode, preserving HOLD/NOPULSE sentinels
+        m.failsafe_mode = 99;
+        m.failsafe_channels[0] = 500;
+        m.failsafe_channels[1] = 2500;
+        m.failsafe_channels[2] = FAILSAFE_CH_HOLD;
+        m.failsafe_channels[3] = FAILSAFE_CH_NOPULSE;
+        storage.sanitize();
+        assert_eq!(storage.active_model.failsafe_mode, FAILSAFE_MODE_HOLD);
+        assert_eq!(storage.active_model.failsafe_channels[0], FAILSAFE_MIN_US);
+        assert_eq!(storage.active_model.failsafe_channels[1], FAILSAFE_MAX_US);
+        assert_eq!(storage.active_model.failsafe_channels[2], FAILSAFE_CH_HOLD);
+        assert_eq!(
+            storage.active_model.failsafe_channels[3],
+            FAILSAFE_CH_NOPULSE
+        );
     }
 }

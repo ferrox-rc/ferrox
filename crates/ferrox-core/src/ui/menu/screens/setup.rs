@@ -1078,7 +1078,6 @@ pub fn update_rx_setup(
         Some(spec) => crate::rf::mpm::is_d16_protocol(spec.wire_id),
         None => false,
     };
-    let has_fs_thr = storage.active_model.failsafe_mode != 0;
     #[cfg(feature = "dsm-fwd-prog")]
     let has_mpm_dsm_tools = current_proto == RfProtocol::Mpm
         && matches!(
@@ -1104,12 +1103,11 @@ pub fn update_rx_setup(
         LowPower,
         RangeCheck,
         Failsafe,
-        FailsafeThr,
         #[cfg(feature = "dsm-fwd-prog")]
         DsmTools,
     }
 
-    let mut mpm_rows = [MpmRow::Proto; 16];
+    let mut mpm_rows = [MpmRow::Proto; 15];
     let mut mpm_row_count = 0usize;
     {
         let mut push = |r: MpmRow| {
@@ -1134,9 +1132,6 @@ pub fn update_rx_setup(
         push(MpmRow::LowPower);
         push(MpmRow::RangeCheck);
         push(MpmRow::Failsafe);
-        if has_fs_thr {
-            push(MpmRow::FailsafeThr);
-        }
         #[cfg(feature = "dsm-fwd-prog")]
         if has_mpm_dsm_tools {
             push(MpmRow::DsmTools);
@@ -1156,21 +1151,21 @@ pub fn update_rx_setup(
     // routing on STM32F4 targets).
     const DSM_MOD_OFF: usize = 1;
     let item_count = match current_proto {
-        #[cfg(feature = "rf-afhds2a")]
-        RfProtocol::Afhds2a => 8,
+        #[cfg(any(feature = "rf-afhds2a", test))]
+        RfProtocol::Afhds2a => 9,
         #[cfg(feature = "rf-crsf")]
-        RfProtocol::Crsf => 6 + ext_off,
+        RfProtocol::Crsf => 7 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
             {
-                7 + DSM_MOD_OFF
+                8 + DSM_MOD_OFF
             }
             #[cfg(not(feature = "dsm-fwd-prog"))]
             {
-                6 + DSM_MOD_OFF
+                7 + DSM_MOD_OFF
             }
         }
         #[allow(unreachable_patterns)]
@@ -1270,6 +1265,10 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 (RfProtocol::Afhds2a, 7) => {
+                    open_failsafe_setup(ctrl, storage, buzzer);
+                    return;
+                }
+                (RfProtocol::Afhds2a, 8) => {
                     buzzer.click();
                     let next_rc = !storage.active_model.mpm_range_check();
                     storage.active_model.set_mpm_range_check(next_rc);
@@ -1309,6 +1308,10 @@ pub fn update_rx_setup(
                                 buzzer.click();
                             }
                             6 => {
+                                open_failsafe_setup(ctrl, storage, buzzer);
+                                return;
+                            }
+                            7 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1341,6 +1344,10 @@ pub fn update_rx_setup(
                                 buzzer.click();
                             }
                             5 => {
+                                open_failsafe_setup(ctrl, storage, buzzer);
+                                return;
+                            }
+                            6 => {
                                 buzzer.click();
                                 crate::crsf::start_config();
                                 ctrl.state = MenuState::CrsfSetup;
@@ -1398,6 +1405,10 @@ pub fn update_rx_setup(
                     storage::save_active_model(storage);
                 }
                 (RfProtocol::Dsm, idx) if idx == 6 + DSM_MOD_OFF => {
+                    open_failsafe_setup(ctrl, storage, buzzer);
+                    return;
+                }
+                (RfProtocol::Dsm, idx) if idx == 7 + DSM_MOD_OFF => {
                     #[cfg(feature = "dsm-fwd-prog")]
                     {
                         ctrl.state = MenuState::DsmSetup;
@@ -1457,18 +1468,8 @@ pub fn update_rx_setup(
                         storage::save_active_model(storage);
                     }
                     Some(MpmRow::Failsafe) => {
-                        buzzer.click();
-                        storage.active_model.failsafe_mode =
-                            if storage.active_model.failsafe_mode == 0 {
-                                1
-                            } else {
-                                0
-                            };
-                        storage::save_active_model(storage);
-                    }
-                    Some(MpmRow::FailsafeThr) => {
-                        ctrl.editing = true;
-                        buzzer.click();
+                        open_failsafe_setup(ctrl, storage, buzzer);
+                        return;
                     }
                     #[cfg(feature = "dsm-fwd-prog")]
                     Some(MpmRow::DsmTools) => {
@@ -1594,16 +1595,6 @@ pub fn update_rx_setup(
                     buzzer.play_tone(2200, 30);
                 }
             }
-            idx if is_mpm_family && mpm_row_at(idx) == Some(MpmRow::FailsafeThr) => {
-                let cur = storage.active_model.failsafe_thr;
-                if keys.up {
-                    storage.active_model.failsafe_thr = cur.saturating_add(10).min(2012);
-                    buzzer.play_tone(2200, 30);
-                } else if keys.down {
-                    storage.active_model.failsafe_thr = cur.saturating_sub(10).max(988);
-                    buzzer.play_tone(2200, 30);
-                }
-            }
             _ => {}
         }
 
@@ -1636,6 +1627,8 @@ pub fn update_rx_setup(
                 "[OK] Save   [UP/DN] Change"
             } else if ctrl.selected_item == 1 {
                 "[OK] Start Bind   [ESC] Exit"
+            } else if ctrl.selected_item == 7 {
+                "[OK] Open Config  [ESC] Exit"
             } else if ctrl.selected_item >= 2 {
                 "[OK] Toggle/Cycle [ESC] Exit"
             } else {
@@ -1662,13 +1655,9 @@ pub fn update_rx_setup(
                 "[OK] Save   [UP/DN] Change"
             } else if has_ext_bay && ctrl.selected_item == 1 {
                 "[OK] Toggle Module [ESC] Exit"
-            } else if (!has_ext_bay && (ctrl.selected_item == 2 || ctrl.selected_item == 3))
-                || (has_ext_bay && (ctrl.selected_item == 3 || ctrl.selected_item == 4))
-            {
+            } else if ctrl.selected_item == 2 + ext_off || ctrl.selected_item == 3 + ext_off {
                 "[OK] Toggle Mode  [ESC] Exit"
-            } else if (!has_ext_bay && ctrl.selected_item == 5)
-                || (has_ext_bay && ctrl.selected_item == 6)
-            {
+            } else if ctrl.selected_item == 5 + ext_off || ctrl.selected_item == 6 + ext_off {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
@@ -1966,10 +1955,18 @@ pub fn update_rx_setup(
                         );
                     }
                     MpmRow::Failsafe => {
-                        let fs_str = if storage.active_model.failsafe_mode != 0 {
-                            "Custom"
+                        let supports_fs = active_mpm_spec
+                            .map(|s| crate::rf::mpm::supports_failsafe(s.wire_id))
+                            .unwrap_or(false);
+                        let fs_str = if !supports_fs {
+                            "RX/Bind >"
                         } else {
-                            "Hold"
+                            match storage.active_model.failsafe_mode {
+                                storage::FAILSAFE_MODE_CUSTOM => "Custom >",
+                                storage::FAILSAFE_MODE_NOPULSE => "NoPulse >",
+                                storage::FAILSAFE_MODE_RECEIVER => "RX >",
+                                _ => "Hold >",
+                            }
                         };
                         widgets::draw_list_row_right(
                             lcd,
@@ -1977,37 +1974,6 @@ pub fn update_rx_setup(
                             idx == ctrl.selected_item,
                             "Failsafe:",
                             Some(fs_str),
-                        );
-                    }
-                    MpmRow::FailsafeThr => {
-                        let thr = storage.active_model.failsafe_thr.clamp(988, 2012);
-                        let mut buf = [0u8; 10];
-                        let mut pos = 0;
-                        if ctrl.editing && idx == ctrl.selected_item {
-                            buf[pos] = b'[';
-                            pos += 1;
-                        }
-                        if thr >= 1000 {
-                            buf[pos] = b'0' + ((thr / 1000) % 10) as u8;
-                            pos += 1;
-                        }
-                        buf[pos] = b'0' + ((thr / 100) % 10) as u8;
-                        buf[pos + 1] = b'0' + ((thr / 10) % 10) as u8;
-                        buf[pos + 2] = b'0' + (thr % 10) as u8;
-                        buf[pos + 3] = b'u';
-                        buf[pos + 4] = b's';
-                        pos += 5;
-                        if ctrl.editing && idx == ctrl.selected_item {
-                            buf[pos] = b']';
-                            pos += 1;
-                        }
-                        let val_str = core::str::from_utf8(&buf[..pos]).unwrap_or("1000us");
-                        widgets::draw_list_row_right(
-                            lcd,
-                            slot,
-                            idx == ctrl.selected_item,
-                            "FS Thr:",
-                            Some(val_str),
                         );
                     }
                     #[cfg(feature = "dsm-fwd-prog")]
@@ -2028,13 +1994,13 @@ pub fn update_rx_setup(
                 match mpm_row_at(ctrl.selected_item) {
                     Some(MpmRow::Module) => "[OK] Toggle Module [ESC] Exit",
                     Some(MpmRow::Bind) => "[OK] Start Bind   [ESC] Exit",
+                    Some(MpmRow::Failsafe) => "[OK] Open Config  [ESC] Exit",
                     Some(
                         MpmRow::ChMode
                         | MpmRow::BindOpt
                         | MpmRow::AutoBind
                         | MpmRow::LowPower
-                        | MpmRow::RangeCheck
-                        | MpmRow::Failsafe,
+                        | MpmRow::RangeCheck,
                     ) => "[OK] Toggle       [ESC] Exit",
                     #[cfg(feature = "dsm-fwd-prog")]
                     Some(MpmRow::DsmTools) => "[OK] Open FwdProg [ESC] Exit",
@@ -2147,6 +2113,15 @@ pub fn update_rx_setup(
                             lcd,
                             slot,
                             idx == ctrl.selected_item,
+                            "Failsafe:",
+                            Some("RX/Bind >"),
+                        );
+                    }
+                    7 => {
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            idx == ctrl.selected_item,
                             "[Forward Prog]",
                             Some(">"),
                         );
@@ -2166,7 +2141,9 @@ pub fn update_rx_setup(
                 "[OK] Cycle Mode   [ESC] Exit"
             } else if ctrl.selected_item == 4 + DSM_MOD_OFF {
                 "[OK] Start Bind   [ESC] Exit"
-            } else if ctrl.selected_item == 6 + DSM_MOD_OFF {
+            } else if ctrl.selected_item == 6 + DSM_MOD_OFF
+                || ctrl.selected_item == 7 + DSM_MOD_OFF
+            {
                 "[OK] Open Config  [ESC] Exit"
             } else {
                 "[OK] Edit   [ESC] Exit"
@@ -2256,6 +2233,14 @@ fn render_afhds_row(
             widgets::draw_list_row_right(lcd, slot, is_sel, "Serial:", Some(serial_str));
         }
         7 => {
+            let fs_str = if storage.active_model.failsafe_mode == storage::FAILSAFE_MODE_CUSTOM {
+                "Custom >"
+            } else {
+                "Hold >"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Failsafe:", Some(fs_str));
+        }
+        8 => {
             let rc_str = if storage.active_model.mpm_range_check() {
                 "ACTIVE"
             } else {
@@ -2339,6 +2324,9 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
             }
             6 => {
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Failsafe:", Some("RX / FC >"));
+            }
+            7 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}
@@ -2397,9 +2385,438 @@ fn render_crsf_row(
                 widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(val_str));
             }
             5 => {
+                widgets::draw_list_row_right(lcd, slot, is_sel, "Failsafe:", Some("RX / FC >"));
+            }
+            6 => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "[Configure Module]", None);
             }
             _ => {}
+        }
+    }
+}
+
+fn open_failsafe_setup(ctrl: &mut MenuController, storage: &mut RadioStorage, buzzer: &mut Buzzer) {
+    if storage.active_model.failsafe_mode == storage::FAILSAFE_MODE_CUSTOM {
+        storage.active_model.ensure_custom_failsafe_init();
+    }
+    ctrl.return_state = MenuState::RxSetup;
+    ctrl.sub_idx = ctrl.selected_item;
+    ctrl.state = MenuState::FailsafeSetup;
+    ctrl.selected_item = 0;
+    ctrl.scroll_offset = 0;
+    ctrl.editing = false;
+    buzzer.click();
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum FailsafeKind {
+    Afhds2a,
+    Multi,
+    MultiRxOnly,
+    Crsf,
+    Dsm,
+}
+
+fn step_failsafe_channel(cur: u16, up: bool, allow_nopulse: bool) -> u16 {
+    if up {
+        match cur {
+            storage::FAILSAFE_CH_HOLD => {
+                if allow_nopulse {
+                    storage::FAILSAFE_CH_NOPULSE
+                } else {
+                    storage::FAILSAFE_MIN_US
+                }
+            }
+            storage::FAILSAFE_CH_NOPULSE => storage::FAILSAFE_MIN_US,
+            v if v >= storage::FAILSAFE_MAX_US => storage::FAILSAFE_CH_HOLD,
+            v => {
+                let next = ((v / 10) + 1) * 10;
+                next.clamp(storage::FAILSAFE_MIN_US, storage::FAILSAFE_MAX_US)
+            }
+        }
+    } else {
+        match cur {
+            storage::FAILSAFE_CH_HOLD => storage::FAILSAFE_MAX_US,
+            storage::FAILSAFE_CH_NOPULSE => storage::FAILSAFE_CH_HOLD,
+            v if v <= storage::FAILSAFE_MIN_US => {
+                if allow_nopulse {
+                    storage::FAILSAFE_CH_NOPULSE
+                } else {
+                    storage::FAILSAFE_CH_HOLD
+                }
+            }
+            v => {
+                let prev = if v % 10 == 0 { v - 10 } else { (v / 10) * 10 };
+                prev.clamp(storage::FAILSAFE_MIN_US, storage::FAILSAFE_MAX_US)
+            }
+        }
+    }
+}
+
+fn format_failsafe_val(val: u16, editing: bool, buf: &mut [u8; 10]) -> &str {
+    match val {
+        storage::FAILSAFE_CH_HOLD => {
+            if editing {
+                "[HOLD]"
+            } else {
+                "HOLD"
+            }
+        }
+        storage::FAILSAFE_CH_NOPULSE => {
+            if editing {
+                "[NO PLS]"
+            } else {
+                "NO PLS"
+            }
+        }
+        us => {
+            let clamped = us.clamp(storage::FAILSAFE_MIN_US, storage::FAILSAFE_MAX_US);
+            let mut pos = 0usize;
+            if editing {
+                buf[pos] = b'[';
+                pos += 1;
+            }
+            if clamped >= 1000 {
+                buf[pos] = b'0' + ((clamped / 1000) % 10) as u8;
+                pos += 1;
+            }
+            buf[pos] = b'0' + ((clamped / 100) % 10) as u8;
+            buf[pos + 1] = b'0' + ((clamped / 10) % 10) as u8;
+            buf[pos + 2] = b'0' + (clamped % 10) as u8;
+            buf[pos + 3] = b'u';
+            buf[pos + 4] = b's';
+            pos += 5;
+            if editing {
+                buf[pos] = b']';
+                pos += 1;
+            }
+            ascii_as_str(&buf[..pos])
+        }
+    }
+}
+
+/// Unified Failsafe Configuration screen reachable from Protocol Setup on every RF protocol.
+#[inline(never)]
+pub fn update_failsafe_setup(
+    ctrl: &mut MenuController,
+    lcd: &mut St7567,
+    keys: &NavKeys,
+    storage: &mut RadioStorage,
+    rf_chs: &[u16; crate::mixer::NUM_CHANNELS],
+    buzzer: &mut Buzzer,
+) {
+    let current_proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
+    let kind = match current_proto {
+        RfProtocol::Afhds2a => FailsafeKind::Afhds2a,
+        RfProtocol::Crsf => FailsafeKind::Crsf,
+        RfProtocol::Dsm => FailsafeKind::Dsm,
+        RfProtocol::Cc2500 | RfProtocol::Mpm => {
+            #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+            {
+                let spec: Option<&'static crate::rf::mpm::MultiProtoSpec> = match current_proto {
+                    #[cfg(feature = "rf-mpm")]
+                    RfProtocol::Mpm => Some(
+                        crate::rf::mpm::MpmProtocol::from_u8(storage.active_model.rx_serial_proto)
+                            .spec(),
+                    ),
+                    #[cfg(feature = "rf-cc2500")]
+                    RfProtocol::Cc2500 => Some(
+                        crate::rf::cc2500::Cc2500Protocol::from_u8(
+                            storage.active_model.rx_serial_proto,
+                        )
+                        .spec(),
+                    ),
+                    _ => None,
+                };
+                if spec
+                    .map(|s| crate::rf::mpm::supports_failsafe(s.wire_id))
+                    .unwrap_or(false)
+                {
+                    FailsafeKind::Multi
+                } else {
+                    FailsafeKind::MultiRxOnly
+                }
+            }
+            #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
+            {
+                FailsafeKind::MultiRxOnly
+            }
+        }
+    };
+
+    if keys.cancel {
+        if ctrl.editing {
+            ctrl.editing = false;
+            storage::save_active_model(storage);
+            buzzer.click();
+            return;
+        }
+        ctrl.state = MenuState::RxSetup;
+        ctrl.selected_item = ctrl.sub_idx;
+        ctrl.scroll_offset = ctrl.sub_idx.saturating_sub(3);
+        buzzer.click();
+        return;
+    }
+
+    match kind {
+        FailsafeKind::Afhds2a | FailsafeKind::Multi => {
+            let is_multi = kind == FailsafeKind::Multi;
+            let num_ch = if is_multi { 16usize } else { 14usize };
+            let mode = if is_multi {
+                storage.active_model.failsafe_mode
+            } else if storage.active_model.failsafe_mode == storage::FAILSAFE_MODE_CUSTOM {
+                storage::FAILSAFE_MODE_CUSTOM
+            } else {
+                storage::FAILSAFE_MODE_HOLD
+            };
+            let is_custom = mode == storage::FAILSAFE_MODE_CUSTOM;
+            let item_count = if is_custom { 3 + num_ch } else { 1 };
+
+            if ctrl.selected_item >= item_count {
+                ctrl.selected_item = item_count.saturating_sub(1);
+            }
+            if ctrl.scroll_offset > ctrl.selected_item {
+                ctrl.scroll_offset = ctrl.selected_item;
+            }
+
+            if !ctrl.editing {
+                widgets::navigate_4slot_list(
+                    &mut ctrl.selected_item,
+                    &mut ctrl.scroll_offset,
+                    item_count,
+                    keys.up,
+                    keys.down,
+                    buzzer,
+                );
+
+                if keys.ok {
+                    match ctrl.selected_item {
+                        0 => {
+                            let next_mode = if is_multi {
+                                match mode {
+                                    storage::FAILSAFE_MODE_HOLD => storage::FAILSAFE_MODE_CUSTOM,
+                                    storage::FAILSAFE_MODE_CUSTOM => storage::FAILSAFE_MODE_NOPULSE,
+                                    storage::FAILSAFE_MODE_NOPULSE => {
+                                        storage::FAILSAFE_MODE_RECEIVER
+                                    }
+                                    _ => storage::FAILSAFE_MODE_HOLD,
+                                }
+                            } else if mode == storage::FAILSAFE_MODE_CUSTOM {
+                                storage::FAILSAFE_MODE_HOLD
+                            } else {
+                                storage::FAILSAFE_MODE_CUSTOM
+                            };
+                            storage.active_model.failsafe_mode = next_mode;
+                            if next_mode == storage::FAILSAFE_MODE_CUSTOM {
+                                storage.active_model.failsafe_flags |=
+                                    storage::FAILSAFE_FLAG_CUSTOM_INIT;
+                            }
+                            storage::save_active_model(storage);
+                            buzzer.click();
+                        }
+                        1 if is_custom => {
+                            for (dst, &src) in storage.active_model.failsafe_channels[..num_ch]
+                                .iter_mut()
+                                .zip(rf_chs[..num_ch].iter())
+                            {
+                                *dst = src.clamp(storage::FAILSAFE_MIN_US, storage::FAILSAFE_MAX_US);
+                            }
+                            storage.active_model.failsafe_flags |=
+                                storage::FAILSAFE_FLAG_CUSTOM_INIT;
+                            storage::save_active_model(storage);
+                            buzzer.play_tone(2400, 50);
+                        }
+                        2 if is_custom => {
+                            storage.active_model.failsafe_channels[..num_ch]
+                                .fill(storage::FAILSAFE_CH_HOLD);
+                            storage.active_model.failsafe_flags |=
+                                storage::FAILSAFE_FLAG_CUSTOM_INIT;
+                            storage::save_active_model(storage);
+                            buzzer.click();
+                        }
+                        idx if is_custom && idx >= 3 && idx < 3 + num_ch => {
+                            ctrl.editing = true;
+                            buzzer.click();
+                        }
+                        _ => {}
+                    }
+                }
+            } else if is_custom && ctrl.selected_item >= 3 && ctrl.selected_item < 3 + num_ch {
+                let ch = ctrl.selected_item - 3;
+                if keys.up || keys.down {
+                    let cur = storage.active_model.failsafe_channels[ch];
+                    let next = step_failsafe_channel(cur, keys.up, is_multi);
+                    storage.active_model.failsafe_channels[ch] = next;
+                    storage.active_model.failsafe_flags |= storage::FAILSAFE_FLAG_CUSTOM_INIT;
+                    buzzer.play_tone(2200, 30);
+                }
+                if keys.ok {
+                    ctrl.editing = false;
+                    storage::save_active_model(storage);
+                    buzzer.click();
+                }
+            } else {
+                ctrl.editing = false;
+            }
+
+            widgets::draw_header(lcd, "FAILSAFE SETUP");
+
+            let mode_str = match mode {
+                storage::FAILSAFE_MODE_CUSTOM => "Custom",
+                storage::FAILSAFE_MODE_NOPULSE => "No Pulses",
+                storage::FAILSAFE_MODE_RECEIVER => "Receiver",
+                _ => "Hold",
+            };
+
+            for slot in 0..4 {
+                let idx = ctrl.scroll_offset + slot;
+                if idx >= item_count {
+                    break;
+                }
+                let is_sel = idx == ctrl.selected_item;
+                match idx {
+                    0 => widgets::draw_list_row_right(lcd, slot, is_sel, "Mode:", Some(mode_str)),
+                    1 => widgets::draw_list_row_right(lcd, slot, is_sel, "[Set Current Chs]", None),
+                    2 => widgets::draw_list_row_right(lcd, slot, is_sel, "[Reset All Hold]", None),
+                    n => {
+                        let ch = n - 3;
+                        let ch_num = (ch + 1) as u8;
+                        let mut lbl_buf = *b"CH00:";
+                        let lbl = if ch_num < 10 {
+                            lbl_buf[2] = b'0' + ch_num;
+                            lbl_buf[3] = b':';
+                            ascii_as_str(&lbl_buf[..4])
+                        } else {
+                            lbl_buf[2] = b'0' + (ch_num / 10);
+                            lbl_buf[3] = b'0' + (ch_num % 10);
+                            ascii_as_str(&lbl_buf[..5])
+                        };
+                        let raw_val = storage.active_model.failsafe_channels[ch];
+                        let disp_val = if !is_multi && raw_val == storage::FAILSAFE_CH_NOPULSE {
+                            storage::FAILSAFE_CH_HOLD
+                        } else {
+                            raw_val
+                        };
+                        let mut vbuf = [0u8; 10];
+                        let vstr = format_failsafe_val(disp_val, ctrl.editing && is_sel, &mut vbuf);
+                        widgets::draw_list_row_right(lcd, slot, is_sel, lbl, Some(vstr));
+                    }
+                }
+            }
+
+            if !is_custom {
+                match (is_multi, mode) {
+                    (false, _) => {
+                        lcd.draw_str_4x6(4, 29, "PWM:NoPls  iBUS:Hold", false);
+                        lcd.draw_str_4x6(4, 39, "Use Custom for INAV/FC", false);
+                    }
+                    (true, storage::FAILSAFE_MODE_NOPULSE) => {
+                        lcd.draw_str_4x6(4, 29, "RX stops all pulses on", false);
+                        lcd.draw_str_4x6(4, 39, "signal loss (2047).", false);
+                    }
+                    (true, storage::FAILSAFE_MODE_RECEIVER) => {
+                        lcd.draw_str_4x6(4, 29, "TX failsafe disabled;", false);
+                        lcd.draw_str_4x6(4, 39, "uses RX saved failsafe.", false);
+                    }
+                    (true, _) => {
+                        lcd.draw_str_4x6(4, 29, "All 16ch hold last val.", false);
+                        lcd.draw_str_4x6(4, 39, "Cycle Mode for Custom.", false);
+                    }
+                }
+            }
+
+            let footer = if ctrl.editing {
+                "[OK] Save   [UP/DN] Change"
+            } else {
+                match ctrl.selected_item {
+                    0 => "[OK] Cycle Mode   [ESC] Back",
+                    1 => "[OK] Latch Sticks [ESC] Back",
+                    2 => "[OK] Reset All    [ESC] Back",
+                    _ => "[OK] Edit Channel [ESC] Back",
+                }
+            };
+            widgets::draw_footer(lcd, footer);
+        }
+        FailsafeKind::Crsf => {
+            ctrl.selected_item = 0;
+            ctrl.scroll_offset = 0;
+            if keys.ok {
+                #[cfg(feature = "rf-crsf")]
+                {
+                    buzzer.click();
+                    crate::crsf::start_config();
+                    ctrl.state = MenuState::CrsfSetup;
+                    ctrl.selected_item = 0;
+                    ctrl.scroll_offset = 0;
+                    return;
+                }
+                #[cfg(not(feature = "rf-crsf"))]
+                {
+                    buzzer.click();
+                }
+            }
+            widgets::draw_header(lcd, "CRSF FAILSAFE");
+            lcd.draw_str_4x6(4, 17, "CRSF/ELRS sets failsafe", false);
+            lcd.draw_str_4x6(4, 26, "in FC or ELRS RX menu.", false);
+            widgets::draw_list_row_right(lcd, 3, true, "[Configure Module]", Some(">"));
+            widgets::draw_footer(lcd, "[OK] ELRS Config  [ESC] Back");
+        }
+        FailsafeKind::Dsm => {
+            #[cfg(feature = "dsm-fwd-prog")]
+            let item_count = 2usize;
+            #[cfg(not(feature = "dsm-fwd-prog"))]
+            let item_count = 1usize;
+
+            if ctrl.selected_item >= item_count {
+                ctrl.selected_item = 0;
+            }
+            widgets::navigate_4slot_list(
+                &mut ctrl.selected_item,
+                &mut ctrl.scroll_offset,
+                item_count,
+                keys.up,
+                keys.down,
+                buzzer,
+            );
+            if keys.ok {
+                if ctrl.selected_item == 0 {
+                    ctrl.request_bind = true;
+                    ctrl.state = MenuState::Closed;
+                    buzzer.click();
+                    return;
+                }
+                #[cfg(feature = "dsm-fwd-prog")]
+                if ctrl.selected_item == 1 {
+                    ctrl.state = MenuState::DsmSetup;
+                    ctrl.return_state = MenuState::RxSetup;
+                    ctrl.selected_item = 0;
+                    ctrl.scroll_offset = 0;
+                    ctrl.waiting_release = true;
+                    crate::dsm::start_forward_prog();
+                    buzzer.click();
+                    return;
+                }
+            }
+            widgets::draw_header(lcd, "DSM FAILSAFE");
+            lcd.draw_str_4x6(4, 17, "DSM latches sticks at", false);
+            lcd.draw_str_4x6(4, 25, "Bind (SmartSafe/Preset).", false);
+            widgets::draw_list_row_right(lcd, 2, ctrl.selected_item == 0, "[Start Bind]", None);
+            #[cfg(feature = "dsm-fwd-prog")]
+            widgets::draw_list_row_right(
+                lcd,
+                3,
+                ctrl.selected_item == 1,
+                "[Forward Prog]",
+                Some(">"),
+            );
+            widgets::draw_footer(lcd, "[OK] Select       [ESC] Back");
+        }
+        FailsafeKind::MultiRxOnly => {
+            widgets::draw_header(lcd, "FAILSAFE SETUP");
+            lcd.draw_str_4x6(4, 18, "OTA failsafe is not", false);
+            lcd.draw_str_4x6(4, 28, "supported for this sub-", false);
+            lcd.draw_str_4x6(4, 38, "protocol. Set on RX/Bind.", false);
+            widgets::draw_footer(lcd, "[ESC] Back");
         }
     }
 }
@@ -2809,6 +3226,205 @@ pub fn update_multi_flash(
     buzzer: &mut Buzzer,
 ) {
     multi_flash_ui::update(ctrl, lcd, nav, buzzer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle_keys() -> NavKeys {
+        NavKeys {
+            ok: false,
+            cancel: false,
+            up: false,
+            down: false,
+            bind: false,
+            sw_change: None,
+            dr_change: None,
+            pot_change: None,
+        }
+    }
+
+    #[test]
+    fn test_step_and_format_failsafe_channel() {
+        // AFHDS 2A (no per-channel NoPulse): HOLD -> UP -> 850 -> UP -> 860, HOLD -> DOWN -> 2150
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_CH_HOLD, true, false),
+            storage::FAILSAFE_MIN_US
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_MIN_US, true, false),
+            storage::FAILSAFE_MIN_US + 10
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_MIN_US, false, false),
+            storage::FAILSAFE_CH_HOLD
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_CH_HOLD, false, false),
+            storage::FAILSAFE_MAX_US
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_MAX_US, true, false),
+            storage::FAILSAFE_CH_HOLD
+        );
+
+        // Multi (with NoPulse): HOLD -> UP -> NO_PULSE -> UP -> 850 -> DOWN -> NO_PULSE -> DOWN -> HOLD
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_CH_HOLD, true, true),
+            storage::FAILSAFE_CH_NOPULSE
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_CH_NOPULSE, true, true),
+            storage::FAILSAFE_MIN_US
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_MIN_US, false, true),
+            storage::FAILSAFE_CH_NOPULSE
+        );
+        assert_eq!(
+            step_failsafe_channel(storage::FAILSAFE_CH_NOPULSE, false, true),
+            storage::FAILSAFE_CH_HOLD
+        );
+
+        let mut buf = [0u8; 10];
+        assert_eq!(format_failsafe_val(storage::FAILSAFE_CH_HOLD, false, &mut buf), "HOLD");
+        assert_eq!(format_failsafe_val(storage::FAILSAFE_CH_HOLD, true, &mut buf), "[HOLD]");
+        assert_eq!(format_failsafe_val(storage::FAILSAFE_CH_NOPULSE, false, &mut buf), "NO PLS");
+        assert_eq!(format_failsafe_val(860, false, &mut buf), "860us");
+        assert_eq!(format_failsafe_val(1500, true, &mut buf), "[1500us]");
+    }
+
+    #[test]
+    fn test_failsafe_setup_afhds2a_custom_latch_and_edit() {
+        if ActiveBoard::resolve_protocol(RfProtocol::Afhds2a as u8) != RfProtocol::Afhds2a {
+            return;
+        }
+        let mut ctrl = MenuController::new();
+        let mut lcd = St7567::new();
+        let mut storage = RadioStorage::default_factory();
+        let mut buzzer = Buzzer::new();
+        let mut rf_chs = [1500u16; crate::mixer::NUM_CHANNELS];
+        rf_chs[2] = 988;
+        rf_chs[5] = 2000;
+
+        storage.active_model.rf_protocol = RfProtocol::Afhds2a as u8;
+        storage.active_model.failsafe_mode = storage::FAILSAFE_MODE_HOLD;
+
+        // Open FailsafeSetup from Protocol Setup row 7
+        ctrl.state = MenuState::RxSetup;
+        ctrl.selected_item = 7;
+        let mut ok_key = idle_keys();
+        ok_key.ok = true;
+        update_rx_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &mut buzzer);
+        assert_eq!(ctrl.state, MenuState::FailsafeSetup);
+        assert_eq!(ctrl.selected_item, 0);
+
+        // Toggle Mode: Hold -> Custom
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_CUSTOM);
+
+        // Move to [Set Current Chs] (row 1) and latch live outputs
+        let mut dn_key = idle_keys();
+        dn_key.down = true;
+        update_failsafe_setup(&mut ctrl, &mut lcd, &dn_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(ctrl.selected_item, 1);
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(storage.active_model.failsafe_channels[2], 988);
+        assert_eq!(storage.active_model.failsafe_channels[5], 2000);
+
+        // Move to [Reset All Hold] (row 2) and clear
+        update_failsafe_setup(&mut ctrl, &mut lcd, &dn_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(ctrl.selected_item, 2);
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(storage.active_model.failsafe_channels[2], storage::FAILSAFE_CH_HOLD);
+
+        // Edit CH3 (row 5): OK -> UP (850us) -> UP (860us) -> OK
+        ctrl.selected_item = 5;
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert!(ctrl.editing);
+        let mut up_key = idle_keys();
+        up_key.up = true;
+        update_failsafe_setup(&mut ctrl, &mut lcd, &up_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(storage.active_model.failsafe_channels[2], 850);
+        update_failsafe_setup(&mut ctrl, &mut lcd, &up_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(storage.active_model.failsafe_channels[2], 860);
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert!(!ctrl.editing);
+
+        // ESC returns to Protocol Setup on row 7
+        let mut esc_key = idle_keys();
+        esc_key.cancel = true;
+        update_failsafe_setup(&mut ctrl, &mut lcd, &esc_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_eq!(ctrl.state, MenuState::RxSetup);
+        assert_eq!(ctrl.selected_item, 7);
+    }
+
+    #[cfg(any(feature = "rf-mpm", feature = "rf-crsf", feature = "rf-dsm"))]
+    #[test]
+    #[allow(unused_variables, unused_mut)]
+    fn test_failsafe_setup_mpm_crsf_dsm_modes() {
+        let mut ctrl = MenuController::new();
+        let mut lcd = St7567::new();
+        let mut storage = RadioStorage::default_factory();
+        let mut buzzer = Buzzer::new();
+        let rf_chs = [1500u16; crate::mixer::NUM_CHANNELS];
+        let mut ok_key = idle_keys();
+        ok_key.ok = true;
+        let mut esc_key = idle_keys();
+        esc_key.cancel = true;
+
+        // MPM supported sub-protocol (FrSkyX): cycles Hold -> Custom -> NoPulses -> Receiver -> Hold
+        #[cfg(feature = "rf-mpm")]
+        if ActiveBoard::resolve_protocol(RfProtocol::Mpm as u8) == RfProtocol::Mpm {
+            storage.active_model.rf_protocol = RfProtocol::Mpm as u8;
+            storage.active_model.rx_serial_proto = 0; // FrSkyX (supports failsafe)
+            storage.active_model.failsafe_mode = storage::FAILSAFE_MODE_HOLD;
+            ctrl.state = MenuState::FailsafeSetup;
+            ctrl.selected_item = 0;
+
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_CUSTOM);
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_NOPULSE);
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_RECEIVER);
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_HOLD);
+
+            // Unsupported MPM sub-protocol (FrSkyD, index 4) renders RX-only info without changing mode
+            storage.active_model.rx_serial_proto = 4;
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(storage.active_model.failsafe_mode, storage::FAILSAFE_MODE_HOLD);
+        }
+
+        // CRSF opens CrsfSetup on OK and returns to RxSetup on ESC
+        #[cfg(feature = "rf-crsf")]
+        if ActiveBoard::resolve_protocol(RfProtocol::Crsf as u8) == RfProtocol::Crsf {
+            storage.active_model.rf_protocol = RfProtocol::Crsf as u8;
+            ctrl.state = MenuState::FailsafeSetup;
+            ctrl.sub_idx = 5;
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(ctrl.state, MenuState::CrsfSetup);
+
+            ctrl.state = MenuState::FailsafeSetup;
+            update_failsafe_setup(&mut ctrl, &mut lcd, &esc_key, &mut storage, &rf_chs, &mut buzzer);
+            assert_eq!(ctrl.state, MenuState::RxSetup);
+            assert_eq!(ctrl.selected_item, 5);
+        }
+
+        // DSM triggers bind on row 0 OK
+        #[cfg(feature = "rf-dsm")]
+        if ActiveBoard::resolve_protocol(RfProtocol::Dsm as u8) == RfProtocol::Dsm {
+            storage.active_model.rf_protocol = RfProtocol::Dsm as u8;
+            ctrl.state = MenuState::FailsafeSetup;
+            ctrl.selected_item = 0;
+            ctrl.request_bind = false;
+            update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+            assert!(ctrl.request_bind);
+            assert_eq!(ctrl.state, MenuState::Closed);
+        }
+    }
 }
 
 

@@ -352,6 +352,7 @@ impl FlightPipeline {
                             rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto).spec()
                         }
                     };
+                    let fs_chs = active_model.effective_failsafe_channels();
                     rf::mpm::update_link(
                         now,
                         &rf_chs,
@@ -362,13 +363,8 @@ impl FlightPipeline {
                         rf::is_binding(),
                         active_model.mpm_range_check(),
                         active_model.rf_module_target,
-                        if active_model.failsafe_mode != 0 {
-                            active_model.failsafe_thr
-                        } else {
-                            0
-                        },
-                        active_model.motor_mask,
-                        active_model.bidir_mask,
+                        active_model.failsafe_mode,
+                        &fs_chs,
                     );
                     rf::mpm::poll_telemetry(now);
                     rf::set_channels(&rf_chs);
@@ -376,12 +372,8 @@ impl FlightPipeline {
                 #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {}
                 crate::board::RfProtocol::Afhds2a => {
-                    rf::set_failsafe_config(
-                        active_model.failsafe_mode,
-                        active_model.failsafe_thr,
-                        active_model.motor_mask,
-                        active_model.bidir_mask,
-                    );
+                    let fs_chs = active_model.effective_failsafe_channels();
+                    rf::set_failsafe_config(active_model.failsafe_mode, &fs_chs);
                     let eff_pwr = if active_model.mpm_range_check() {
                         3 // TEST (100 uW) during Range Test
                     } else {

@@ -97,6 +97,28 @@ pub const MPM_PROTO_ARES: u8 = 108;
 pub const MPM_PROTO_MOFLY: u8 = 109;
 pub const MPM_PROTO_FRSKY_A: u8 = 112;
 
+/// Returns `true` if the MULTI-Module wire protocol supports TX-transmitted `MULTI_FAILSAFE`
+/// frames (matches DIY-Multiprotocol-TX-Module `_Config.h` `FAILSAFE_ENABLE` list).
+#[inline(always)]
+pub const fn supports_failsafe(wire_id: u8) -> bool {
+    matches!(
+        wire_id,
+        MPM_PROTO_FRSKY_X
+            | MPM_PROTO_FRSKY_X2
+            | MPM_PROTO_FRSKY_R9
+            | MPM_PROTO_AFHDS2A
+            | MPM_PROTO_SFHSS
+            | MPM_PROTO_HOTT
+            | MPM_PROTO_DEVO
+            | MPM_PROTO_WK2X01
+            | MPM_PROTO_HISKY
+            | MPM_PROTO_MLINK
+            | MPM_PROTO_WFLY
+            | MPM_PROTO_WFLY2
+            | MPM_PROTO_LOLI
+    )
+}
+
 /// Authoritative 4-in-1 MPM protocol table across CC2500/A7105/CYRF6936/NRF24L01.
 /// Indices `0..46` are preserved in exact order for backward compatibility with saved models.
 pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
@@ -481,9 +503,9 @@ static mut LAST_FREQ_TUNE: i8 = 0;
 static mut LAST_BIND_REQ: bool = false;
 static mut LAST_RANGE_CHECK: bool = false;
 static mut LAST_TARGET_FLAGS: u8 = 0;
-static mut LAST_FAILSAFE_THR: u16 = 0;
-static mut LAST_MOTOR_MASK: u32 = 1 << 2;
-static mut LAST_BIDIR_MASK: u32 = 0;
+static mut LAST_FAILSAFE_MODE: u8 = 0;
+static mut LAST_FAILSAFE_CHS: [u16; crate::storage::NUM_FAILSAFE_CHANNELS] =
+    [crate::storage::FAILSAFE_CH_HOLD; crate::storage::NUM_FAILSAFE_CHANNELS];
 static mut FS_COUNTER: u16 = 0;
 
 /// Periodic MPM/CC2500 serial frame transmission (`~111 Hz` / `9 ms` interval).
@@ -491,7 +513,7 @@ static mut FS_COUNTER: u16 = 0;
 /// `sub_proto_override` is `ModelConfig::rx_out_mode`; `raw_mpm_rx_flags` is `ModelConfig::mpm_rx_num`
 /// (`bits 3:0` = rx_num, `5:4` = d16_bind_opt, `6` = low_power, `7` = ch8_mode);
 /// `raw_target_flags` is `ModelConfig::rf_module_target` (`bit 0` = external_bay, `1` = autobind);
-/// `failsafe_thr_opt` is `0` when disabled or the motor failsafe pulse (`988..=2012` us).
+/// `failsafe_mode` is `0` Hold, `1` Custom, `2` No Pulses, `3` Receiver (skip TX failsafe frames).
 #[allow(clippy::too_many_arguments)]
 pub fn update_link(
     now_ms: u32,
@@ -503,13 +525,18 @@ pub fn update_link(
     bind_req: bool,
     range_check: bool,
     raw_target_flags: u8,
-    failsafe_thr_opt: u16,
-    motor_mask: u32,
-    bidir_mask: u32,
+    failsafe_mode: u8,
+    failsafe_channels: &[u16; crate::storage::NUM_FAILSAFE_CHANNELS],
 ) {
     unsafe {
         if !MPM_ENABLED {
             return;
+        }
+
+        if LAST_FAILSAFE_MODE != failsafe_mode || LAST_FAILSAFE_CHS != *failsafe_channels {
+            LAST_FAILSAFE_MODE = failsafe_mode;
+            LAST_FAILSAFE_CHS = *failsafe_channels;
+            FS_COUNTER = 0;
         }
 
         if crate::board::ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
@@ -521,9 +548,6 @@ pub fn update_link(
             LAST_BIND_REQ = bind_req;
             LAST_RANGE_CHECK = range_check;
             LAST_TARGET_FLAGS = raw_target_flags;
-            LAST_FAILSAFE_THR = failsafe_thr_opt;
-            LAST_MOTOR_MASK = motor_mask;
-            LAST_BIDIR_MASK = bidir_mask;
         }
 
         if bind_req && !PREV_BIND_REQ {
@@ -560,7 +584,10 @@ pub fn update_link(
             let autobind = (raw_target_flags & 0x02) != 0;
             let sub_proto = resolve_sub_proto(spec, sub_proto_override, ch8_mode);
 
-            let send_failsafe = failsafe_thr_opt != 0 && !binding && FS_COUNTER == 0;
+            let send_failsafe = supports_failsafe(spec.wire_id)
+                && failsafe_mode != crate::storage::FAILSAFE_MODE_RECEIVER
+                && !binding
+                && FS_COUNTER == 0;
             FS_COUNTER = (FS_COUNTER + 1) % 1000;
 
             let mut frame = [0u8; 28];
@@ -577,9 +604,8 @@ pub fn update_link(
                 low_power,
                 autobind,
                 send_failsafe,
-                failsafe_thr_opt,
-                motor_mask,
-                bidir_mask,
+                failsafe_mode,
+                failsafe_channels,
                 &mut frame,
             );
             crate::uart::write_bytes(&frame[..len]);
@@ -610,6 +636,7 @@ pub fn pump_if_due(now_ms: u32) {
             return;
         };
         let chs = LAST_CHS;
+        let fs_chs = LAST_FAILSAFE_CHS;
         update_link(
             now_ms,
             &chs,
@@ -620,9 +647,8 @@ pub fn pump_if_due(now_ms: u32) {
             LAST_BIND_REQ,
             LAST_RANGE_CHECK,
             LAST_TARGET_FLAGS,
-            LAST_FAILSAFE_THR,
-            LAST_MOTOR_MASK,
-            LAST_BIDIR_MASK,
+            LAST_FAILSAFE_MODE,
+            &fs_chs,
         );
     }
 }
@@ -1183,9 +1209,8 @@ pub fn pack_mpm_frame(
     low_power: bool,
     autobind: bool,
     failsafe: bool,
-    failsafe_thr: u16,
-    motor_mask: u32,
-    bidir_mask: u32,
+    failsafe_mode: u8,
+    failsafe_channels: &[u16; crate::storage::NUM_FAILSAFE_CHANNELS],
     out: &mut [u8; 28],
 ) -> usize {
     let proto_id = spec.wire_id;
@@ -1216,24 +1241,28 @@ pub fn pack_mpm_frame(
     out[2] = b2;
     out[3] = freq_tune as u8;
 
-    // Pack 16 channels as 11-bit values (988..2012 us -> 172..1811; failsafe Hold = 0)
+    // Pack 16 channels as 11-bit values (988..2012 us -> 172..1811; failsafe Hold=0, NoPulse=2047)
     let mut bit_acc: u32 = 0;
     let mut bits_in_acc: u8 = 0;
     let mut byte_idx = 4;
 
     for (ch_i, &live_us) in channels_us[..16].iter().enumerate() {
         let val11 = if failsafe {
-            let bit = 1u32 << ch_i;
-            if (motor_mask & bit) != 0 {
-                let fs_us = if (bidir_mask & bit) != 0 {
-                    1500
-                } else {
-                    failsafe_thr
-                };
-                let us_clamped = fs_us.clamp(988, 2012) as u32;
-                (((us_clamped - 988) * 1639) >> 10).saturating_add(172).min(2046)
-            } else {
-                0 // MPM failsafe Hold last position
+            match failsafe_mode {
+                crate::storage::FAILSAFE_MODE_NOPULSE => 2047,
+                crate::storage::FAILSAFE_MODE_CUSTOM => match failsafe_channels[ch_i] {
+                    crate::storage::FAILSAFE_CH_HOLD => 0,
+                    crate::storage::FAILSAFE_CH_NOPULSE => 2047,
+                    fs_us => {
+                        let clamped = fs_us.clamp(
+                            crate::storage::FAILSAFE_MIN_US,
+                            crate::storage::FAILSAFE_MAX_US,
+                        ) as i32;
+                        let scaled = (((clamped - 988) * 1639) >> 10) + 172;
+                        scaled.clamp(1, 2046) as u32
+                    }
+                },
+                _ => 0, // MPM failsafe Hold last position
             }
         } else {
             let us_clamped = live_us.clamp(988, 2012) as u32;
@@ -1288,6 +1317,7 @@ mod tests {
         let chs = [1500u16; NUM_CHANNELS];
         let mut frame = [0u8; 28];
 
+        let mut fs_chs = [crate::storage::FAILSAFE_CH_HOLD; crate::storage::NUM_FAILSAFE_CHANNELS];
         let len = pack_mpm_frame(
             &chs,
             Cc2500Protocol::FrSkyX.spec(),
@@ -1301,9 +1331,8 @@ mod tests {
             false,
             false,
             false,
-            1000,
-            1 << 2,
-            0,
+            crate::storage::FAILSAFE_MODE_HOLD,
+            &fs_chs,
             &mut frame,
         );
 
@@ -1314,7 +1343,11 @@ mod tests {
         assert_eq!(frame[3] as i8, -15); // Frequency tuning
         assert_eq!(frame[26], 0x00); // Internal: normal telemetry, proto < 64
 
-        // Failsafe packet sets header bit 1 (0x57), Hold (0) on non-motor, cutoff on CH3, neutral on bidir CH4
+        // Failsafe packet sets header bit 1 (0x57), Hold (0), Custom pulses, and NoPulse (2047)
+        fs_chs[2] = 1000;
+        fs_chs[3] = 1500;
+        fs_chs[4] = crate::storage::FAILSAFE_CH_NOPULSE;
+        fs_chs[5] = 860;
         let fs_len = pack_mpm_frame(
             &chs,
             Cc2500Protocol::FrSkyX.spec(),
@@ -1328,22 +1361,49 @@ mod tests {
             false,
             false,
             true,
-            1000,
-            (1 << 2) | (1 << 3),
-            1 << 3,
+            crate::storage::FAILSAFE_MODE_CUSTOM,
+            &fs_chs,
             &mut frame,
         );
         assert_eq!(fs_len, 27);
         assert_eq!(frame[0], 0x57);
         let unpacked = unpack_11bit_channels(&frame);
-        assert_eq!(unpacked[0], 0, "Non-motor CH1 must encode Hold (0)");
-        assert!(unpacked[2] >= 172 && unpacked[2] <= 210, "CH3 unidir motor cutoff: {}", unpacked[2]);
-        assert!(unpacked[3] >= 985 && unpacked[3] <= 998, "CH4 bidir motor neutral: {}", unpacked[3]);
+        assert_eq!(unpacked[0], 0, "Hold CH1 must encode 0");
+        assert!(unpacked[2] >= 172 && unpacked[2] <= 210, "CH3 custom 1000us: {}", unpacked[2]);
+        assert!(unpacked[3] >= 985 && unpacked[3] <= 998, "CH4 custom 1500us: {}", unpacked[3]);
+        assert_eq!(unpacked[4], 2047, "CH5 NoPulse must encode 2047");
+        assert!(unpacked[5] >= 1 && unpacked[5] < 172, "CH6 low 860us must be 1..171: {}", unpacked[5]);
+
+        // Global No Pulses mode encodes 2047 on all 16 channels
+        let np_len = pack_mpm_frame(
+            &chs,
+            Cc2500Protocol::FrSkyX.spec(),
+            0,
+            1,
+            0,
+            false,
+            false,
+            true,
+            0,
+            false,
+            false,
+            true,
+            crate::storage::FAILSAFE_MODE_NOPULSE,
+            &fs_chs,
+            &mut frame,
+        );
+        assert_eq!(np_len, 27);
+        assert_eq!(unpack_11bit_channels(&frame), [2047; 16]);
+        assert!(supports_failsafe(MPM_PROTO_FRSKY_X));
+        assert!(supports_failsafe(MPM_PROTO_AFHDS2A));
+        assert!(!supports_failsafe(MPM_PROTO_DSM));
+        assert!(!supports_failsafe(MPM_PROTO_FRSKY_D));
     }
 
     #[test]
     fn test_pack_mpm_frame_binding_and_range() {
         let chs = [1500u16; NUM_CHANNELS];
+        let fs_chs = [crate::storage::FAILSAFE_CH_HOLD; crate::storage::NUM_FAILSAFE_CHANNELS];
         let mut frame = [0u8; 28];
 
         // FrSkyD (D8) does not append D16 bind option byte 27
@@ -1360,9 +1420,8 @@ mod tests {
             true,
             true,
             false,
-            1000,
-            1 << 2,
-            0,
+            crate::storage::FAILSAFE_MODE_HOLD,
+            &fs_chs,
             &mut frame,
         );
 
@@ -1386,9 +1445,8 @@ mod tests {
             false,
             false,
             false,
-            1000,
-            1 << 2,
-            0,
+            crate::storage::FAILSAFE_MODE_HOLD,
+            &fs_chs,
             &mut frame,
         );
         assert_eq!(len_d16, 28);
@@ -1401,6 +1459,7 @@ mod tests {
     #[test]
     fn test_pack_mpm_frame_extended_proto_id() {
         let chs = [1500u16; NUM_CHANNELS];
+        let fs_chs = [crate::storage::FAILSAFE_CH_HOLD; crate::storage::NUM_FAILSAFE_CHANNELS];
         let mut frame = [0u8; 28];
 
         assert_eq!(
@@ -1417,9 +1476,8 @@ mod tests {
                 false,
                 false,
                 false,
-                1000,
-                1 << 2,
-                0,
+                crate::storage::FAILSAFE_MODE_HOLD,
+                &fs_chs,
                 &mut frame
             ),
             27
@@ -1442,9 +1500,8 @@ mod tests {
                 false,
                 false,
                 false,
-                1000,
-                1 << 2,
-                0,
+                crate::storage::FAILSAFE_MODE_HOLD,
+                &fs_chs,
                 &mut frame
             ),
             27
@@ -1467,9 +1524,8 @@ mod tests {
                 false,
                 false,
                 false,
-                1000,
-                1 << 2,
-                0,
+                crate::storage::FAILSAFE_MODE_HOLD,
+                &fs_chs,
                 &mut frame,
             ),
             28
@@ -1507,9 +1563,8 @@ mod tests {
             false,
             false,
             false,
-            1000,
-            1 << 2,
-            0,
+            crate::storage::FAILSAFE_MODE_HOLD,
+            &fs_chs,
             &mut frame,
         );
         assert_eq!(len_a, 27);

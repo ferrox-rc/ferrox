@@ -38,7 +38,7 @@ AFHDS 2A frames carry a 38-byte payload:
 
 ### Key Packet Capabilities
 - **18-Channel Output (`0x58`):** Sends 14 base 16-bit channels (`988..2012 us`) plus 4 interleaved upper-nibble channels (`CH15..CH18`) matching Betaflight and INAV i-BUS receivers.
-- **Configurable Failsafe (`0x56`):** Broadcasts configured failsafe pulse widths periodically (~6 s) and immediately if the flight loop stalls.
+- **Configurable Per-Channel Failsafe (`0x56`):** Configured per model in `Protocol Setup -> Failsafe` (`Hold` or `Custom` for `CH1..CH14`, `HOLD` or `850..2150 us`, plus `[Set Current Chs]` and `[Reset All Hold]`). Broadcasts immediately on change, periodically (~6 s), and on receiver `0xAA`/`0xFD` requests. Note: the AFHDS 2A `0x56` wire format has no separate code for `No Pulses` vs `Hold` (`0xFFFF` disables per-channel failsafe, which stops PWM on `FS-iA6B` while holding i-BUS); for INAV/Betaflight i-BUS failsafe detection, set `Mode: Custom` with throttle `< 885 us` (e.g., `860 us`) or an AUX `FAILSAFE` switch channel.
 - **RX Output Settings (`0xAA`):** Configures receiver `PWM`/`PPM`, `i-BUS`/`S.BUS`, and servo refresh rate (`50..400 Hz`).
 - **TX Power and Range Test:** Set `100 mW`, `10 mW`, `1 mW`, or `100 uW` per model in `Protocol Setup`, or toggle Range Test mode.
 - **Deep Sleep and RF Silencing:** Selecting an external protocol (`CRSF`, `CC2500`, `MPM`, `DSM`) or entering USB Simulator / Passthrough mode strobes A7105 deep sleep (`0x0F`), masks `GIO2` EXTI interrupts, and powers down the PA/LNA switches.

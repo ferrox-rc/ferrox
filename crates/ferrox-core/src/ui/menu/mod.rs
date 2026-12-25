@@ -47,6 +47,7 @@ pub enum MenuState {
     TimerSetup,
     SoaringSetup,
     RxSetup,
+    FailsafeSetup,
     CrsfSetup,
     DsmSetup,
     ChannelMonitor,
@@ -545,6 +546,11 @@ impl MenuController {
             }
             MenuState::RxSetup => {
                 screens::setup::update_rx_setup(self, lcd, &nav_keys, storage, buzzer);
+            }
+            MenuState::FailsafeSetup => {
+                screens::setup::update_failsafe_setup(
+                    self, lcd, &nav_keys, storage, rf_chs, buzzer,
+                );
             }
             MenuState::CrsfSetup => {
                 #[cfg(feature = "rf-crsf")]

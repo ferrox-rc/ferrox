@@ -222,9 +222,7 @@ pub struct Afhds2a {
     pub rx_serial_proto: u8,
     pub rf_power_idx: u8,
     pub failsafe_mode: u8,
-    pub failsafe_thr: u16,
-    pub motor_mask: u32,
-    pub bidir_mask: u32,
+    pub failsafe_channels: [u16; 14],
     pub one_way: bool,
     one_way_bind_count: u16,
     last_lqi_ms: u32,
@@ -260,10 +258,12 @@ impl Afhds2a {
             rx_out_mode: 0,
             rx_serial_proto: 0,
             rf_power_idx: 0,
-            failsafe_mode: 1,
-            failsafe_thr: FAILSAFE_THROTTLE_US,
-            motor_mask: 1 << 2,
-            bidir_mask: 0,
+            failsafe_mode: crate::storage::FAILSAFE_MODE_CUSTOM,
+            failsafe_channels: {
+                let mut chs = [crate::storage::FAILSAFE_CH_HOLD; 14];
+                chs[2] = FAILSAFE_THROTTLE_US;
+                chs
+            },
             one_way: false,
             one_way_bind_count: 0,
             last_lqi_ms: 0,
@@ -297,19 +297,29 @@ impl Afhds2a {
         }
     }
 
-    /// Configure failsafe mode (`0`: Hold last, `1`: Custom motor cutoff), motor failsafe pulse,
-    /// and 18-bit motor / bidirectional motor masks.
-    pub fn set_failsafe_config(&mut self, mode: u8, thr_us: u16, motor_mask: u32, bidir_mask: u32) {
-        let clamped_thr = thr_us.clamp(CHANNEL_MIN_US, CHANNEL_MAX_US);
-        if self.failsafe_mode != mode
-            || self.failsafe_thr != clamped_thr
-            || self.motor_mask != motor_mask
-            || self.bidir_mask != bidir_mask
-        {
+    /// Configure AFHDS 2A failsafe mode (`0`: Hold, `1`: Custom per-channel) and 14-channel
+    /// failsafe values (`0` / `0xFFFF` = Hold/unset, `850..=2150` = custom pulse width in µs).
+    pub fn set_failsafe_config(
+        &mut self,
+        mode: u8,
+        channels: &[u16; crate::storage::NUM_FAILSAFE_CHANNELS],
+    ) {
+        let mut normalized = [crate::storage::FAILSAFE_CH_HOLD; 14];
+        for (dst, &src) in normalized.iter_mut().zip(channels[..14].iter()) {
+            *dst = if src == crate::storage::FAILSAFE_CH_HOLD
+                || src == crate::storage::FAILSAFE_CH_NOPULSE
+            {
+                crate::storage::FAILSAFE_CH_HOLD
+            } else {
+                src.clamp(
+                    crate::storage::FAILSAFE_MIN_US,
+                    crate::storage::FAILSAFE_MAX_US,
+                )
+            };
+        }
+        if self.failsafe_mode != mode || self.failsafe_channels != normalized {
             self.failsafe_mode = mode;
-            self.failsafe_thr = clamped_thr;
-            self.motor_mask = motor_mask;
-            self.bidir_mask = bidir_mask;
+            self.failsafe_channels = normalized;
             self.next_packet_type = PacketType::Failsafe;
         }
     }
@@ -594,16 +604,21 @@ impl Afhds2a {
         out[1..5].copy_from_slice(&self.tx_id.to_le_bytes());
         out[5..9].copy_from_slice(&self.rx_id.to_le_bytes());
 
-        // AFHDS 2A failsafe packets carry 14 channels (each 16 bits = 28 bytes filling bytes 9..36).
-        // 0xFFFF = Hold last position; otherwise microsecond failsafe pulse width.
+        // AFHDS 2A failsafe packets carry 14 channels (each 16 bits LE filling bytes 9..36).
+        // 0xFFFF = Hold / unset; otherwise microsecond failsafe pulse width (850..=2150 µs).
         for ch in 0..14 {
-            let bit = 1u32 << ch;
-            if self.failsafe_mode != 0 && (self.motor_mask & bit) != 0 {
-                let fs_us = if (self.bidir_mask & bit) != 0 {
-                    CHANNEL_CENTER_US
-                } else {
-                    self.failsafe_thr.clamp(CHANNEL_MIN_US, CHANNEL_MAX_US)
-                };
+            let val = if self.failsafe_mode == crate::storage::FAILSAFE_MODE_CUSTOM {
+                self.failsafe_channels[ch]
+            } else {
+                crate::storage::FAILSAFE_CH_HOLD
+            };
+            if val != crate::storage::FAILSAFE_CH_HOLD
+                && val != crate::storage::FAILSAFE_CH_NOPULSE
+            {
+                let fs_us = val.clamp(
+                    crate::storage::FAILSAFE_MIN_US,
+                    crate::storage::FAILSAFE_MAX_US,
+                );
                 let fs_bytes = fs_us.to_le_bytes();
                 out[9 + ch * 2] = fs_bytes[0];
                 out[10 + ch * 2] = fs_bytes[1];
@@ -1440,12 +1455,17 @@ mod tests {
     }
 
     #[test]
-    fn test_afhds2a_configurable_failsafe_hold_and_bidir_motor() {
+    fn test_afhds2a_configurable_failsafe_per_channel() {
+        use crate::storage::{
+            FAILSAFE_CH_HOLD, FAILSAFE_MODE_CUSTOM, FAILSAFE_MODE_HOLD, NUM_FAILSAFE_CHANNELS,
+        };
+
         let mut radio = Afhds2a::new(0x1122_3344);
         let mut packet = [0u8; TX_PACKET_SIZE];
+        let mut chs = [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS];
 
         // 1. Hold mode (mode=0): all 14 channels = 0xFFFF
-        radio.set_failsafe_config(0, 1000, 1 << 2, 0);
+        radio.set_failsafe_config(FAILSAFE_MODE_HOLD, &chs);
         assert_eq!(radio.next_packet_type, PacketType::Failsafe);
         radio.build_failsafe_packet(&mut packet);
         for ch in 0..14 {
@@ -1453,15 +1473,23 @@ mod tests {
             assert_eq!(val, 0xFFFF, "Hold mode must set CH{} to 0xFFFF", ch + 1);
         }
 
-        // 2. Custom mode with CH3 unidirectional (1020 us) and CH4 bidirectional (1500 us neutral)
-        radio.set_failsafe_config(1, 1020, (1 << 2) | (1 << 3), 1 << 3);
+        // 2. Per-channel Custom mode: CH3 = 860 us (INAV invalid pulse trigger),
+        //    CH4 = 1500 us neutral, CH6 = 2000 us AUX failsafe switch, CH1 = Hold
+        chs[2] = 860;
+        chs[3] = CHANNEL_CENTER_US;
+        chs[5] = 2000;
+        radio.next_packet_type = PacketType::Sticks;
+        radio.set_failsafe_config(FAILSAFE_MODE_CUSTOM, &chs);
+        assert_eq!(radio.next_packet_type, PacketType::Failsafe);
         radio.build_failsafe_packet(&mut packet);
-        assert_eq!(u16::from_le_bytes([packet[9 + 4], packet[10 + 4]]), 1020);
+        assert_eq!(u16::from_le_bytes([packet[9], packet[10]]), 0xFFFF);
+        assert_eq!(u16::from_le_bytes([packet[9 + 4], packet[10 + 4]]), 860);
         assert_eq!(
             u16::from_le_bytes([packet[9 + 6], packet[10 + 6]]),
             CHANNEL_CENTER_US
         );
-        assert_eq!(u16::from_le_bytes([packet[9], packet[10]]), 0xFFFF);
+        assert_eq!(u16::from_le_bytes([packet[9 + 10], packet[10 + 10]]), 2000);
+        assert_eq!(u16::from_le_bytes([packet[9 + 26], packet[10 + 26]]), 0xFFFF);
     }
 
     #[test]

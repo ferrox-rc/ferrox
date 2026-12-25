@@ -269,10 +269,10 @@ pub fn set_one_way(one_way: bool) {
     with_driver_mut(|d| d.set_one_way(one_way));
 }
 
-/// Configure AFHDS 2A failsafe behavior (`mode`: 0=Hold, 1=Custom motor cutoff, `thr_us`: motor pulse,
-/// `motor_mask` / `bidir_mask`: 18-bit motor channel masks).
-pub fn set_failsafe_config(mode: u8, thr_us: u16, motor_mask: u32, bidir_mask: u32) {
-    with_driver_mut(|d| d.set_failsafe_config(mode, thr_us, motor_mask, bidir_mask));
+/// Configure AFHDS 2A failsafe behavior (`mode`: 0=Hold, 1=Custom per-channel) and per-channel
+/// failsafe pulse table (`0` / `0xFFFF` = Hold, `850..=2150` = custom µs).
+pub fn set_failsafe_config(mode: u8, channels: &[u16; crate::storage::NUM_FAILSAFE_CHANNELS]) {
+    with_driver_mut(|d| d.set_failsafe_config(mode, channels));
 }
 
 /// Query whether binding has completed.
