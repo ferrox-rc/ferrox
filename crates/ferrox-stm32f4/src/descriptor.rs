@@ -383,7 +383,8 @@ impl Qx7HalDescriptor for Qx7Hal {
     const S1_INVERT: bool = false;
     const S2_INVERT: bool = false;
     const LCD_VERT_INVERT: bool = false;
-    const LCD_HORIZ_INVERT: bool = false;
+    // ST7567 MX=1 (0xA1) + 4-column RAM offset matches EdgeTX x7/x7access (!LCD_VERTICAL_INVERT)
+    const LCD_HORIZ_INVERT: bool = true;
     const EEPROM_WP: PinDef = PinDef::new(Port::B, 5);
     const ROTENC_PIN_B: u8 = 11;
     const ROTENC_INVERT: bool = false;
