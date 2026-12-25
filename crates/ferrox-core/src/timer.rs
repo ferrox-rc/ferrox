@@ -172,6 +172,23 @@ impl TimerBank {
         }
     }
 
+    /// Return `(display_secs, is_expired)` for timer `idx` (`0..4`), or `None` if `start_src == 0`.
+    pub fn display_value(&self, idx: usize, cfg: &TimerConfig) -> Option<(u16, bool)> {
+        if idx >= NUM_TIMERS || cfg.start_src == 0 {
+            return None;
+        }
+        let st = &self.timers[idx];
+        if cfg.secs > 0 {
+            if st.remaining_secs > 0 {
+                Some((st.remaining_secs, false))
+            } else {
+                Some((st.elapsed_secs, true))
+            }
+        } else {
+            Some((st.elapsed_secs, false))
+        }
+    }
+
     /// Update all timers with the elapsed delta time.
     ///
     /// Evaluates start triggers, stop/pause triggers, reset switches, and arm transitions.

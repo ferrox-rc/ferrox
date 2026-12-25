@@ -25,9 +25,10 @@ Cycle through the standard dashboard pages during flight:
 1. **Page 1 (Gimbals and Trims):** Live stick crosshairs, digital trim bars, active model name, battery voltage, RX link bars, PPM indicator (when active), and flight timer.
 2. **Page 2 (Primary Channels `CH1..CH10`):** Real-time bar graphs (`988..2012 us`) after mixing, reversing, and safety overrides.
 3. **Page 3 (Auxiliary Channels `CH11..CH18`):** Real-time bar graphs for channels 11 through 18.
-4. **Page 4 (Model Summary):** Active RF protocol, module route, arm state, logical switches (`L1..L8`), and timer state.
-5. **Page 5 (Telemetry and Custom 4-Tile Dashboard):** Shows protocol-filtered signal and battery sensors (`LQ`, `1RSS`, `2RSS`, `TRSS`, `TQLY`, `GAlt`, `RxBat`, `Curr`, and more). Configure the 4 tiles in `Model Setup -> Telem Setup`. Stale telemetry (> 2 s without packets) displays a stale marker.
-6. **Optional Extra Pages:**
+4. **Page 4 (Flight View / Model Summary):** Defaults to the customizable large-font **Flight View** (`8x12` bold hero tiles for any two sensors/timers — default Timer 1 and RX Battery — plus compact trims, Arm/Safe badge, and live switch/pot strip). Switch between `FLIGHT` and classic `MODEL` view and pick `P4 Left` / `P4 Rght` sensors in `Model Setup -> Telemetry`.
+5. **Page 5 (Telemetry and Custom 4/6/8-Tile Dashboard):** Shows protocol-filtered signal, battery, GPS, vario, and individual **Timers 1–4** (`TIMER 1`..`TIMER 4`) across a configurable `4-TILE` (2x2), `6-TILE` (2x3), or `8-TILE` (2x4) grid. Short-press `OK` / `ENT` on Page 5 to cycle **Live**, **Session Min** (`MIN`), and **Session Max** (`MAX`) readouts across all tracked sensors. Configure layout and slots in `Model Setup -> Telemetry`. Stale live telemetry (> 2.5 s without packets) displays a `*` marker.
+6. **Configurable Startup Page:** Choose which dashboard page (`P1 GIMBALS` through `P5 TELEM`) opens automatically at power-on in `Radio Setup -> Start Pg`.
+7. **Optional Extra Pages:**
    - **Touch Trim Page (FS-i6S / Evolution):** Blind-tappable 3x2 grid for direct trim steps.
    - **MultiSwitch Page (CRSF models with `multiswitch`):** Direct toggle grid for CRSF MultiSwitch banks.
    - **F5J Altitude Page (models with `Soaring` enabled):** 10-minute altitude graph, 30 s motor timer, 10 s zoom window, and launch height score.
@@ -57,7 +58,7 @@ Cycle through the standard dashboard pages during flight:
 | **Outputs** | Set per-channel subtrim, min/max endpoints, and channel reversing. Safety-after-reverse keeps disarmed throttle safe even when CH3 is reversed. |
 | **Logical Switches** | Configure 8 logical switches (`L1..L8`) with comparators, `STKY`, `EDGE`, delay/duration timers, and boolean gates. |
 | **Protocol Setup** | Open the native **CRSF / ELRS Configurator**, **CC2500** (16 protocols), **MPM 4-in-1** (85 protocols + optional DSM Forward Prog and SD MPM flashing), **Spektrum DSM** (125k native or MPM + Forward Prog), or **AFHDS 2A** (2-way, 1-way `FS-A3`, power, range test), plus the unified per-model **Failsafe** submenu (`Hold` / `Custom` / `No Pulses` / `Receiver` with per-channel `850..2150 us` & stick latch where supported over the air, or direct RX/FC shortcuts on CRSF/DSM). |
-| **Radio Setup** | Set stick mode (1 to 4), `INPUT MODES` (board-aware switch/pot/6-button modes and `NORM`/`REV` reverse), display contrast and backlight, battery warning voltage, `Metric` / `Imperial` units, audio/voice levels, trainer CPPM, and USB mode. |
+| **Radio Setup** | Set stick mode (1 to 4), `INPUT MODES` (board-aware switch/pot/6-button modes and `NORM`/`REV` reverse), display contrast and backlight, battery warning voltage, `Metric` / `Imperial` units, default dashboard `Start Pg` (`P1..P5`), audio/voice levels, trainer CPPM, and USB mode. |
 | **Stick Calibration** | Run the 2-step center and endpoint calibration wizard for gimbals and pots. |
 | **Diagnostics** | Inspect live ADC values, switch states, LCD pixels, **RF / UART** routing (`BAY`, `INT`, active `USART`, baud/framing, `RXB`/`TXE` counters), and **USB Serial Passthrough**. |
 | **System Info** | View firmware version, enabled feature tags, storage health, MCU UID, and trigger software DFU reboot. |

@@ -82,6 +82,7 @@ impl BoardProfile for I6xSpec {
         RadioSetupItem::StickMode,
         RadioSetupItem::GimbalType,
         RadioSetupItem::Units,
+        RadioSetupItem::StartupPage,
         RadioSetupItem::InputSetupSubmenu,
     ];
 
