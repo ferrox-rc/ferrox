@@ -1,297 +1,111 @@
-# FLIGHT CONTROL & 18-CHANNEL MIXING ARCHITECTURE
+# Flight Control and 18-Channel Mixer Architecture
 
-Comprehensive reference for input conditioning (Dual Rates & Exponential), auxiliary channel assignment, built-in wing and tail templates, and the EdgeTX/OpenTX-inspired 18-channel freeform matrix mixer in `ferrox` across supported transmitters.
+This reference documents the 11-stage Q10 fixed-point mixer in [`crates/ferrox-core/src/mixer/`](../crates/ferrox-core/src/mixer/), covering dual rates, cubic expo, throttle curves, predefined templates, logical switches, and the 32-line freeform matrix mixer.
 
 ---
 
-## 1. Overview & 11-Stage Q10 Control Pipeline (`v1.0.0-rc12`)
+## 1. 11-Stage Q10 Fixed-Point Pipeline
 
-The mixing engine in [`crates/ferrox-core/src/mixer/`](../crates/ferrox-core/src/mixer/) implements an interrupt-safe, deterministic, zero-heap, **division-free ±1024 (Q10) fixed-point 11-stage pipeline** running every main loop tick (~500 Hz):
+Every main-loop flight tick evaluates all 18 channels using division-free signed Q10 (`-1024..+1024`) integer math:
 
-1. **Physical Acquisition & Logical Switches**: Sticks (`Ail/Ele/Thr/Rud`), pots, switches (`SA..SH`), and `L1..L8` logical switches normalized to signed Q10 (`-1024..+1024`).
-2. **Input Conditioning**: Per-stick Dual Rate (`30..100%`) and cubic Expo (`-100..+100%`) in Q10 (`>> 10` / `>> 20` shifts, zero integer division).
-3. **Throttle Curve (`SRC_THC = 58`)**: 5/7/9-point linear or Catmull-Rom spline evaluated in Q10 (`evaluate_curve_q10`).
-4. **Channel Base Assignment**: All 18 channels (`CH1..CH18`) source from any stick, `ThC`, pot, switch, or `Off`.
-5. **Predefined Mixers (`MixerKind`)**: Static registry supporting `Normal`, `Delta` (Elevon), `VTail`, `Flaperon`, `DiffThrust`, `Tank` (tracked-vehicle reverse-steering inversion), `MTail`, and `Crow` (butterfly), with proportional pair saturation (`proportional_saturate_pair`).
-6. **32 Freeform Mix Lines**: Unclamped `i32` accumulation supporting `Add`, `Multiply`, `Replace`, weights (`-125..+125%`), offsets, and switch/curve gating.
-7. **Digital Trims**: Roll, Pitch, Throttle (Off/Idle/Linear), and Yaw trims applied in Q10.
-8. **Subtrim & Endpoint Scaling**: Per-channel subtrim (`-125..+125`) and asymmetric min/max limits (`min..max`).
-9. **Channel Reversing**: 18-channel bitmask inversion symmetric around `1500 µs`.
-10. **Safety-After-Reverse Override**: Arm/Throttle-Cut safety overrides (`988 µs` for unidirectional motors, `1500 µs` for bidirectional) are applied *after* channel reversing so reversing CH3 can never invert a disarmed throttle to `2012 µs`.
-11. **Protocol Output**: Exact symmetric Q10-to-microseconds (`to_us`, `988..2012 µs`) and Q10-to-CRSF (`to_crsf`, `172..1811`) conversion.
+1. **Acquisition and Logical Switches:** Normalizes sticks (`Ail`, `Ele`, `Thr`, `Rud`), pots/sliders, physical switches (`SA..SH`, `FS1..FS6`), and logical switches (`L1..L8`) to Q10 (`-1024..+1024`).
+2. **Input Conditioning:** Applies per-stick Dual Rate (`30..100%`) and cubic Expo (`-100..+100%`) using Q10 bit shifts (`>> 10` / `>> 20`, zero runtime division).
+3. **Throttle Curve (`ThC`, Source ID `58`):** Evaluates the 5-, 7-, or 9-point linear or Catmull-Rom spline in Q10 (`curve.rs`).
+4. **Channel Base Assignment (`Channels` menu):** Assigns each channel `CH1..CH18` from any stick, `ThC`, pot/slider, 6-pos array, physical switch, logical switch, or `Off`.
+5. **Predefined Mixers (`Mixer` menu):** Evaluates the selected template (`Normal`, `Delta`, `VTail`, `Flaperon`, `DiffThrust`, `Tank`, `MTail`, or `Crow`) with proportional pair saturation (`proportional_saturate_pair`).
+6. **32 Freeform Mix Lines:** Accumulates active mix rules in unclamped `i32` (`Add`, `Multiply`, `Replace`) with weights (`-125..+125%`), offsets, dynamic weight modulation, and switch/curve gating.
+7. **Digital Trims:** Adds Roll, Pitch, Throttle (`Off`/`Idle`/`Linear`), and Yaw trims in Q10.
+8. **Subtrim and Endpoints (`Outputs` menu):** Applies per-channel subtrim (`-125..+125`) and asymmetric min/max travel limits.
+9. **Channel Reversing (`Outputs` menu):** Applies the 18-bit `channel_reverse` mask around center (`1500 us`).
+10. **Safety-After-Reverse Override:** Applies arm / throttle-cut overrides (`988 us` unidirectional or `1500 us` bidirectional per `motor_mask` and `bidir_mask`) *after* reversing so reversing `CH3` never outputs `2012 us` when disarmed.
+11. **Protocol Scaling:** Converts Q10 symmetrically to microseconds (`to_us`, `988..2012 us`) or 11-bit CRSF ticks (`to_crsf`, `172..1811`).
 
 ```mermaid
 flowchart TD
-    S1["1. Acquisition & Logical Switches (Q10 ±1024)"] --> S2["2. Dual Rate & Cubic Expo (Q10)"]
+    S1["1. Acquisition & Logical Switches (Q10 +/-1024)"] --> S2["2. Dual Rate & Cubic Expo (Q10)"]
     S2 --> S3["3. Throttle Curve (ThC = 58)"]
-    S3 --> S4["4. Channel Base & Predefined Mixers (Delta/VTail/Flaperon/Tank/Crow)"]
+    S3 --> S4["4. Channel Base & Predefined Mixers"]
     S4 --> S5["5. 32 Freeform Mix Lines (Unclamped i32)"]
     S5 --> S6["6. Trims -> Subtrim/Endpoints -> Reverse"]
-    S6 --> S7["7. Safety-After-Reverse -> µs / CRSF Output"]
+    S6 --> S7["7. Safety-After-Reverse -> us / CRSF Output"]
 ```
 
 ---
 
-## 2. Input Conditioning: Dual Rates & Cubic Exponential
+## 2. Dual Rates and Cubic Exponential
 
-Before raw gimbal movements reach the mixer matrix, primary flight controls (Aileron, Elevator, Rudder) are conditioned with user-configurable **Dual Rates (D/R)** and **Exponential Curves (EXPO)**.
+Aileron, Elevator, and Rudder each support independent High and Low Dual Rates (`30..100%`) and cubic Expo (`-100..+100%`), selected by a hardware or logical switch in `Dual Rate / Expo`:
 
-### Mathematical Formulation (Integer Arithmetic)
-To ensure deterministic execution without floating-point emulation overhead on the Cortex-M0 core, exponential curves are computed using an exact integer cubic polynomial.
+- **Positive Expo (> 0%):** Softens stick response around center while keeping full travel at endpoints.
+- **Negative Expo (< 0%):** Sharpens stick response around center for 3D maneuvers.
 
-Given a normalized stick input `x` in the range `[-1000, +1000]` and active rate percentage `R` in `[30, 100]%`:
-
-```text
-x_scaled = (x * R) / 100
-```
-
-Let the normalized cubic component be:
+Conceptual formula (computed in Q10 shifts without division in `mixer/fx.rs`):
 
 ```text
-x_cubic = (x_scaled^3) / 1,000,000   (in range [-1000, +1000])
+x_scaled = x * Rate
+x_cubic  = x_scaled^3
+output   = x_scaled * (1 - Expo) + x_cubic * Expo     (for Expo >= 0)
 ```
-
-1. **Positive Expo (Expo > 0): Softens Center Sensitivity**
-   Decreases stick sensitivity around the neutral stick position for smooth scale flying, while retaining 100% mechanical throw at gimbal endpoints:
-   ```text
-   Output = (x_scaled * (100 - Expo) + x_cubic * Expo) / 100
-   ```
-
-2. **Negative Expo (Expo < 0): Heightens Center Sensitivity**
-   Increases stick sensitivity near center for aggressive 3D aerobatic maneuvers:
-   ```text
-   Output = x_scaled + ((x_scaled - x_cubic) * |Expo|) / 100
-   ```
-
-Implemented in [`crates/ferrox-core/src/mixer.rs`](../crates/ferrox-core/src/mixer.rs#L44-L64).
-
-### D/R Switch Assignment
-In the **Dual Rate / Expo** menu, the pilot selects an assigned hardware switch:
-- `None`: High rate always active.
-- `SA`: 2-position switch (UP = High Rate, DOWN = Low Rate).
-- `SB`: 3-position switch (UP = High Rate, MID/DOWN = Low Rate).
-- `SC`: 3-position switch (UP = High Rate, MID/DOWN = Low Rate).
-- `SD`: 2-position switch (UP = High Rate, DOWN = Low Rate).
-- `SE`: 2-position switch (UP = High Rate, DOWN = Low Rate, active-LOW mod).
-- `SF`: 2-position switch (UP = High Rate, DOWN = Low Rate, active-LOW mod).
-
-Independent High and Low rates (30%..100%) and Expo (-100%..+100%) can be configured per channel (Roll, Pitch, and Yaw).
 
 ---
 
-## 3. Wing & Tail Aircraft Templates
+## 3. Predefined Templates (`Mixer -> Type:`)
 
-For standard aircraft configurations, the firmware provides pre-configured wing and tail templates that automatically route and mix the conditioned stick inputs into the output matrix:
-
-### 1. Normal (Standard 4-Channel)
-- **CH1**: Roll / Aileron (Right Gimbal Horizontal)
-- **CH2**: Pitch / Elevator (Right Gimbal Vertical)
-- **CH3**: Throttle (Left Gimbal Vertical with Catmull-Rom spline curve)
-- **CH4**: Yaw / Rudder (Left Gimbal Horizontal)
-
-### 2. Elevon / Delta Wing (Flying Wings & Pusher Jets)
-Combines Elevator and Aileron into two elevon surfaces on the trailing edge of the wing:
-```text
-CH1 (Left Elevon)  = (Pitch - Roll) / 2
-CH2 (Right Elevon) = (Pitch + Roll) / 2
-```
-- When pulling back on the pitch stick (Up Elevator), both surfaces raise together.
-- When deflecting the roll stick right, the right elevon raises and left elevon lowers.
-
-### 3. V-Tail (V-Tail Gliders & Scale Planes)
-Combines Elevator and Rudder into two angled tail surfaces:
-```text
-CH2 (Left V-Tail)  = (Pitch + Yaw) / 2
-CH4 (Right V-Tail) = (Pitch - Yaw) / 2
-```
-- **CH1**: Standard Aileron control.
-- When pulling back on pitch, both V-tail surfaces deflect upward.
-- When yawing right, the left surface moves up and right surface moves down.
-
-### 4. Flaperon (Dual Ailerons with Integrated Flaps)
-Controls two independent wing servos for full-span ailerons and camber/flap control:
-```text
-CH1 (Left Aileron)  = Roll + (Flap / 2)
-CH6 (Right Aileron) = -Roll + (Flap / 2)
-```
-- Flap deployment is driven by the physical source assigned to **CH6** in the `Aux Channels` menu (e.g. switch `SB` for 3-position flaps, or rotary knob `VRA` for variable camber).
+| Template | Output Behavior |
+| :--- | :--- |
+| **`Normal`** | Standard 4-channel mapping (`CH1` Roll, `CH2` Pitch, `CH3` Throttle, `CH4` Yaw). |
+| **`Delta` (Elevon)** | Mixes Pitch and Roll onto `CH1` (Left Elevon) and `CH2` (Right Elevon) with proportional saturation. |
+| **`VTail`** | Mixes Pitch and Yaw onto `CH2` (Left V-Tail) and `CH4` (Right V-Tail). |
+| **`Flaperon`** | Drives dual ailerons (`CH1`, `CH6`) with flap/camber mixing from the source assigned to `CH6`. |
+| **`DiffThrust`** | Mixes throttle and rudder across twin motors for aircraft or bait boats. |
+| **`Tank`** | Tracked-vehicle differential drive with automatic reverse-steering inversion when reversing. |
+| **`MTail`** | V-Tail / M-Tail soaring mix with optional roll assist. |
+| **`Crow`** | Butterfly sailplane braking (flaps down, ailerons up, elevator compensation). |
+| **`Freeform`** | Enables direct `CH1..CH18` source mapping in `Channels` without template coupling. |
 
 ---
 
-## 4. Auxiliary Channel Remapping (CH5..CH18)
+## 4. Freeform Matrix Mixer (32 Lines)
 
-All 14 auxiliary channels (CH5 through CH18) can be independently assigned to any physical control on the radio from the `Aux Channels` menu:
+Every model stores 32 mix lines (`M01..M32`, 8 bytes each):
+- **`target_ch`:** Disabled (`0`) or `CH1..CH18`.
+- **`source`:** Any stick, `ThC`, pot/slider, `6POS`, switch, `MAX`, `Thr+`, logical switch, or channel `CH1..CH18`.
+- **`weight` and `weight_src`:** Fixed weight or dynamic gain scaled by any channel (`CH1..CH18` bipolar or `CH1+..CH18+` unipolar).
+- **`offset`:** Center shift.
+- **`switch`:** Always ON or gated by any enabled physical switch or logical switch (`L1..L8`, `!L1..!L8`).
+- **`mode`:** `ADD (+)`, `MULTIPLY (*)`, or `REPLACE (:=)`.
 
-| Source ID | Label | Description | Output Range |
-| :--- | :--- | :--- | :--- |
-| **0** | `None` | Neutral output (no input source) | 1500 µs |
-| **1** | `Roll` | Conditioned Aileron stick input | 988..2012 µs |
-| **2** | `Pitch`| Conditioned Elevator stick input | 988..2012 µs |
-| **3** | `Thr`  | Spline-curved Throttle stick input | 988..2012 µs |
-| **4** | `Yaw`  | Conditioned Rudder stick input | 988..2012 µs |
-| **5** | `VRA`  | Left rotary dial potentiometer | 988..2012 µs |
-| **6** | `VRB`  | Right rotary dial potentiometer | 988..2012 µs |
-| **7..10** | `SA..SD` | Physical switches `SA`..`SD` (2-pos, 3-pos, 6-pos, or pot per `AdcInputMode`) | 988..2012 µs |
-| **31..32**| `SE..SF` | Rear tactile buttons `PA9`/`PA10` (when configured as `RC SW`) | UP: 988 µs / DN: 2012 µs |
-| **33..34**| `SG..SH` | Header `J4` tactile buttons `PA13`/`PA14` (when `J4 Mode` = `SG/SH BTN`) | UP: 988 µs / DN: 2012 µs |
-| **37..41**| `VRC..VRG`| Extended analog pots on `PC1..PC5` (when `Ext ADC (PC)` enabled) | 988..2012 µs |
-| **42..44**| `SWK..SWM`| Extended switches on `PC3..PC5` (when configured in switch mode) | 988 / 1500 / 2012 µs |
-
-### Factory Default Auxiliary Mapping
-- `CH5`: **SA** (Arming switch / Flight mode)
-- `CH6`: **SB** (3-position flight modes: Angle / Horizon / Acro)
-- `CH7`: **VRA** (Gimbal tilt / Camber flap)
-- `CH8`: **VRB** (Payload release / Volume)
-- `CH9`: **SC** (3-position auxiliary: Beeper / OSD switch)
-- `CH10`: **SD** (Throttle cut / Rescue switch)
-- `CH11..CH18`: `None` (Centered 1500 µs)
+The mixer UI hides unpopulated hardware inputs and unconfigured channels automatically based on `ActiveBoard` and `RadioConfig`.
 
 ---
 
-## 5. Freeform Matrix Mixer Engine
+## 5. Logical Switches (`L1..L8`)
 
-For custom aircraft geometries, complex sailplanes, multi-engine craft, and safety interlocks, every model profile includes **32 freeform mix lines** (`M01` through `M32`).
-
-### Mix Rule Parameters
-Each mix line comprises a compact 8-byte struct stored in non-volatile memory:
-
-```rust
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct MixLine {
-    pub target_ch: u8,   // 0: Disabled, 1..18: Target Channel (CH1..CH18)
-    pub source: u8,      // 0: None, 1..4: AETR, 5..6: VRA/VRB, 7..10: SA..SD, 11: MAX, 12..29: CH1..CH18, 30: Thr+, 31..40: SE..VRF
-    pub weight_src: u8,  // 0: Fixed Weight, 1..18: Modulate with CH1..CH18 (Bipolar -100%..+100%), 19..36: Modulate (Unipolar 0..100%)
-    pub weight: i8,      // -100% .. +100% (gain / authority)
-    pub offset: i8,      // -100% .. +100% (center shift)
-    pub switch: u8,      // 0: Always ON, 1..22: Switch condition (SA^..SWJv)
-    pub mode: u8,        // 0: ADD (+), 1: MULTIPLY (*), 2: REPLACE (:=)
-    pub _reserved: u8,   // 1-byte padding for 8-byte alignment
-}
-```
-
-### Dynamic Weight Modulation
-Mix lines can dynamically scale their gain authority based on real-time channel inputs or knobs:
-- **`Fixed` (`weight_src = 0`)**: The configured `weight` setting is applied directly.
-- **`CH1`..`CH18` (`weight_src = 1..18`)**: Bipolar modulation. The effective weight is multiplied by the modulating channel value (-1000..+1000 -> -100%..+100%). Useful for variable dual rates or knob-controlled mixer gains.
-- **`CH1+`..`CH18+` (`weight_src = 19..36`)**: Unipolar modulation (0..+1000 -> 0%..+100%). Ideal for flap-to-elevator compensation scaled by a knob, or spoilerons active only in one stick half.
-
-The effective term added to the channel is:
-```text
-Effective_Weight = match weight_src {
-    0 => weight,
-    1..=18 => (weight * Channel[weight_src - 1]) / 1000,
-    19..=36 => (weight * max(0, (Channel[weight_src - 19] + 1000) / 2)) / 1000,
-};
-Term = (Source * Effective_Weight) / 100 + (Offset * 10);
-```
-
-### Multiplex Modes
-When a mix line is active, it modifies the target channel based on its configured mode:
-1. **`ADD (+)`**: Adds the weighted source to the current channel value:
-   ```text
-   Channel_new = Channel_current + Term
-   ```
-2. **`MULTIPLY (*)`**: Scales the current channel value by the source (e.g. gain knobs, variable differential):
-   ```text
-   Channel_new = (Channel_current * Term) / 1000
-   ```
-3. **`REPLACE (:=)`**: Overrides and replaces the target channel completely (e.g. throttle cut, emergency level/rescue switch):
-   ```text
-   Channel_new = Term
-   ```
-
-### Switch Conditions & Dynamic Hardware Filtering
-A mix line can be gated by any hardware switch condition (0..22):
-- `ON`: Always active.
-- `SA^`, `SAv`: Active when switch `SA` is UP or DOWN.
-- `SB^`, `SB-`, `SBv`: Active when switch `SB` is UP, MID, or DOWN.
-- `SC^`, `SC-`, `SCv`: Active when switch `SC` is UP, MID, or DOWN.
-- `SD^`, `SDv`: Active when switch `SD` is UP or DOWN.
-- `SE^`..`SWMv`: Active on secondary/expansion switches.
-
-### Dynamic Filtering of Sources and Switches
-The mixer UI dynamically queries the active hardware configuration (`RadioConfig`) and channel assignments (`ModelConfig`) to filter selection lists:
-- **Switches & Switch Conditions**: Only physical switches enabled in hardware are selectable. For example, `SE`/`SF` conditions only appear if `ext_switches` is enabled; `SG`/`SH` conditions only appear if `j4_sg_sh_en` is set; `SWI`..`SWM` conditions only appear if `ext_adc` is enabled and those auxiliary channels are configured in switch mode.
-- **Pots & Sliders**: `VRA` and `VRB` only appear if their respective ADC channels are configured as potentiometers. `VRC`..`VRG` only appear when `ext_adc` is enabled with analog potentiometer mode.
-- **Channels**: Auxiliary channels `CH5`..`CH18` only appear in Source and Weight Modulation (`Wt Src`) selector lists if they are actively configured (mapped to an auxiliary input, driven by a wing template, or targeted by an active mixer rule). Unconfigured/unassigned channels are automatically skipped.
+Eight programmable logical switches support threshold comparisons (`a>x`, `a<x`), boolean gates (`AND`, `OR`, `XOR`), sticky latches (`STKY`), and edge/duration timers (`EDGE`). Logical switches work as triggers across mix lines, timers, arm switches, telemetry reset, and variometer gating.
 
 ---
 
-## 6. Practical EdgeTX / OpenTX Mixer Recipes
+## 6. Common Mixer Recipes
 
-Here are proven mixer setups used by RC pilots:
+### Throttle Cut Safety Mix
+Locks `CH3` to minimum when `SD` is DOWN:
+- Target: `CH3`, Source: `MAX`, Weight: `-100%`, Offset: `0%`, Switch: `SDv`, Mode: `REPLACE (:=)`
 
-### Recipe 1: Throttle Cut Safety Switch
-*Prevents accidental motor start by locking CH3 to minimum pulse (1000 µs) whenever switch `SD` is flipped DOWN:*
-- **Target**: `CH3`
-- **Source**: `MAX`
-- **Weight Src**: `Fixed`
-- **Weight**: `-100%`
-- **Offset**: `0%`
-- **Switch**: `SDv`
-- **Mode**: `REPLACE (:=)`
+### Throttle-to-Elevator Pitch Compensation
+Adds down-elevator smoothly as throttle rises without shifting idle trim:
+- Target: `CH2`, Source: `Thr+`, Weight: `-10%`, Offset: `0%`, Switch: `ON`, Mode: `ADD (+)`
 
-### Recipe 2: Throttle-to-Elevator Pitch Compensation (Unipolar `Thr+`)
-*High-thrust airplanes often balloon upward when applying full throttle. This mix automatically injects a small amount of down-elevator as throttle increases without introducing negative elevator deflection at idle:*
-- **Target**: `CH2` (Elevator)
-- **Source**: `Thr+` (Unipolar half-range throttle: 0 at idle, linearly ramping to +1000 at full throttle)
-- **Weight Src**: `Fixed`
-- **Weight**: `-10%`
-- **Offset**: `0%`
-- **Switch**: `ON`
-- **Mode**: `ADD (+)`
+### Knob-Scaled Flap-to-Elevator Trim
+Scales flap-to-elevator mix using a potentiometer on `CH7`:
+- Target: `CH2`, Source: `CH6`, Weight Src: `CH7`, Weight: `-25%`, Offset: `0%`, Switch: `ON`, Mode: `ADD (+)`
 
-### Recipe 3: Knob-Modulated Flap-to-Elevator Trim
-*Automatically trims elevator when flaps deploy, with master trim authority scaled by potentiometer `VRA`:*
-- **Target**: `CH2` (Elevator)
-- **Source**: `CH6` (Flaps)
-- **Weight Src**: `CH7` (VRA assigned to CH7, bipolar scale)
-- **Weight**: `-25%` (Max down elevator authority)
-- **Offset**: `0%`
-- **Switch**: `ON`
-- **Mode**: `ADD (+)`
-
-### Recipe 4: Twin-Engine Differential Thrust
-*Twin-motor planes or boats can spin tightly using motor thrust mixed with rudder:*
-- **CH3 (Left Motor)**: Driven by normal throttle.
-- **CH5 (Right Motor)**: In `Aux Channels`, set source to `Thr`.
-- **Mix 1 (Left Motor Yaw Mix)**:
-  - Target: `CH3`, Source: `Yaw`, Weight Src: `Fixed`, Weight: `+20%`, Mode: `ADD (+)`
-- **Mix 2 (Right Motor Yaw Mix)**:
-  - Target: `CH5`, Source: `Yaw`, Weight Src: `Fixed`, Weight: `-20%`, Mode: `ADD (+)`
-
-### Recipe 5: Crow / Butterfly Sailplane Airbrakes
-*For high-performance gliders: deploys flaps full down, raises both ailerons up, and feeds in down-elevator compensation to dive without gaining speed:*
-- **Template**: `Flaperon` (CH1 Left Aileron, CH6 Right Aileron).
-- **Mix 1 (Flap-to-Aileron Crow)**:
-  - Target: `CH1`, Source: `VRA`, Weight Src: `Fixed`, Weight: `+40%`, Mode: `ADD (+)`
-- **Mix 2 (Elevator Compensation)**:
-  - Target: `CH2`, Source: `VRA`, Weight Src: `Fixed`, Weight: `-15%`, Mode: `ADD (+)`
+### Twin-Motor Differential Thrust
+Assign `Thr` to `CH5` in `Channels`, then add two yaw mixes:
+- Mix 1: Target `CH3`, Source `Yaw`, Weight `+20%`, Mode `ADD (+)`
+- Mix 2: Target `CH5`, Source `Yaw`, Weight `-20%`, Mode `ADD (+)`
 
 ---
 
-## 7. Model Profile Storage Layout
+## 7. Storage Footprint
 
-Flight mixer parameters are stored directly inside each 368-byte [`ModelConfig`](../crates/ferrox-core/src/storage.rs) structure in non-volatile I2C EEPROM (FT24C128A 16 KB, across 20 model slots at `0x0200`..`0x3E00`):
-
-| Parameter | Type | Bytes | Description |
-| :--- | :--- | :--- | :--- |
-| `name` | `[u8; 10]` | 10 | 10-char ASCII model name |
-| `dr_switch` | `u8` | 1 | Dual Rate switch selector (0..6) |
-| `thr_curve_pts` | `u8` | 1 | 5, 7, or 9 point curve mode |
-| `thr_curve_smooth` | `u8` | 1 | 0: Linear, 1: Catmull-Rom spline |
-| `thr_curve` | `[u8; 17]` | 17 | Throttle curve points (0..100%, reserved up to 17) |
-| `dr_high` | `[u8; 3]` | 3 | High rates: AIL, ELE, RUD (50..100%) |
-| `dr_low` | `[u8; 3]` | 3 | Low rates: AIL, ELE, RUD (30..100%) |
-| `expo_high` | `[i8; 3]` | 3 | High expo: AIL, ELE, RUD (-100..+100%) |
-| `expo_low` | `[i8; 3]` | 3 | Low expo: AIL, ELE, RUD (-100..+100%) |
-| `aux_channels` | `[u8; 14]` | 14 | Source mappings for CH5..CH18 |
-| `wing_tail_mix` | `u8` | 1 | Aircraft template (0..3) |
-| `template_diff` | `i8` | 1 | Template differential (-100..+100%) |
-| `mixes` | `[MixLine; 32]` | 256 | 32 freeform matrix mix rules (32 * 8 bytes) |
-
-Total `ModelConfig` size: **exactly 348 bytes**.
-
-> [!NOTE]
-> In SRAM, an **Active-Model Cache** architecture is employed: `RadioStorage` holds only `RadioConfig` (148 B) and the single active `ModelConfig` (348 B), occupying only 496 bytes total. This leaves over **9.4 KB (>58%) of SRAM** free for stack operations on the STM32F072.
+All mixer arrays (`channels`, `input_mods`, `mixers`, `chan_mods`, `mixes[32]`, and `logical_switches[8]`) occupy 488 bytes inside each 760-byte `ModelConfig` (`SCHEMA_VERSION = 3`). Because `RadioStorage` caches only `RadioConfig` (160 B) and the single active `ModelConfig` (760 B), total RAM cache size is 920 bytes. See [CALIBRATION_AND_STORAGE.md](CALIBRATION_AND_STORAGE.md).

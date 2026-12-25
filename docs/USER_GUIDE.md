@@ -1,161 +1,158 @@
-# Ferrox User Guide & Operations Manual
+# Ferrox User Guide
 
-Concise operational manual for **Ferrox** across all supported STM32F4 (RadioMaster, Jumper, FrSky, RadioLink) and STM32F0 (FlySky FS-i6X / FS-i6S) transmitters.
+This manual explains controls, dashboard pages, menus, RF setup, and flashing for Ferrox on STM32F4 (RadioMaster, Jumper, FrSky, RadioLink) and STM32F0 (FlySky FS-i6X, FS-i6S, Turnigy i6S, Turnigy Evolution) transmitters.
 
 ---
 
-## 1. Controls & Navigation
+## 1. Controls and Navigation
 
-Ferrox adapts automatically to each transmitter's physical input hardware:
-
-| Radio Family | Navigation Paradigm | Open Menu | Confirm / Edit | Back / Cancel | Cycle Dashboard |
+| Radio Family | Navigation Input | Open Menu | Confirm / Edit | Back / Cancel | Cycle Dashboard |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **STM32F4 Rotary** (Pocket, TX12, Boxer, Zorro, GX12, QX7, T12, T-Pro V2, X9D+, X9E, AT9S Pro) | Scroll wheel + push button (`MDL`/`SYS`/`RTN`) | Press `MDL` or `SYS`, or long-press wheel | Press wheel / `ENT` | `RTN` / `EXIT` | Scroll wheel on dashboard |
-| **FlySky FS-i6X** | 4-way tactile keypad (`UP`/`DN`/`OK`/`CANCEL`) | Long-press `OK` | Short-press `OK` | `CANCEL` | `UP` / `DOWN` on dashboard |
-| **FlySky FS-i6S** | Capacitive touchscreen + optical jog wheel | Swipe Up or tap center | Tap row / press jog | Swipe Right / `CANCEL` | Swipe Left / Right |
+| **STM32F4 Rotary** (TX12 MKII, T-Pro V2, Pocket, Boxer, Zorro, GX12, T12, QX7, X9D+, X9E, AT9S Pro) | Scroll wheel and push buttons (`MDL`, `SYS`, `RTN`) | Press `MDL` or `SYS`, or hold wheel | Press wheel or `ENT` | `RTN` or `EXIT` | Scroll wheel on dashboard |
+| **FlySky FS-i6X** | 4-key keypad (`UP`, `DN`, `OK`, `CANCEL`) | Hold `OK` | Press `OK` | `CANCEL` | Press `UP` or `DOWN` on dashboard |
+| **FlySky FS-i6S / Turnigy Evolution** | Capacitive touch and rear/front buttons (`PA9`, `PA10`) | Tap center or hold `OK` | Tap row or press `OK` | Swipe left or press `CANCEL` | Swipe up/down or tap screen edges |
 
-> **Power-On Startup**: Hold the power button until the Ferrox splash screen appears, then release. If throttle is not at minimum or a safety switch is active, the **Pre-Flight Safety Interlock** displays the offending control and holds RF output disabled until cleared (or bypassed with `[OK]`/`[CANCEL]` where permitted).
+### Power-On and Pre-Flight Interlock
 
----
-
-## 2. Multi-Page Flight Dashboard
-
-The live flight screen cycles through 5 standard pages (plus a 6th page when **F5J Soaring** is enabled):
-
-1. **Page 1 — Gimbals & Trims**: Live crosshair plots for both gimbals, digital trim indicators (Ail/Ele/Thr/Rud), active model name, battery voltage, RF link indicator, and flight timer.
-2. **Page 2 — Primary Channels (`CH1..CH10`)**: Real-time bipolar bar graphs (`988..2012 µs`) showing post-mixer, post-reverse, post-safety outputs.
-3. **Page 3 — Auxiliary Channels (`CH11..CH18`)**: Real-time bar graphs for high auxiliary channels.
-4. **Page 4 — Model Summary**: Quick overview of active protocol, RF power/baud, arm state, active logical switches (`L1..L8`), and timer status.
-5. **Page 5 — Telemetry & Custom 4-Tile Dashboard**:
-   - **Default View**: `RxBat`, `LQ / RSSI`, `TxBat`, and `Current / Link`.
-   - **Custom View (`CUSTOM TELEM`)**: 4 user-configurable telemetry tiles selectable in `Model Setup -> Telem Setup`. Stale telemetry (>2 s without fresh packets) is clearly flagged.
-6. **Page 6 — F5J Graphic Altitude** *(when Soaring is enabled)*: 10-minute scrolling altitude profile, 30-second motor run countdown, 10-second zoom window, and live launch height / score display.
+Hold the power button until the Ferrox splash screen appears, then release. If throttle is not at minimum or an assigned switch is out of its safe position, Ferrox holds RF output disabled and displays the warning until you clear the control.
 
 ---
 
-## 3. Digital Trims, Audio, Voice & Variometer
+## 2. Flight Dashboard Pages
 
-- **Digital Trims**: Pitch-scaled tones rise/fall with trim offset, play a distinct double-chirp at center (`0`), and buzz at travel limits. Trim changes auto-save to non-volatile storage after a brief idle delay.
-- **Throttle Trim Modes** (`Radio Setup -> Thr Trim`):
-  - `OFF`: Throttle trim locked out.
-  - `IDLE`: Affects only the low end (idle stop) without altering full throttle.
-  - `LINEAR`: Shifts the entire throttle axis uniformly.
-- **Acoustic Variometer** (`Model Setup -> Vario`): Uses native telemetry vertical speed (CRSF/S.Port/AFHDS 2A) or altitude-derived climb rate. Supports configurable deadband, climb cadence, sink tone modes, and automatic throttle lockout.
-- **Voice Announcements** *(STM32F4 radios with speaker/DAC)*: Configurable in `Radio Setup` for arming, timer countdowns, and telemetry callouts.
+Cycle through the standard dashboard pages during flight:
+
+1. **Page 1 (Gimbals and Trims):** Live stick crosshairs, digital trim bars, active model name, battery voltage, RX link bars, PPM indicator (when active), and flight timer.
+2. **Page 2 (Primary Channels `CH1..CH10`):** Real-time bar graphs (`988..2012 us`) after mixing, reversing, and safety overrides.
+3. **Page 3 (Auxiliary Channels `CH11..CH18`):** Real-time bar graphs for channels 11 through 18.
+4. **Page 4 (Model Summary):** Active RF protocol, module route, arm state, logical switches (`L1..L8`), and timer state.
+5. **Page 5 (Telemetry and Custom 4-Tile Dashboard):** Shows protocol-filtered signal and battery sensors (`LQ`, `1RSS`, `2RSS`, `TRSS`, `TQLY`, `GAlt`, `RxBat`, `Curr`, and more). Configure the 4 tiles in `Model Setup -> Telem Setup`. Stale telemetry (> 2 s without packets) displays a stale marker.
+6. **Optional Extra Pages:**
+   - **Touch Trim Page (FS-i6S / Evolution):** Blind-tappable 3x2 grid for direct trim steps.
+   - **MultiSwitch Page (CRSF models with `multiswitch`):** Direct toggle grid for CRSF MultiSwitch banks.
+   - **F5J Altitude Page (models with `Soaring` enabled):** 10-minute altitude graph, 30 s motor timer, 10 s zoom window, and launch height score.
 
 ---
 
-## 4. Menu System Reference
+## 3. Digital Trims, Audio, Voice, and Variometer
 
-| Submenu | Purpose & Key Settings |
+- **Digital Trims:** Tone pitch shifts with trim offset, plays a center chirp at `0`, and sounds a low buzz at travel limits (`+/-25` steps). Trim changes auto-save after a 2-second idle delay when disarmed.
+- **Throttle Trim (`Radio Setup -> Thr Trim`):** Choose `OFF` (locked), `IDLE` (adjusts low end only), or `LINEAR` (shifts full throttle travel).
+- **Volume Controls (`Radio Setup`):** Set `Beep Vol` (10% to 100%) and `Voice Vol` (STM32F4) independently. Set `Voice Intv` to control how often periodic telemetry callouts repeat.
+- **Voice Packs (STM32F4 with `voice-audio`):** Place standard EdgeTX voice files under `/SOUNDS/<lang>/` on the microSD card and pick the language in `Radio Setup`.
+- **Variometer (`Model Setup -> Vario`):** Uses telemetry vertical speed or altitude delta. Configure climb/sink deadbands, sink mode (`Mute`, `Pulse`, `Continuous`), switch trigger, and motor-run mute.
+
+---
+
+## 4. Menu Reference
+
+| Menu | Main Functions |
 | :--- | :--- |
-| **Model Select** | Switch between 20 independent CRC-protected model slots (`SCHEMA_VERSION = 2`), rename, copy, or factory-reset a model. |
-| **Model Setup** | Model name, RF protocol (`CRSF`, `CC2500`, `MPM`, `DSM`, `AFHDS 2A`), internal/external bay route, Arm switch & motor polarity (unidirectional `988 µs` vs bidirectional `1500 µs`), Timer setup, Telemetry slots, Vario, and Soaring. |
-| **Dual Rate / Expo** | Per-axis High/Low Dual Rates (`30..100%`), cubic Expo (`-100..+100%`), and D/R switch assignment. Computed division-free in ±1024 Q10 fixed-point. |
-| **Throttle Curve** | 5-, 7-, or 9-point linear or Catmull-Rom spline curve (`ThC`, source ID `58`). |
-| **Wing / Mixer** | Predefined mixers (`Normal`, `Delta`/Elevon, `VTail`, `Flaperon`, `DiffThrust`, `Tank` tracked-vehicle mixer, `MTail`, `Crow` butterfly) plus 32 freeform mix lines (`Add` / `Mult` / `Repl`, weight `-125..+125%`, offset, switch & curve gating). |
-| **Aux Channels** | Map any of the 18 channels (`CH1..CH18`) to sticks (`Ail/Ele/Thr/Rud`), `ThC`, pots/sliders, switches (`SA..SH`), logical switches (`L1..L8`), or `Off`. |
-| **Channel Reverse** | Per-channel inversion bitmask. **Safety-after-reverse** guarantees disarmed throttle always outputs the safe pulse (`988 µs` or `1500 µs`) regardless of CH3 reverse state. |
-| **Logical Switches** | 8 programmable logic gates (`L1..L8`) with comparison operators, edge/sticky modes, and millisecond delay/duration timers. |
-| **Protocol Setup** | On-radio **CRSF / ELRS Configurator** (packet rate, TX power, bind, Wi-Fi), **CC2500** (13 TI CC2500 protocols), **MPM 4-in-1** (25 protocols including extended IDs `>= 64`), **DSM / Forward Programming**, and **AFHDS 2A** binding/failsafe. |
-| **Radio Setup** | Stick mode (Mode 1–4), LCD contrast & backlight timeout/brightness, battery warning voltage, inactivity alarm, audio/voice settings, trainer PPM In/Out, and USB mode. |
-| **Stick Calibration** | Interactive 2-step center + full-throw calibration for gimbals and pots/sliders. |
-| **Diagnostics** | Live ADC counts, switch/button matrix test, LCD pixel test, and **RF / UART Diagnostics** (`BAY`, `INT`, active `USART`, baud/framing, live `RXB` byte counter, and `TXE` error counter). |
-| **System Info** | Firmware version, build feature tags (`CR`, `CC`, `MP`, `DS`, `MS`, `SO`, `LS`), storage health, and MCU UID. |
+| **Model Select** | Switch among 20 CRC16-protected model slots (`SCHEMA_VERSION = 3`). Rename, copy, or reset models. |
+| **Model Setup** | Set model name, model type, RF protocol, internal or external bay route, arm switch, motor safety mask (unidirectional `988 us` or bidirectional `1500 us`), timers 1 to 4, telemetry tiles, telemetry reset switch, RSSI/LQ thresholds, vario, SD log trigger, and soaring options. |
+| **Dual Rate / Expo** | Configure High and Low rates (`30..100%`), cubic expo (`-100..+100%`), and the D/R switch per axis. |
+| **Throttle Curve** | Edit 5-, 7-, or 9-point linear or Catmull-Rom spline curves (`ThC`, source ID `58`). |
+| **Mixer** | Pick a predefined template (`Normal`, `Delta`, `VTail`, `Flaperon`, `DiffThrust`, `Tank`, `MTail`, `Crow`) and configure up to 32 freeform mix lines (`Add`, `Mult`, `Repl`). |
+| **Channels** | Map channels `CH1..CH18` to sticks, `ThC`, pots, sliders, 6-pos arrays, physical switches, logical switches (`L1..L8`), or `Off`. |
+| **Outputs** | Set per-channel subtrim, min/max endpoints, and channel reversing. Safety-after-reverse keeps disarmed throttle safe even when CH3 is reversed. |
+| **Logical Switches** | Configure 8 logical switches (`L1..L8`) with comparators, `STKY`, `EDGE`, delay/duration timers, and boolean gates. |
+| **Protocol Setup** | Open the native **CRSF / ELRS Configurator**, **CC2500** (16 protocols), **MPM 4-in-1** (85 protocols + optional DSM Forward Prog and SD MPM flashing), **Spektrum DSM** (125k native or MPM + Forward Prog), or **AFHDS 2A** (2-way, 1-way `FS-A3`, power, failsafe, range test). |
+| **Radio Setup** | Set stick mode (1 to 4), `INPUT MODES` (board-aware switch/pot/6-button modes and `NORM`/`REV` reverse), display contrast and backlight, battery warning voltage, `Metric` / `Imperial` units, audio/voice levels, trainer CPPM, and USB mode. |
+| **Stick Calibration** | Run the 2-step center and endpoint calibration wizard for gimbals and pots. |
+| **Diagnostics** | Inspect live ADC values, switch states, LCD pixels, **RF / UART** routing (`BAY`, `INT`, active `USART`, baud/framing, `RXB`/`TXE` counters), and **USB Serial Passthrough**. |
+| **System Info** | View firmware version, enabled feature tags, storage health, MCU UID, and trigger software DFU reboot. |
 
 ---
 
-## 5. Flight Timers & Haptics
+## 5. Gimbal and Potentiometer Calibration
 
-- **Triggers (`T-Trig`)**: `Off`, `Always`, `Thr > 10%`, `Arm Switch`, or any physical/logical switch.
-- **Arm Integration**: When linked to the Arm switch, arming automatically starts/resets the timer and disarming pauses it.
-- **Hold-to-Reset**: Long-pressing the timer reset key displays a visual progress bar before zeroing the timer.
-- **Audio Cadence**: Speaks/beeps minute marks, 30s/20s/10s callouts, 5-4-3-2-1 countdown, and distinct overtime alerts.
-- **Pot Center Detent**: Crossing center on continuous pots triggers a crisp audio/haptic tick so you can feel neutral without looking down.
-
----
-
-## 6. Gimbal & Potentiometer Calibration
-
-1. Open **`System -> Stick Calibration`**.
-2. **Step 1 (Center)**: Place all gimbals and center-detent pots at exact mechanical center and press **`[OK]`**.
-3. **Step 2 (Endpoints)**: Move both gimbals through full circular/corner travel and sweep every pot/slider end-to-end. Verify min/max values update smoothly, then press **`[OK]`** to save.
+1. Open `Radio Setup -> Stick Calibration` (or hold `OK` at power-on on FlySky radios).
+2. **Step 1 (Center):** Center all gimbals and center-detent pots. Set the throttle stick to 50%. Press `OK`.
+3. **Step 2 (Endpoints):** Move both sticks in full circles touching all corners. Sweep every active pot and slider from stop to stop. Confirm all 4 sticks show `OK`, then press `OK` to save.
+4. Press `CANCEL` / `RTN` at any time to exit without saving.
 
 ---
 
-## 7. RF Protocols, Binding & External Module Bays
+## 6. RF Protocols and Module Bay Routing
 
-### Protocol Selection & Separation
-- **CRSF / ExpressLRS**: Uses `400k`–`1.87M` 8N1. Configure rate, power, bind, and Wi-Fi directly from `Protocol Setup -> ELRS Config` (no Lua scripts required). Optional **CRSF MultiSwitch (`Set4`)** supports up to 4×8-switch banks (`--features multiswitch`).
-- **CC2500**: Dedicated 13-protocol catalog (`FrSky D/X/X2`, `SFHSS`, `Corona`, `Hitec`, `Redpine`, `RadioLink`, etc.) over `100k 8E2`.
-- **MPM 4-in-1**: Dedicated 25-protocol catalog (`DSM`, `FlySky/AFHDS2A`, `FrSky`, `Bayang`, `Hubsan`, `SymaX`, `HoTT`, `OMP`, `M-Link`, etc.) with automatic 27-byte extended frame support for protocol IDs `>= 64`.
-- **AFHDS 2A** *(FlySky FS-i6X / FS-i6S)*: Native internal A7105 driver supporting 18-channel i-BUS, two-way telemetry receivers (`FS-iA6B`/`FS-iA10B`), and one-way receivers (`FS-A8S`/`Fli14`).
+### Supported Protocols
+- **CRSF / ExpressLRS:** Runs at `115.2k` to `1.875M` 8N1. Open `Protocol Setup -> Configure Module` to edit ELRS/Crossfire settings without Lua scripts. Exposes `LQ`, `1RSS`, `2RSS`, `SNR`, `TX PWR`, `PKT RATE`, `TRSS`, `TQLY`, `TSNR`, and auto-zeroed GPS altitude (`GAlt`).
+- **CC2500 (`rf-cc2500`):** 16 native TI CC2500 protocols over `100k 8E2` with RX Num, Freq Tune, Failsafe, and Range Check.
+- **MPM 4-in-1 (`rf-mpm`):** 85 protocols aligned with DIY-Multiprotocol-TX-Module v1.3.4+, including extended IDs (`>= 64`), FrSky S.Port (`RSSI`, `TRSS`, `TQLY`), HoTT, and DSM telemetry. Supports **DSM Forward Programming** directly over MPM in `DSMX`/`DSM2` mode.
+- **Spektrum DSM (`rf-dsm`, `dsm-fwd-prog`):** Supports native `125k 8N1` serial modules and `100k 8E2` MPM buses with on-radio Forward Programming.
+- **FlySky AFHDS 2A (`rf-afhds2a`):** Native internal A7105 driver on STM32F0 radios with 18-channel i-BUS output, 2-way telemetry (`FS-iA6B`, `FS-iA10B`), 1-way mode (`FS-A3`), configurable failsafe, and range test.
 
-### External Bay UART Routing (STM32F4)
-Ferrox automatically configures the right STM32F4 USART for both **8-pin Nano** (Pocket, Zorro, GX12, T-Pro V2) and **5-pin JR** (TX12, Boxer, QX7, T12, X9D+, X9E, AT9S Pro) bays:
-- **Internal RF**: `USART1` (`PB6`/`PB7`). Use OEM build flags (`internal-elrs`, `internal-cc2500`, `internal-mpm`) if your radio shipped with a CC2500 or 4-in-1 internal module.
-- **External CRSF Half-Duplex**: `USART2` (`PD5`/`PD6` + `PD4` direction control) on S.Port / Pin 5.
-- **External CRSF Full-Duplex**: `USART6` (`PC6`/`PC7`) on Pins 1/2.
-- **External MPM / CC2500 / DSM**: Split `USART6` TX (`PC6`, Pin 1) + `USART2` RX (`PD6`, Pin 5).
+### STM32F4 Internal and External UART Routing
+Ferrox configures UART peripherals automatically for both **8-pin Nano** (Pocket, Zorro, GX12, T-Pro V2) and **5-pin JR** (TX12 MKII, Boxer, QX7, T12, X9D+, X9E, AT9S Pro) bays:
+- **Internal RF:** `USART1` (`PB6`/`PB7`) on most STM32F4 boards; `USART3` (`PB10`/`PB11`, `PC6` power) on Jumper T-Pro V2 and Jumper T12 / T12 Pro.
+- **External CRSF Half-Duplex (S.Port / Pin 5):** `USART2` (`PD5`/`PD6` + `PD4` direction pin).
+- **External CRSF Full-Duplex:** `USART6` (`PC6`/`PC7`).
+- **External MPM / CC2500 / DSM:** Split TX (`USART6` `PC6` or `TIM8_CH1N` `PA7` inverted soft-serial on T-Pro V2 / T12) + `USART2` RX (`PD6`).
 
-> Verify your active bay, USART, baud/framing, and live RX/TX counters anytime in **`System -> Diagnostics -> RF / UART`**.
+Check live route state, baud rate, and byte counters in `Diagnostics -> RF / UART`.
 
 ---
 
-## 8. Firmware Flashing, Backup & Recovery
+## 7. Flashing, Backup, and Recovery
 
-> [!IMPORTANT]
-> **Schema v2 Notice (`v1.0.0-rc12+`)**: `v1.0.0-rc12` introduces a clean `SCHEMA_VERSION = 2` storage layout. Upgrading from `rc11` or earlier resets stored models to factory defaults — note your model settings before flashing and re-calibrate sticks after first boot.
+> [!NOTE]
+> `SCHEMA_VERSION = 3` automatically migrates `SCHEMA_VERSION = 2` (`rc12` to `rc14`) radio and model slots on first boot. Upgrading from `rc11` or earlier resets models to factory defaults.
 
 ### Option A: Ferrox Web Flasher (Recommended)
-Use the browser-based **Ferrox Web Flasher** to select your radio, toggle custom features (e.g., `multiswitch`, `internal-cc2500`, `soaring`), and flash over USB DFU without installing a Rust toolchain.
+1. Open [ferroxrc.com/flasher](https://ferroxrc.com/flasher) in Chrome, Edge, or Opera.
+2. Put the transmitter into DFU mode and connect the top USB data port.
+3. Back up stock flash if desired, select your radio (enable the Experimental toggle for experimental targets), and click **Flash**.
 
-### Option B: EdgeTX SD Bootloader (STM32F4, No Drivers Needed)
-1. Build an EdgeTX-padded `.bin`:
+### Option B: EdgeTX SD Bootloader (STM32F4)
+1. Download or build `ferrox-<board>-sd.bin`:
    ```bash
-   ./tools/build-sd-bin.sh pocket   # or tx12, boxer, zorro, gx12, t12, qx7, x9d, x9e, at9spro
+   ./tools/build-sd-bin.sh tx12
    ```
-2. Copy the generated `.bin` into `/FIRMWARE/` on the radio's microSD card.
-3. Boot into the EdgeTX bootloader (hold both horizontal trims inward + Power) and select **Write Firmware**.
+2. Copy the file to `/FIRMWARE/` on the microSD card alongside your stock EdgeTX `.bin`.
+3. Hold both horizontal trims inward and press Power.
+4. Select **Write Firmware** and pick `ferrox-<board>-sd.bin`.
 
-### Option C: Direct USB DFU & Stock Flash Backup
-1. **Enter DFU Mode**: Power off the radio, hold the bootloader trigger (or use `System -> DFU Mode`), and connect USB.
-2. **Always Back Up Stock Flash First**:
+### Option C: Direct USB DFU (`dfu-util`)
+1. Enter DFU mode and connect USB.
+2. Back up stock flash first:
    ```bash
-   # STM32F4 (512 KB):
+   # STM32F4 (512 KB; use 1048576 for 1 MB GX12)
    dfu-util -a 0 -s 0x08000000:524288 -U stock_backup.bin
-   # FlySky FS-i6X / FS-i6S (128 KB):
+
+   # FlySky STM32F0 (128 KB)
    dfu-util -a 0 -s 0x08000000:131072 -U stock_backup.bin
    ```
-3. **Flash Ferrox**:
+3. Flash Ferrox:
    ```bash
-   dfu-util -a 0 -s 0x08000000:leave -D ferrox-pocket.bin
+   dfu-util -a 0 -s 0x08000000:leave -D ferrox-<board>.bin
    ```
-4. **Restore Anytime**: Flash `stock_backup.bin` back to `0x08000000:leave`.
 
 ---
 
-## 9. Safety Systems & Watchdog Recovery
+## 8. USB Modes and Module Flashing
 
-- **Pre-Flight Startup Check**: Blocks RF transmission at boot if throttle is above minimum or a configured switch is out of its safe position.
-- **Battery Low-Voltage Alarm**: Configurable warning threshold (`Radio Setup -> VBat Warn`) triggers periodic audio and on-screen alerts.
-- **Inactivity Alarm**: Beeps if no stick or button moves for the configured idle window.
-- **RSSI / Link-Lost Alarm**: Alerts when telemetry link quality or RSSI drops below threshold or goes stale.
-- **Hardware Watchdog (`IWDG`)**: If a fault ever resets the MCU in flight, Ferrox detects the watchdog reset flag, skips the splash screen and pre-flight check, and restores RF control in milliseconds.
+Configure USB in `Radio Setup -> USB Mode`:
+- **`OFF`:** Disables USB enumeration for charge-only use.
+- **`JOYSTICK`:** 100 Hz USB HID gamepad (8 axes, 16 buttons). Places the RF module into silent standby (`0 mW`) while connected.
+- **`SERIAL`:** CDC-ACM virtual COM port exposing interactive CLI commands (`help`, `status`, `channels`, `storage`, `telem`, `stream`, `dfu`, `reboot`).
+- **`COMPOSITE`:** Simultaneous HID gamepad and CDC-ACM serial port.
 
----
-
-## 10. USB Simulator, Silent RF & Serial CLI
-
-Configure in **`Radio Setup -> USB Mode`**:
-- **Joystick (HID Gamepad)**: 100 Hz USB HID controller compatible with Liftoff, Velocidrone, RealFlight, Uncrashed, and TrypFPV. Entering USB Simulator mode automatically places the RF module in **Silent RF Standby** (zero RF emission).
-- **Serial (CDC-ACM)**: Virtual COM port exposing diagnostic commands (`telem`, `stream`, `storage`, `version`) and JSON telemetry streaming.
-- **Composite**: Simultaneous HID Joystick + CDC-ACM Serial.
+To flash an internal or external RF module without reinstalling EdgeTX:
+- Use **USB Serial Passthrough** (`Diagnostics -> USB Passthrough`, enabled by `usb-passthrough`) to bridge the PC (`Flash-Multi`, ELRS Configurator) to the internal or external module UART.
+- On STM32F4 radios with a microSD card, you can also flash a Multi-Module directly from `/FIRMWARE/*.bin` via `Protocol Setup -> Flash MPM`.
 
 ---
 
-## 11. Soaring & Competition Tools (F5J)
+## 9. Safety Interlocks and Watchdog Recovery
 
-Enable in **`Model Setup -> Soaring`**:
-- **5-Phase FAI F5J Lifecycle**: `Ready` -> `Motor Run` (30 s auto-cutoff) -> `Zoom` (10 s max-altitude window) -> `Glide` (10-minute working window) -> `Landed` (auto-landing detection ignores ground handling).
-- **Scoring & Logging**: Calculates launch height penalty (`0.5 pts/m` up to `200 m`, `3.0 pts/m` above `200 m`), invalidates score on motor restart, and renders the full flight profile on **Dashboard Page 6/6**.
+- **Startup Check:** Blocks RF output if throttle is raised or a safety switch is active at boot.
+- **Alarms:** Configurable low-battery voltage, inactivity timeout, and fast-response (500 ms debounce) RSSI/LQ and telemetry-lost alarms.
+- **Hardware Watchdog (`IWDG`):** If the MCU resets mid-flight, Ferrox detects the watchdog flag, skips the splash screen and pre-flight check, sounds an alert chirp, and restores RF output in milliseconds.
+
+---
+
+## 10. Soaring and F5J Tools
+
+Enable F5J tools in `Model Setup -> Soaring`:
+- **Lifecycle Phases:** `Ready` -> `Motor Run` (30 s auto-cutoff) -> `Zoom` (10 s max-altitude window) -> `Glide` (working window adjustable in 10 s steps) -> `Landed`.
+- **Scoring:** Applies FAI launch height penalty (`0.5 pts/m` up to `200 m`, `3.0 pts/m` above `200 m`), invalidates score on motor restart, and plots the altitude profile on the F5J dashboard page.

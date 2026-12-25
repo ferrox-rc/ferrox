@@ -1,34 +1,31 @@
-# Contributing to ferrox
+# Contributing to Ferrox
 
-Thank you for your interest in contributing to `ferrox`! This document details our Git workflow, branching conventions, and development standards.
+This guide covers Git branching, commit formatting, firmware rules, and verification commands for `ferrox`.
 
 ---
 
 ## 1. Branching Strategy
 
-Our repository uses a structured Git branching workflow based on folder-style namespacing:
+- `main`: Official stable releases and release tags only.
+- `dev`: Integration branch for the next release. Pushes to `dev` publish rolling `dev-latest` builds.
+- `release/<major>.<minor>`: Optional maintenance branch created from a stable tag if a patch release is needed after `dev` moves ahead.
+- Task branches: Create a branch off `dev` for every feature, fix, refactor, or doc update.
 
-- **`main`**: Production and official stable release tags only.
-- **`dev`**: Primary integration branch for active development.
-- **Dedicated Task Branches**: All work (features, bug fixes, refactoring, docs) must be developed on a dedicated branch created from `dev`.
+### Branch Naming
 
-### Branch Naming Convention
-
-Branch names must follow the format: `<prefix>/<kebab-case-description>`
+Use `<prefix>/<kebab-case-description>`:
 
 | Prefix | Purpose | Example |
 | :--- | :--- | :--- |
-| `feat/` | New user-facing feature or protocol support | `feat/crsf-v3-telemetry` |
-| `fix/` | Bug fixes or hardware quirk corrections | `fix/spi-dma-transfer-stall` |
-| `refactor/` | Internal restructuring, concurrency, or code cleanup | `refactor/rtic-concurrency-model` |
-| `docs/` | Documentation additions or updates | `docs/architecture-diagrams` |
-| `perf/` | Flash size, SRAM reduction, or timing optimizations | `perf/lut-spline-interpolation` |
-| `test/` | Adding test cases, harnesses, or CI pipelines | `test/channel-mixer-harness` |
-| `chore/` | Toolchain updates, dependency bumps, linker scripts | `chore/update-cortex-m-hal` |
+| `feat/` | User-facing feature or protocol support | `feat/rf-isrm-pxx2` |
+| `fix/` | Bug fix or hardware correction | `fix/qx7-lcd-mirror` |
+| `refactor/` | Internal cleanup or architecture change | `refactor/uart-route-table` |
+| `docs/` | Documentation updates | `docs/v1.0.0-cleanup` |
+| `perf/` | Flash, SRAM, or timing optimization | `perf/crsf-ring-buffer` |
+| `test/` | Unit tests or CI improvements | `test/storage-v3-migration` |
+| `chore/` | Toolchain, Cargo, or workflow maintenance | `chore/bump-v1.0.0` |
 
-### Starting New Work
-
-Always ensure you are branched from an up-to-date `dev`:
+### Starting Work
 
 ```bash
 git checkout dev
@@ -38,58 +35,71 @@ git checkout -b <prefix>/<short-description>
 
 ---
 
-## 2. Commit Standards
+## 2. Commit Messages
 
-We adhere to [Conventional Commits](https://www.conventionalcommits.org/):
+Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-- `feat: add Catmull-Rom spline throttle curve interpolation`
-- `fix: correct EXTI2 flag clear sequence in RF ISR`
-- `refactor: adopt lock-free atomic double-buffering for channels`
-- `docs: update concurrency model in README`
-
----
-
-## 3. Firmware Design Principles
-
-- **`no_std` Bare-Metal:** No heap allocations, no dynamic sizing at runtime.
-- **Deterministic Latency:** RF packet transmission (`TIM16`) and critical interrupts must not be blocked by non-essential tasks.
-- **Resource Footprint:** Maintain awareness of Flash (<128 KB) and SRAM (<16 KB) utilization.
-- **Board Isolation:** `ferrox` is a multi-board monorepo. Never run a raw `cargo build --workspace --release` on bare-metal targets because Cargo will unify all optional features across crates, compiling conflicting board definitions simultaneously. Always build each board target crate individually.
+- `feat(rf): add FrSky ISRM PXX2 Phase 1 channel output`
+- `fix(stm32f4): enable horizontal invert on Q X7 ST7567 display`
+- `docs: update storage layout to SCHEMA_VERSION 3`
+- `test(mixer): verify safety-after-reverse on CH3`
 
 ---
 
-## 4. Testing & Verification Standards
+## 3. Firmware Rules
 
-To guarantee mathematical precision and prevent regressions across protocol state machines, all pull requests and contributions must satisfy the **Dual Verification Requirement**:
+- **`no_std` only:** Do not allocate heap memory or pull in `alloc`.
+- **Protect RF timing:** Keep RF interrupts (`TIM16`, `EXTI2`, high-speed UART RX) above USB and UI priorities. Never block the main flight loop on flash, SD, or LCD I/O.
+- **Respect STM32F072 limits:** Keep default `ferrox-i6s` and `ferrox-i6x` builds inside 128 KB Flash and 16 KB SRAM. Gate optional STM32F4 features behind Cargo flags.
+- **Build one board at a time:** Never run `cargo build --workspace` for bare-metal targets. Cargo unifies optional features across workspace members, which activates conflicting board profiles.
 
-### 1. Run Host Unit Tests
-Execute automated unit tests locally on your host development environment across target board profiles:
+---
+
+## 4. Verification Before Opening a PR
+
+Run clippy, host unit tests, and bare-metal builds across both architectures before opening a pull request.
+
+### Clippy (Zero Warnings)
+
 ```bash
-# Test key board profiles:
-cargo test -p ferrox-core --lib --features board-i6x --target x86_64-unknown-linux-gnu -- --test-threads=1
-cargo test -p ferrox-core --lib --features board-pocket --target x86_64-unknown-linux-gnu -- --test-threads=1
-cargo test -p ferrox-core --lib --features board-t12 --target x86_64-unknown-linux-gnu -- --test-threads=1
-cargo test -p ferrox-core --lib --features board-x9d --target x86_64-unknown-linux-gnu -- --test-threads=1
-cargo test -p ferrox-core --lib --features board-at9spro --target x86_64-unknown-linux-gnu -- --test-threads=1
+cargo clippy -p ferrox-i6s --target thumbv6m-none-eabi -- -D warnings
+cargo clippy -p ferrox-i6x --target thumbv6m-none-eabi -- -D warnings
+cargo clippy -p ferrox-f4 --target thumbv7em-none-eabihf -- -D warnings
+cargo clippy -p ferrox-f4 --no-default-features --features zorro,full --target thumbv7em-none-eabihf -- -D warnings
 ```
-All unit tests must pass with 0 failures before opening a pull request. When introducing new mathematical formulas, mixing modes, or communication protocols, include corresponding unit tests in the appropriate module.
 
-### 2. Verify Bare-Metal Builds
-Verify that the firmware compiles cleanly across both Cortex-M0 and Cortex-M4F targets without errors or compiler warnings:
+### Host Unit Tests
+
 ```bash
-# Cortex-M0 Targets (FlySky):
+cargo test-host-i6s
+cargo test-host-i6x
+cargo test-host-pocket
+cargo test-host-zorro
+cargo test-host-gx12
+```
+
+All tests must pass with zero failures. Add unit tests in the relevant `ferrox-core` module whenever you change math, mixing, storage, or protocol parsing.
+
+### Bare-Metal Builds
+
+```bash
+# STM32F0 (thumbv6m-none-eabi)
 cargo build-i6s
 cargo build-i6x
 
-# Cortex-M4F Targets (RadioMaster, Jumper, FrSky, RadioLink):
+# STM32F4 (thumbv7em-none-eabihf)
+cargo build-tx12
+cargo build-tprov2
 cargo build-pocket
 cargo build-pocket-sd
+cargo build-boxer
+cargo build-zorro
+cargo build-gx12
 cargo build-t12
+cargo build-qx7
 cargo build-x9d
 cargo build-x9e
 cargo build-at9spro
 ```
 
-For comprehensive details on our dual-target harness architecture, peripheral mocking, and adversarial verification methodology, refer to the **[Testing Methodology & Verification Guide](docs/TESTING.md)**.
-
-
+For details on the host test harness and protocol mocks, see [docs/TESTING.md](docs/TESTING.md).

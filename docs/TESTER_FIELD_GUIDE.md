@@ -1,135 +1,118 @@
-# Ferrox Pilot Hardware Tester Field Guide
+# Pilot Hardware Tester Field Guide
 
-Welcome to the pilot hardware testing program for **Ferrox**! This guide is designed for community testers evaluating pre-release builds across supported transmitters:
-- **RadioMaster Pocket**
-- **RadioMaster Zorro**
-- **FrSky Taranis X9E** (Wide 212×64 display)
-- **Jumper T12 / T12 Pro**
-- **RadioMaster GX12** (OLED display)
+This guide explains how to test Ferrox on STM32F4 radios safely, verify core hardware in 5 minutes, and roll back to stock EdgeTX in seconds. For current Verified vs. Experimental status across all 13 targets, see the [Hardware Support Matrix](HARDWARE_SUPPORT.md).
 
 > [!IMPORTANT]
-> **100% Unbrickable / Zero-Risk Testing:**
-> All supported radios feature read-only hardware ROM bootloaders directly in silicon. Furthermore, by using the **EdgeTX SD Bootloader (Method A)**, you do **not** need to install PC drivers, open radio cases, or connect DFU tools. Testing is non-destructive, and your radio can be rolled back to your original EdgeTX firmware in under 10 seconds directly from the radio.
+> **Safe Rollback:** Every supported STM32F4 radio includes a read-only ST System ROM bootloader in silicon. Flashing through the **EdgeTX SD Bootloader** does not overwrite that bootloader, requires no PC drivers, and lets you revert to stock EdgeTX directly on the radio.
 
 ---
 
-## 1. Preparing the Test Binary
+## 1. Prepare the Test Binary
 
-You can either download a pre-built `-sd.bin` test build provided by the development team, or build it yourself from source.
+Download `ferrox-<board>-sd.bin` from [GitHub Releases](https://github.com/ferrox-rc/ferrox/releases), build a custom branch binary on [ferroxrc.com/flasher](https://ferroxrc.com/flasher) (with `edgetx-bootloader` checked), or build locally:
 
 > [!NOTE]
-> EdgeTX Bootloader seeks **32 KiB (32,768 bytes)** into any `.bin` file on the SD card before validating the Cortex-M vector table and writing flash at `0x08008000`. Use the build scripts in `tools/` (which build with `edgetx-bootloader` and prepend the 32 KiB pad) so your output is ~134 KiB rather than an unpadded ~102 KiB raw binary.
+> The EdgeTX bootloader skips the first 32 KiB (`32,768` bytes) of any `.bin` file on the SD card before checking the vector table at `0x08008000`. Always use the helper scripts in `tools/`, which build with `edgetx-bootloader` and prepend the 32 KiB pad.
 
 ```bash
-# Ensure llvm-tools-preview and cargo-binutils are installed:
+# Install required tools once:
 rustup component add llvm-tools-preview
 cargo install cargo-binutils
 
-# 1. On Windows (Command Prompt or PowerShell):
-.\tools\build-sd-bin.bat zorro    # RadioMaster Zorro  -> ferrox-zorro-sd.bin
-.\tools\build-sd-bin.bat pocket   # RadioMaster Pocket -> ferrox-pocket-sd.bin
-# (or use .\tools\build-sd-bin.ps1 <board>)
+# Linux / macOS:
+./tools/build-sd-bin.sh pocket
 
-# 2. On Linux / macOS:
-./tools/build-sd-bin.sh zorro     # RadioMaster Zorro  -> ferrox-zorro-sd.bin
-./tools/build-sd-bin.sh pocket    # RadioMaster Pocket -> ferrox-pocket-sd.bin
+# Windows (cmd or PowerShell):
+.\tools\build-sd-bin.bat pocket
 
-# 3. Cross-platform via Python:
-python tools/build-sd-bin.py zorro
+# Cross-platform Python:
+python3 tools/build-sd-bin.py pocket
 ```
 
-Supported boards: `pocket`, `boxer`, `zorro`, `tx12`, `gx12`, `t12`, `x9e`, `x9d`, `qx7`, `tprov2`, `at9spro`.
+Supported STM32F4 board names: `tx12`, `tprov2`, `pocket`, `boxer`, `zorro`, `gx12`, `t12`, `qx7`, `x9d`, `x9e`, `at9spro`.
 
-> [!TIP]
-> Before posting a test report, record the exact branch and commit you built from:
-> ```bash
-> git branch --show-current && git rev-parse --short HEAD
-> ```
+Record the branch and commit before filing a report:
 
----
-
-## 2. Flashing via EdgeTX SD Bootloader (Recommended)
-
-1. **Copy Binary to MicroSD Card:**
-   - Mount your radio's microSD card (via USB Storage mode or card reader).
-   - Copy the corresponding `.bin` file (e.g. `ferrox-pocket-sd.bin`) into the `/FIRMWARE/` folder.
-   - **Crucial:** Ensure your current stock EdgeTX firmware binary (e.g. `edgetx-pocket.bin`) is also in `/FIRMWARE/` so you can revert anytime.
-2. **Enter EdgeTX Bootloader:**
-   - Power the radio **OFF**.
-   - Push and hold **both horizontal trims inward** (Roll Left + Yaw Right) while pressing and holding the **Power** button.
-   - The screen will light up with the EdgeTX Bootloader menu.
-3. **Flash Ferrox:**
-   - Select **Write Firmware**.
-   - Navigate to `ferrox-<target>-sd.bin` and press **Enter** (or long-press the roller).
-   - Confirm flashing (takes ~3–5 seconds).
-   - Select **[Exit]** or power off.
-4. **Booting Ferrox:**
-   - Turn the radio ON normally. Ferrox will boot immediately!
+```bash
+git branch --show-current && git rev-parse --short HEAD
+```
 
 ---
 
-## 3. Alternative: Direct USB DFU Flashing (Factory Flashing)
+## 2. Flash via EdgeTX SD Bootloader (Recommended)
 
-If your radio does not have an EdgeTX SD bootloader installed or you wish to flash via USB DFU:
+1. Mount the radio microSD card on your computer.
+2. Copy `ferrox-<board>-sd.bin` into `/FIRMWARE/`.
+3. Verify your stock EdgeTX binary (for example `edgetx-pocket.bin`) is also in `/FIRMWARE/`.
+4. Turn the radio off.
+5. Hold both horizontal trims inward and press Power to enter the EdgeTX bootloader.
+6. Select **Write Firmware**, choose `ferrox-<board>-sd.bin`, and confirm.
+7. Select **Exit** or power cycle the radio. Ferrox boots immediately.
 
-1. Power the radio **OFF** and remove the microSD card.
-2. Plug a USB-C data cable into the **top USB port** (data/sim port, not charge port). The screen and LEDs remain dark; the MCU boots into ST System ROM DFU mode (`0483:df11`).
-3. Backup your entire stock flash memory (512 KB):
+---
+
+## 3. Alternative: Direct USB DFU Flashing
+
+Use this method if your radio does not have an EdgeTX bootloader installed:
+
+1. Turn the radio off and remove the microSD card.
+2. Connect a USB-C data cable to the top USB data port. The screen stays off and the MCU enumerates as ST DFU (`0483:df11`).
+3. Back up stock flash first (`524288` bytes for 512 KB parts, `1048576` bytes for 1 MB GX12):
    ```bash
    dfu-util -a 0 -s 0x08000000:524288 -U stock_backup.bin
    ```
-4. Flash the standalone `.bin` (built without `edgetx-bootloader` feature):
+4. Flash the standalone `.bin` (built without `edgetx-bootloader`):
    ```bash
-   dfu-util -a 0 -s 0x08000000:leave -D ferrox-<target>.bin
+   dfu-util -a 0 -s 0x08000000:leave -D ferrox-<board>.bin
    ```
 
 ---
 
-## 4. Five-Minute Sanity Testing Checklist
+## 4. Five-Minute Sanity Checklist
 
-Please execute this 5-minute sanity check and copy the results into your feedback report:
+Run through these 7 checks on the bench (props off, motor disconnected) and include the results in your GitHub issue report:
 
-| Step | Test Area | What to Look For | Result | Notes |
-| :---: | :--- | :--- | :---: | :--- |
-| **1** | **Display & Contrast** | Screen turns on with sharp contrast and correct orientation. No ghosting or shifted columns. | `[ ] PASS / [ ] FAIL` | |
-| **2** | **Audio & Buzzer** | Clean, distinct beeps and tones on button clicks and scroll wheel turns. | `[ ] PASS / [ ] FAIL` | |
-| **3** | **Navigation & Controls** | Rotary encoder (roller) scrolls cleanly up/down without jumping or skipped steps. OK / Back buttons work reliably. | `[ ] PASS / [ ] FAIL` | |
-| **4** | **Gimbals & Calibration** | Navigate to `SYS -> CALIBRATION` or `DIAG -> ANALOG`. All 4 stick axes track smoothly from 0% to 100% and center near 50%. | `[ ] PASS / [ ] FAIL` | |
-| **5** | **Switches & Pots** | Navigate to `DIAG -> SWITCHES`. Flip all physical switches (`SA`..`SH`) and rotate pots (`S1`, `S2`). All positions detect accurately. | `[ ] PASS / [ ] FAIL` | |
-| **6** | **RF Link & Telemetry** | Select model protocol (`CRSF/ELRS` or `CC2500`). Verify internal or external RF module powers up, links/binds to receiver, and telemetry updates. | `[ ] PASS / [ ] FAIL` | |
-| **7** | **Power Off & Rollback** | Long-press power button to shut down cleanly. Hold horizontal trims inward + power on to re-enter EdgeTX bootloader, then flash stock EdgeTX to confirm 10-second rollback. | `[ ] PASS / [ ] FAIL` | |
-
----
-
-## 5. Instant 10-Second Rollback to Stock EdgeTX
-
-1. Power the radio **OFF**.
-2. Push and hold **both horizontal trims inward** while pressing the **Power** button.
-3. Select **Write Firmware**, select your original EdgeTX `.bin`, and confirm.
-4. Power cycle. The transmitter is 100% restored to stock EdgeTX with all models and settings untouched.
+| Step | Test Area | Pass Criteria | Result |
+| :---: | :--- | :--- | :---: |
+| **1** | **Display and Contrast** | Screen lights up right-side up with no mirrored text, shifted columns, or ghosting. | `[ ] PASS / [ ] FAIL` |
+| **2** | **Audio and Buzzer** | Button clicks, scroll ticks, trim beeps, and startup tones sound clean through the speaker. | `[ ] PASS / [ ] FAIL` |
+| **3** | **Navigation and Roller** | Scroll wheel moves one row per detent without skipping. `MDL`, `SYS`, `RTN`, and wheel click respond reliably. | `[ ] PASS / [ ] FAIL` |
+| **4** | **Gimbals and Calibration** | Open `Radio Setup -> Stick Calibration` or `Diagnostics -> Analog`. All 4 stick axes move smoothly from 0% to 100% and center near 50%. | `[ ] PASS / [ ] FAIL` |
+| **5** | **Switches, Pots, and LEDs** | Open `Diagnostics -> Switches`. Verify every switch (`SA..SH`), pot/slider (`S1`, `S2`, `SL1`, `SL2`), and 6-button array (`SW1..SW6` / `6P` + LEDs where present). | `[ ] PASS / [ ] FAIL` |
+| **6** | **RF Link and Telemetry** | Select the active protocol and internal or external bay in `Model Setup`. Verify link, binding, telemetry updates, and `Diagnostics -> RF / UART` counters (`RXB` increments, `TXE` stays 0). | `[ ] PASS / [ ] FAIL` |
+| **7** | **Shutdown and Rollback** | Hold Power to shut down cleanly. Re-enter the EdgeTX bootloader and confirm rollback to stock EdgeTX works. | `[ ] PASS / [ ] FAIL` |
 
 ---
 
-## 6. Tester Feedback Template
+## 5. Roll Back to Stock EdgeTX
 
-Please copy and paste this template when reporting feedback:
+1. Turn the radio off.
+2. Hold both horizontal trims inward and press Power.
+3. Select **Write Firmware**, pick your stock EdgeTX `.bin`, and confirm.
+4. Power cycle the radio. Your original EdgeTX firmware and SD models remain intact.
+
+---
+
+## 6. Test Report Template
+
+Open a new issue at [github.com/ferrox-rc/ferrox/issues](https://github.com/ferrox-rc/ferrox/issues) using this template:
 
 ```markdown
-### Ferrox Pilot Test Report
+### Ferrox Hardware Test Report
 
-- **Radio Model:** (e.g. RadioMaster Pocket ELRS / RadioMaster Zorro CC2500 / FrSky X9E)
-- **Flashing Method:** [ ] EdgeTX SD Bootloader  [ ] Direct USB DFU
-- **Ferrox Firmware Version / Git Commit:** 
+- **Radio Model:** (e.g., RadioMaster Boxer 4-in-1 / FrSky Q X7 ACCESS)
+- **Flashing Method:** [ ] Web Flasher  [ ] EdgeTX SD Bootloader  [ ] Direct USB DFU
+- **Version / Branch / Commit:**
 
-#### Checklist Results
-- [ ] Display & Contrast: (PASS / FAIL - Notes: )
-- [ ] Audio & Buzzer: (PASS / FAIL - Notes: )
-- [ ] Navigation & Scroll Wheel: (PASS / FAIL - Notes: )
-- [ ] Gimbal Travel & Calibration: (PASS / FAIL - Notes: )
-- [ ] Physical Switches & Pots: (PASS / FAIL - Notes: )
-- [ ] RF Module Power & Link: (PASS / FAIL - Protocol tested: )
-- [ ] Power Off & Rollback Test: (PASS / FAIL)
+#### Checklist
+- [ ] Display and Contrast: PASS / FAIL (Notes: )
+- [ ] Audio and Buzzer: PASS / FAIL (Notes: )
+- [ ] Navigation and Roller: PASS / FAIL (Notes: )
+- [ ] Gimbals and Calibration: PASS / FAIL (Notes: )
+- [ ] Switches, Pots, and LEDs: PASS / FAIL (Notes: )
+- [ ] RF Link and Telemetry (Protocol / Bay): PASS / FAIL (Notes: )
+- [ ] Shutdown and Rollback: PASS / FAIL
 
-#### General Impressions & Observations
-(Detail any unexpected behaviour, stick inversions, switch mis-mappings, or UI glitches observed)
+#### Notes
+(Describe any reversed axes, missing switches, display artifacts, or protocol issues.)
 ```

@@ -1,261 +1,89 @@
-# USB Subsystem Architecture & Operations Manual
+# USB Subsystem Manual
 
-A comprehensive technical reference and operations guide for the USB subsystem of `flysky-i6s-rs` on the FlySky FS-i6S transmitter.
-
----
-
-## 1. Overview & System Philosophy
-
-The FlySky FS-i6S transmitter PCB is equipped with a native Micro-USB port wired directly to the microcontroller's hardware USB Full-Speed (12 Mbps) peripheral. `flysky-i6s-rs` introduces a pure `no_std` Rust USB subsystem featuring:
-- **Zero Heap Allocations**: Powered by `usb-device`, `stm32-usbd`, `usbd-hid`, and `usbd-serial` using static memory structures and direct hardware packet buffers.
-- **Dual-Personality Operation**:
-  - **Flight Simulator Joystick (HID)**: High-rate (100 Hz), jitter-free, native 8-axis 16-button gamepad for drone and RC flight simulators.
-  - **Telemetry Virtual COM Port (CDC-ACM)**: High-speed serial diagnostics streaming real-time receiver telemetry, channel pulses, and accepting interactive CLI commands.
-  - **Composite Mode**: Simultaneous HID Joystick + CDC-ACM Virtual COM Port on a single USB cable.
-  - **Off / Charge-Only Mode**: Completely turns off the USB transceiver and disconnects pull-up resistors to eliminate power draw while charging.
-- **Safety First & Silent RF Standby**: When operating in Simulator mode, the 2.4 GHz RF power amplifier and A7105 transceiver are completely shut down (zero RF emission, extended battery life, and cool operation).
-- **Hard Real-Time RF Inviolability**: The USB interrupt priority (`0xC0`) is strictly lower than the RF timing interrupts (`TIM16` at `0x80` and `EXTI2` at `0x80`), mathematically guaranteeing that USB communication never causes jitter or dropped packets on the radio link.
+This manual covers the direct PAC USB 2.0 stack in Ferrox across STM32F0 (`crates/ferrox-stm32f0/src/usb.rs`) and STM32F4 (`crates/ferrox-stm32f4/src/usb.rs`), including HID simulator mode, the CDC-ACM serial CLI, and USB-UART serial passthrough (`usb-passthrough`).
 
 ---
 
-## 2. Hardware Architecture & Clocking
+## 1. Architecture and Hardware
 
-### Pin Assignments & Interface
-The STM32F072VB microcontroller features a built-in USB 2.0 Full-Speed device controller:
+Ferrox implements its USB 2.0 Full-Speed (12 Mbps) device stack directly against STM32 PAC registers without external USB crates or heap allocations:
 
-| Pin | Function | Alternate Function | Notes |
+| Target Family | Peripheral | Pins | Clock Source |
 | :--- | :--- | :--- | :--- |
-| **`PA11`** | `USB_DM` (Data -) | `AF0` | Connected directly to Micro-USB receptacle |
-| **`PA12`** | `USB_DP` (Data +) | `AF0` | Connected directly to Micro-USB receptacle |
-| **Internal** | 1.5 kΩ Pull-up | Software-Controlled | Enabled via `DPPU` (bit 15) in `USB_BCDR` (`0x4000_5C58`) |
+| **STM32F072 / APM32F072** (FS-i6X, FS-i6S, Evolution) | USB Full-Speed + 1024 B PMA (`0x4000_6000`), internal 1.5 kOhm `DPPU` (`USB_BCDR` bit 15) | `PA11` (`DM`), `PA12` (`DP`) | 48 MHz PLLCLK (`RCC_CFGR3.USBSW = 1`) |
+| **STM32F407 / STM32F405** (RadioMaster, Jumper, FrSky, RadioLink) | `OTG_FS` Device Core (top USB-C / data port) | `PA11` (`DM`), `PA12` (`DP`) | 48 MHz Main PLL (`PLLQ`) |
 
-> [!NOTE]
-> Unlike early STM32F103 designs which required an external 1.5 kΩ pull-up resistor or a transistor circuit on `PA12`, the STM32F072 contains an integrated 1.5 kΩ pull-up resistor directly on silicon. It is automatically engaged by firmware when USB is enabled.
-
-### 48 MHz Clock Tree Integration
-The USB Full-Speed physical layer requires a strictly regulated 48.000 MHz clock source with < 0.25% frequency tolerance:
-1. **Clock Source**: External 8.000 MHz crystal (HSE) on the FS-i6S mainboard.
-2. **PLL Multiplier**: `8 MHz * 6 = 48.000 MHz`.
-3. **Clock Routing**: The PLL output is routed directly to the USB peripheral by asserting the `USBSW` bit (bit 7) in the `RCC_CFGR3` register (`0x4002_1030`) during `chip::init_system_clock()`:
-   ```rust
-   // Route PLL (48 MHz) to USB clock source (USBSW = 1 in RCC_CFGR3 bit 7)
-   const RCC_CFGR3: *mut u32 = 0x4002_1030 as *mut u32;
-   let cfgr3 = ptr::read_volatile(RCC_CFGR3);
-   ptr::write_volatile(RCC_CFGR3, cfgr3 | (1 << 7));
-   ```
-4. **Packet Memory Area (PMA)**: 1024 bytes of dedicated SRAM located at `0x4000_6000`, accessed via 16-bit word accesses (`MemoryAccess::Word16x2`).
+### Interrupt Priority and Flow Control
+- USB interrupts run at lower NVIC priority (`0xC0`) than RF timing (`TIM16`, `EXTI2`) and RF UART RX interrupts so host traffic never stalls RF output.
+- Bulk `EP2 OUT` holds hardware `NAK` whenever the passthrough RX ring has fewer than 64 free bytes and re-arms once drained, preventing dropped bytes during module flashing.
 
 ---
 
-## 3. USB Operating Modes
+## 2. USB Modes (`Radio Setup -> USB Mode`)
 
-The active USB mode is configured in **`Radio Setup -> USB Mode`** and saved persistently in Flash:
+| Mode | Value | HID Gamepad | CDC-ACM Serial | RF State When Connected | Typical Use |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **`OFF`** | `0` | Off | Off | Active | Charge-only / no host enumeration |
+| **`JOYSTICK`** | `1` | 100 Hz | Off | Silent standby (`0 mW`) | Flight simulators (Liftoff, Velocidrone, RealFlight, SeligSim) |
+| **`SERIAL`** | `2` | Off | Active | Active | Telemetry streaming, diagnostics CLI, DFU reboot |
+| **`COMPOSITE`** | `3` | 100 Hz | Active | Active | Simultaneous simulator and serial telemetry |
 
-```
-[ RADIO SETUP ]
------------------------------
-Thr Trim:        OFF (Lock)
-Beeper:          ENABLED
-BL Timer:        ALWAYS ON
-BL Level:        100%
-Contrast:        37
-Bat Warn:        4.4V
-USB Mode:        JOYSTICK  <-- Cycle with [OK]
------------------------------
-[OK] Toggle/Cycle   [ESC] Back
-```
+Changing `USB Mode` in `Radio Setup` triggers a brief USB disconnect so the host PC re-enumerates the new device without a radio reboot.
 
-### Mode Comparison Matrix
+### USB Identities (`crates/ferrox-core/src/usb/descriptors.rs`)
 
-| Mode | Value | HID Gamepad | Virtual COM Port | RF Transceiver State | Primary Use Case |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **`OFF`** | **`0`** | Inactive | Inactive | **Active (100 mW Transmitting)** | Default: Charge-only, no USB enumeration, zero PC connection |
-| **`JOYSTICK`** | **`1`** | **Active (100 Hz)** | Inactive | **Standby / Muted (0 mW)** | Flight simulators (Liftoff, Velocidrone, RealFlight) |
-| **`SERIAL`** | **`2`** | Inactive | **Active (115200)** | **Active (100 mW Transmitting)** | Telemetry logging, blackbox monitoring, interactive CLI |
-| **`COMPOSITE`**| **`3`** | **Active (100 Hz)** | **Active (115200)** | **Active (100 mW Transmitting)** | Dual-purpose simulator & ground control station |
-
-> [!NOTE]
-> **On-The-Fly Mode Switching**: When switching modes in `Radio Setup`, the firmware asserts a Single-Ended Zero (SE0) physical disconnect by driving both `PA11` (`USB_DM`) and `PA12` (`USB_DP`) LOW for ~150 ms and issuing an APB1 peripheral reset. The host PC detects a clean physical cable unplug and re-enumerates the newly selected personality instantly without requiring a power cycle.
-
----
-
-## 4. USB Gamepad / Joystick (HID)
-
-When `JOYSTICK` or `COMPOSITE` mode is enabled, the transmitter enumerates on Windows, macOS, and Linux as a standard plug-and-play **DirectInput / SDL2 Human Interface Device (HID)** without requiring any external drivers or software.
-
-### USB Identity
-- **Joystick Mode**:
-  - **Vendor ID (VID)**: `0x1209` (pid.codes open hardware)
-  - **Product ID (PID)**: `0x4F54` (Official OpenTX / EdgeTX Radio Joystick)
-  - **Product Name**: `FS-i6S Joystick`
-  - **Manufacturer**: `FlySky`
-  - **Serial Number**: `FS-I6S-SIM`
-- **Composite Mode**:
-  - **Vendor ID (VID)**: `0x1209`
-  - **Product ID (PID)**: `0x4968` (Official EdgeTX Radio Composite)
-  - **Product Name**: `FS-i6S Radio`
-- **Serial Mode**:
-  - **Vendor ID (VID)**: `0x0483` (STMicroelectronics)
-  - **Product ID (PID)**: `0x5740` (Standard Virtual COM Port)
-  - **Product Name**: `FS-i6S Serial`
-
-### Report Descriptor (8 Axes, 16 Buttons)
-The HID descriptor adheres strictly to OpenI6X and EdgeTX mapping conventions to ensure immediate, zero-configuration compatibility across all major RC simulators:
-
-```
-                +---------------------------------------+
-                |    18-Byte USB HID Report Format      |
-                +---------------------------------------+
-                | Byte 0..1   | 16 Digital Buttons      |
-                | Byte 2..3   | Axis X: Roll (AIL - CH1)|
-                | Byte 4..5   | Axis Y: Pitch (ELE - CH2)|
-                | Byte 6..7   | Axis Z: Throttle (THR - CH3)|
-                | Byte 8..9   | Axis Rz: Yaw (RUD - CH4)|
-                | Byte 10..11 | Axis Rx: VRA Pot (CH7)  |
-                | Byte 12..13 | Axis Ry: VRB Pot (CH8)  |
-                | Byte 14..15 | Slider: CH5 Aux 1       |
-                | Byte 16..17 | Dial: CH6 Aux 2         |
-                +---------------------------------------+
-```
-
-#### Axis Normalization
-All stick and potentiometer channels are calculated through the flight mixer pipeline (incorporating calibration, dual rates, expos, and trims), clamped to 1000..2000 µs, and linearly scaled to 11-bit USB axis units (0..2047, centered at 1024):
-```text
-USB_Axis = ((Pulse_us - 1000) * 2047) / 1000
-```
-
-#### Button Mapping (Switches SA..SD & Aux Channels)
-Physical switches and auxiliary channels are mapped cleanly to digital buttons. In standard neutral position (all switches UP), **all buttons report 0 (released)**, eliminating phantom keystrokes or desktop focus lock on Linux systems:
-
-| Button | Source | Active Condition |
-| :---: | :--- | :--- |
-| **Button 1** | Switch SA (2-pos) | Down position |
-| **Button 2** | Switch SB (3-pos) | Mid position |
-| **Button 3** | Switch SB (3-pos) | Down position |
-| **Button 4** | Switch SC (3-pos) | Mid position |
-| **Button 5** | Switch SC (3-pos) | Down position |
-| **Button 6** | Switch SD (2-pos) | Down position |
-| **Buttons 7..12** | Channels 9..14 | High pulse (`pulse > 1500 µs`) |
-| **Buttons 13..16** | Spare | 0 (Released) |
-
-### Compatible Flight Simulators
-The native joystick mode has been verified with:
-- **SeligSim** (Linux)
-
-It is expected to work with any flight simulator:
-- **Liftoff: FPV Drone Racing** (Steam / PC / Mac)
-- **VelociDrone FPV Racing Simulator**
-- **RealFlight Evolution / RF9**
-- **FPV Freerider / FPV Freerider Recharged**
-- **Uncrashed: FPV Drone Simulator**
-- **DRL Simulator (Drone Racing League)**
-- **AccuRC 2 Precision Flight Simulator**
-
----
-
-## 5. Virtual COM Port (CDC-ACM) & Interactive CLI
-
-When `SERIAL` or `COMPOSITE` mode is selected, the transmitter exposes a standard virtual serial port (`/dev/ttyACM0` on Linux, `COMx` on Windows).
-
-### Connection Parameters
-- **Baud Rate**: 115,200 bps (Virtual CDC-ACM transfers at full 12 Mbps USB speed regardless of baud setting).
-- **Data Bits**: 8
-- **Parity**: None (N)
-- **Stop Bits**: 1
-- **Flow Control**: None
-
-### Silent Connection & Interactive CLI
-To avoid buffer fragmentation, stale bytes, or unsolicited text spew when connecting terminal emulators, the USB serial port initializes **silently**:
-- When opening a terminal (e.g. `picocom /dev/ttyACM0 --imap lfcrlf`), no unsolicited banner is blasted over the wire.
-- Pressing **`[Enter]`** displays the interactive prompt: `i6s> `.
-- Local echo and backspace handling (`0x08`, `0x7F`) are supported.
-
-```bash
-sudo picocom /dev/ttyACM0 --imap lfcrlf
-Terminal ready
-
-i6s> help
-Commands:
-  help      - Show this help
-  status    - Firmware & battery info
-  channels  - Dump RF channel values (CH1..CH18)
-  telem     - Dump single telemetry frame
-  stream    - Start continuous telemetry streaming (any key to stop)
-  dfu       - Reboot into STM32 factory ROM DFU bootloader
-  reboot    - Reboot transmitter
-i6s> 
-```
-
-### Supported CLI Commands
-
-| Command | Description | Example Output |
+| Mode | VID:PID | Compatibility |
 | :--- | :--- | :--- |
-| **`help`** | Displays available serial CLI commands | `Commands: help, status, channels, telem, stream, dfu, reboot` |
-| **`status`** | System health, firmware version, RF protocol, and telemetry | `FlySky FS-i6S Rust Firmware v...` + telemetry line |
-| **`channels`** | Real-time channel pulse widths in JSON format | `{"ch":[1500,1500,1150,1500,1000,...]}` (18 channels) |
-| **`telem`** | Dumps a single telemetry frame with sensor metrics and odometer | `{"vbat":5.18,"rssi":98,"rx_v":5.02,"tx":15820,"rx":15798,"err":22,"ch":[...]}` |
-| **`stream`** | Starts continuous 10 Hz JSON telemetry streaming (press any key to stop) | `[Streaming telemetry @ 10Hz. Press any key to stop.]` |
-| **`dfu`** | Jumps directly into STM32 factory ROM DFU bootloader | `Rebooting to STM32 DFU bootloader...` |
-| **`reboot`** | Safely triggers a software system reset via NVIC | `Rebooting...` |
+| **Joystick (HID)** | `0x1209:0x4F54` | Standard OpenTX / EdgeTX HID joystick (driverless on Windows, macOS, Linux) |
+| **Serial (CDC-ACM)** | `0x0483:0x5740` | Standard Virtual COM Port (`/dev/ttyACM0`, `COMx`) |
+| **Composite** | `0x1209:0x4968` | HID + CDC-ACM via Interface Association Descriptor (IAD) |
 
-### Telemetry Stream Format (Universal JSON Lines)
-When `stream` is active (or when queried with `telem`), the transmitter outputs structured JSON Lines (`ndjson`) suitable for real-time visualization or logging:
-```json
-{"vbat":5.18,"rssi":98,"rx_v":5.02,"tx":15820,"rx":15798,"err":22,"ch":[1500,1500,1150,1500,1000,1000,1500,1500,1000,1000,1500,1500,1500,1500]}
-```
+Product and serial strings come from `ActiveBoard` (or `Turnigy Evo *` when Evolution hardware is auto-detected).
 
 ---
 
-## 6. Safety & Silent RF Standby
+## 3. USB HID Gamepad (Simulator Mode)
 
-### Zero-RF Simulator Mode
-Operating an RF transmitter indoors in close proximity to a computer monitor, router, and user's body is undesirable:
-1. It creates unnecessary 2.4 GHz spectrum pollution.
-2. It draws significant battery current (~80–120 mA) through the RF power amplifier.
-3. The internal RF module produces waste heat over long simulator sessions.
+The 18-byte HID report sends 16 buttons and 8 analog axes at 100 Hz:
+- **Bytes `0..2`:** 16 digital buttons (physical switches and channels 9 to 14; neutral switches UP report `0` released).
+- **Bytes `2..18`:** 8 11-bit axes (`0..2047`, centered at `1024`) mapped from post-mixer channels `CH1..CH8` (`1000..2000 us`):
+  ```text
+  USB_Axis = ((Pulse_us - 1000) * 2047) / 1000
+  ```
 
-When **`JOYSTICK`** mode is active and the USB cable is connected:
-- The A7105 transceiver is immediately strobed into **`STROBE_STANDBY`** (`0xA0`).
-- The antenna front-end switches are set to **`RF_MODE_OFF`** (`0b0000_0011`), turning off both the power amplifier (PA) and low-noise amplifier (LNA).
-- External CPPM output (`PF10` / `TIM15_CH2`) is automatically paused (`trainer::set_ppm_out(false)`).
-- The `TIM16` packet transmission interrupt handler returns immediately without pulsing the radio or modifying the A7105 FIFO.
-- The flight screen replaces the RF indicator with **`U:SIM`**.
-- As soon as the USB cable is unplugged or the mode is switched to `SERIAL`, normal RF transmission and configured `PPM Out` automatically resume.
-
-### Deterministic Real-Time Concurrency
-In embedded safety-critical avionics, flight-control tasks must never suffer priority inversion or starvation from peripheral I/O:
-- **`USART1` CRSF RX Interrupt (Priority 0x40)**: Buffers high-speed external module telemetry bytes.
-- **`TIM16` RF Interrupt (Priority 0x80)**: Fires every 3.850 ms (260 Hz) to transmit AFHDS 2A packets.
-- **`EXTI2` RF Packet Ready (Priority 0x80)**: Handles A7105 TX/RX FIFO events.
-- **`SysTick` Monotonic Timer (Priority 0x40)**: Drives system timekeeping.
-- **`USB` Full-Speed Interrupt (Priority 0xC0)**: Lowest peripheral priority.
-
-If a large USB transfer or host polling stall occurs, the hardware NVIC preempts the USB routine instantaneously to execute the RF transmission. **The radio link is 100% mathematically protected.**
+### Silent RF Standby
+When `USB Mode` is `JOYSTICK` and a host cable is connected, Ferrox silences the active RF module (`0 mW`), pauses CPPM trainer output, and shows `U:SIM` on the dashboard. Unplugging USB or switching to `SERIAL` restores RF output automatically.
 
 ---
 
-## 7. Storage Compatibility & Configuration
+## 4. CDC-ACM Serial CLI (`crates/ferrox-core/src/usb/serial.rs`)
 
-All USB and protocol settings are persisted in non-volatile I2C EEPROM (`crates/ferrox-core/src/storage.rs`) across double-buffered Radio Config slots (`0x0000` Slot A / `0x0100` Slot B):
+Connect at `115200 8N1` (no flow control). The port starts silent; press `Enter` to show the prompt.
 
-### `RadioConfig` Binary Layout (148 Bytes, 4-Byte Aligned)
-```
-Offset   0..4   : Magic (0x46534B59 "FSKY")
-Offset   4..8   : Version (CONFIG_VERSION = 5)
-Offset   8      : Active Model (0..19)
-Offset   9      : Throttle Trim Method
-Offset  10      : Audio Enabled
-Offset  11      : Backlight Timeout
-Offset  12      : Backlight Brightness
-Offset  13      : Vbat Warn Threshold
-Offset  14      : LCD Contrast
-Offset  15      : usb_mode (0: Off, 1: Joystick, 2: Serial, 3: Composite) <-- Default: 0 (Off)
-Offset  16..48  : Stick Calibrations (4 x 8B)
-Offset  48..114 : Aux Pot Calibrations (11 x 6B: SA..SD, VRA..VRB, VRC..VRG)
-Offset 114..148 : Hardware Extension, Input Mode, Telemetry, Trainer, & UI Config
-```
+| Command | Action |
+| :--- | :--- |
+| `help` | List all CLI commands |
+| `status` | Print firmware version, active RF protocol, and a single telemetry frame |
+| `channels` | Print all 18 post-mixer channel values (`CH1..CH18`) as JSON |
+| `storage` | Print EEPROM bus detection, I2C address, and read/write diagnostics |
+| `telem` | Print one JSON telemetry frame (`vbat`, `rssi`, `rx_v`, packet counters, CRSF block if active, `ch`) |
+| `stream` | Stream JSON Lines (`ndjson`) telemetry at 10 Hz (press any key to stop) |
+| `dfu` | Reboot into the MCU factory System ROM DFU bootloader |
+| `reboot` | Trigger a clean software reset |
 
-### Protocol Selection (`ModelConfig`)
-In Menu Item 9 (**`Protocol Setup`**), the radio supports per-model RF output selection:
-- **`AFHDS 2A`**: Uses built-in A7105 transceiver (`Power`: `100mW`, `10mW`, `1mW`, `100uW`; `Servo Hz`: `50..400 Hz`; `RX Out`: `PWM`/`PPM`; `Serial`: `i-BUS`/`S.BUS`).
-- **`CRSF`**: Drives external Crossfire / ExpressLRS transmitter modules connected to header `J15` (`PB6` TX / `PB7` RX) with active power control on `PF6` (`H1`) and automatic A7105 deep sleep (`0x0F`). Supports 5 ascending baud rates (`115.2k (Low)`, `416.6k (TBS)`, `420k (ELRS)` default, `921.6k (Fast)`, `1.875M (Max)`) and `Full (2W)` / `Half (1W)` duplex modes.
+---
+
+## 5. USB-UART Serial Passthrough (`usb-passthrough`)
+
+Enabled by default in `full-f4` builds (opt-in on STM32F0 via `--features usb-passthrough`), [`crates/ferrox-core/src/usb/passthrough.rs`](../crates/ferrox-core/src/usb/passthrough.rs) bridges the USB CDC-ACM virtual COM port directly to the radio's internal or external RF UART and forwards USB `SET_LINE_CODING` baud, parity, and stop-bit changes.
+
+Open `Diagnostics -> USB Passthrough` and pick a target:
+
+| Target | Label | Default Framing | Purpose |
+| :--- | :--- | :--- | :--- |
+| `IntMpmBoot` | `INT MPM BOOT` | `57600 8E1` | Power-cycles internal RF with `BOOTCMD` HIGH for STM32 AN3155 flashing (`Flash-Multi` / `stm32flash`) |
+| `IntUart` | `INT UART` | `400000 8N1` | Normal internal RF UART bridge (ELRS Configurator, diagnostics) |
+| `ExtFull` | `EXT FULL` | `115200 8N1` | External JR/Nano full-duplex UART (`USART6` on F4, external UART on F0) |
+| `ExtSport` | `EXT S.PORT` | `400000 8N1` | External Pin 5 S.Port half-duplex (`USART2` + `PD4` dir on F4) |
+
+While passthrough is active, Ferrox silences normal RF polling so PC flashing tools have clean access to the module UART. Press `ESC`/`RTN` to exit passthrough and restore the prior USB mode.

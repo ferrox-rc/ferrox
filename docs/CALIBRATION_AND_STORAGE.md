@@ -1,242 +1,95 @@
-# STICK CALIBRATION & NON-VOLATILE STORAGE (`SCHEMA_VERSION = 2`)
+# Stick Calibration and Non-Volatile Storage (`SCHEMA_VERSION = 3`)
 
-Technical documentation for the interactive stick/pot calibration wizard and non-volatile configuration storage across Ferrox transmitters (STM32F4 SD/Flash/EEPROM and STM32F0 16 KB I2C EEPROM).
-
----
-
-## 1. Storage Architecture (`crates/ferrox-core/src/storage.rs`)
-
-Configuration and 20 model memories use a slot-based, CRC16-protected binary layout (`SCHEMA_VERSION = 2`):
-- **RadioConfig (`160 bytes`)**: Stored in ping-pong Slots A (`0x0000`) and B (`0x0100`, 256-byte slots). Naturally aligned `#[repr(C)]`, includes gimbal/pot calibrations, audio/voice config, display settings, and trainer/USB preferences.
-- **ModelConfig (`760 bytes`)**: Stored in Slots 1..20 (`0x0200 + i * 768`). Each slot holds an 8-byte `SlotHeader` (`magic`, `schema_version = 2`, `generation`, `crc16`) + 760-byte `ModelConfig` = **768 bytes exact**, aligned to 64-byte EEPROM page boundaries. Includes 18-channel Q10 mixer config, 32 mix lines, 8 logical switches, soaring config (12 B), and CRSF MultiSwitch banks (4×8 switches + 4-char labels).
-- **Clean Schema v2**: As of `v1.0.0-rc12`, legacy v1 slots are rejected cleanly with `StorageError::VersionMismatch(1)` and reset to factory defaults (zero runtime migration bloat).
-- **STM32F0 I2C EEPROM (`FS-i6S` / `FS-i6X`)**: External 16 KB I2C EEPROM on `I2C2` (`PB10`/`PB11`, Fm+ 1 MHz) with automatic address probe (`0x50..=0x57`) and 64-byte page write chunking.
-
-### Storage Constants (`SCHEMA_VERSION = 2`)
-
-All storage structures use `#[repr(C)]` with compile-time size assertions (`size_of::<RadioConfig>() == 160`, `size_of::<ModelConfig>() == 760`, `size_of::<RadioStorage>() == 920`):
-
-```rust
-pub const SLOT_MAGIC: u16 = 0x4658; // "FX"
-pub const SCHEMA_VERSION: u8 = 2;
-pub const NUM_MODELS: usize = 20;
-pub const MODEL_SLOT_SIZE: usize = 768; // 8-byte SlotHeader + 760-byte ModelConfig
-
-#[repr(C)]
-pub struct ChannelCalib {
-    pub min: u16,      // Minimum endpoint (raw ADC counts)
-    pub center: u16,   // Neutral resting center (raw ADC counts)
-    pub max: u16,      // Maximum endpoint (raw ADC counts)
-    pub _pad: u16,     // 32-bit alignment padding
-}
-
-#[repr(C)]
-pub struct PotCalib {
-    pub min: u16,      // Minimum endpoint (raw ADC counts)
-    pub center: u16,   // Neutral resting center (raw ADC counts)
-    pub max: u16,      // Maximum endpoint (raw ADC counts)
-}
-
-/// Global radio settings (exactly 140 bytes, 4-byte aligned)
-#[repr(C)]
-pub struct RadioConfig {
-    pub magic: u32,                // 0..4: 0x4653_4B59 ("FSKY")
-    pub version: u32,              // 4..8: Config structure version (5)
-    pub active_model: u8,          // 8: Current model index (0..19)
-    pub throttle_trim: u8,         // 9: 0: OFF (Lock), 1: IDLE (T-Trim), 2: LINEAR
-    pub audio_enabled: u8,         // 10: 0: Muted, 1: Enabled
-    pub backlight_timeout: u8,     // 11: 0: Always On, 1: 15s, 2: 30s, 3: 60s
-    pub backlight_brightness: u8,  // 12: 1..10 (10%..100%, default 10)
-    pub vbat_warn_deci: u8,        // 13: 40..50 (4.0V..5.0V, default 44 = 4.4V)
-    pub lcd_contrast: u8,          // 14: 15..55 (default 37 / 0x25)
-    pub usb_mode: u8,              // 15: 0: Off, 1: Joystick, 2: Serial, 3: Composite
-    pub sticks: [ChannelCalib; 4], // 16..48: Roll, Pitch, Throttle, Yaw (32 bytes)
-    pub aux_pots: [PotCalib; 11],  // 48..114: SA..SD, VRA..VRB, VRC..VRG (66 bytes)
-    pub ext_module_pwr: u8,        // 114: 0: Active HIGH (N-type), 1: Active LOW (P-type)
-    pub tone_style: u8,            // 115: 0: Simple / Standard, 1: Rich / Melodic
-    pub servo_rate_hz: u16,        // 116..118: 50..400 Hz (default 50 Hz for analog servo safety)
-    pub rx_out_mode: u8,           // 118: 0: PWM, 1: PPM
-    pub rx_serial_proto: u8,       // 119: 0: i-BUS, 1: S.BUS
-    pub ext_switches: u8,          // 120: 0: Disabled, 1: Enabled (PC12+PC15 on i6X)
-    pub ext_adc: u8,               // 121: 0: Disabled, 1: Enabled (PC1..PC5 on i6S)
-    pub adc_modes: [u8; 11],       // 122..133: AdcInputMode (0..=6) for SA..SD, VRA..VRB, VRC..VRG
-    pub stick_mode: u8,            // 133: 0: Mode 1, 1: Mode 2, 2: Mode 3, 3: Mode 4
-    pub telem_slots: [u8; 4],      // 134..138: Configurable telemetry dashboard slots (Top-L, Top-R, Btm-L, Btm-R)
-    pub trainer_config: u8,        // 138: Bit 0: PPM Out on PF10, Bit 1: PPM In on PF9
-    pub rear_left_func: u8,        // 139: 0: RC Switch (SWE), 1: Timer Reset, 2: Instant Trim, 3: Trims Modifier
-    pub rear_right_func: u8,       // 140: 0: RC Switch (SWF), 1: Instant Trim, 2: Trims Modifier
-    pub touch_disabled: u8,        // 141: 0: Touch Enabled, 1: Touch Disabled (FS-i6S touchscreen)
-    pub j4_sg_sh_en: u8,           // 142: 0: SWD Debug, 1: SG/SH Buttons on PA13/PA14
-    pub switch_beep: u8,           // 143: 0: Muted, 1: Beep on switch toggle
-    pub _pad_align: [u8; 4],       // 144..148: Align to 148 bytes (4-byte word boundary)
-}
-
-/// A single freeform mix rule in the matrix mixer (8 bytes)
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct MixLine {
-    pub target_ch: u8,   // 0: Disabled, 1..18: Target Channel CH1..CH18
-    pub source: u8,      // 0: None, 1: Roll, 2: Pitch, 3: Thr, 4: Yaw, 5: VRA, 6: VRB, 7..10: SA..SD, 11: MAX, 12..29: CH1..CH18, 30: Thr+, 31..40: SE..VRF
-    pub weight_src: u8,  // 0: Fixed Weight, 1..18: Modulate with CH1..CH18 (Bipolar), 19..36: Modulate (Unipolar 0..100%)
-    pub weight: i8,      // -100% .. +100%
-    pub offset: i8,      // -100% .. +100%
-    pub switch: u8,      // 0: Always On, 1..22: Switch condition (SA^..SWJv)
-    pub mode: u8,        // 0: Add (+), 1: Multiply (*), 2: Replace (:=)
-    pub _reserved: u8,   // 1-byte padding for 8-byte alignment
-}
-
-/// Per-model profile configuration (exactly 348 bytes)
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ModelConfig {
-    pub name: [u8; 10],            // 10-char ASCII model name (e.g. "QUAD 5IN  ")
-    pub model_type: u8,            // 0: Airplane, 1: Glider, 2: Helicopter, 3: Multirotor / Quad, 4: General (Boats/Rovers)
-    pub _pad0: u8,                 // Align rx_id
-    pub rx_id: u32,                // Bound receiver ID (Model Match)
-    pub trims: [i8; 4],            // -25 .. +25 (Roll, Pitch, Throttle, Yaw)
-    pub channel_reverse: u32,      // 18-bit channel reversing mask (bit 0=CH1 .. bit 17=CH18)
-    pub dr_switch: u8,             // 0: None, 1: SA, 2: SB, 3: SC, 4: SD, 5: SE, 6: SF
-    pub thr_curve_pts: u8,         // 5, 7, or 9 points
-    pub thr_curve_smooth: u8,      // 0: Linear interpolation, 1: Catmull-Rom spline
-    pub thr_curve: [u8; 17],       // Throttle curve points (0..100%, reserved up to 17)
-    pub _pad_crv: u8,              // Alignment padding
-    pub dr_high: [u8; 3],          // High rates: AIL, ELE, RUD (50..100%)
-    pub dr_low: [u8; 3],           // Low rates: AIL, ELE, RUD (30..100%)
-    pub expo_high: [i8; 3],        // High expo (-100..+100%)
-    pub expo_low: [i8; 3],         // Low expo (-100..+100%)
-    pub _pad1: u8,                 // Alignment padding
-    pub timer_secs: u16,           // Countdown timer in seconds (e.g. 300 = 5 min)
-    pub timer_source: u8,          // 0: Off, 1: THs (Thr>5%), 2: THt (Thr Latched), 3: Always On, 4..17: SA^..SFv
-    pub rf_power: u8,              // AFHDS 2A RF power (0: 100mW, 1: 10mW, 2: 1mW, 3: 100uW)
-    pub failsafe_thr: u16,         // Failsafe throttle pulse in µs (e.g. 1000)
-    pub aux_channels: [u8; 14],    // Source for CH5..CH18
-    pub wing_tail_mix: u8,         // 0: Normal, 1: Elevon/Delta, 2: V-Tail, 3: Flaperon
-    pub template_diff: i8,         // Differential / mix ratio (-100..+100)
-    pub mixes: [MixLine; 32],      // 32 freeform mix rules (32 * 8 = 256 bytes)
-    pub failsafe_mode: u8,         // 0: Hold last, 1: Custom pulses
-    pub failsafe_timeout: u8,      // 10..50 (1.0s..5.0s)
-    pub rf_protocol: u8,           // 0: AFHDS 2A, 1: CRSF / ELRS
-    pub crsf_baud: u8,             // 0: 115.2k, 1: 416.6k, 2: 420k, 3: 921.6k, 4: 1.875M
-    pub arm_switch: u8,            // 0: None, 1..14: SA^..SFv
-    pub rx_out_mode: u8,           // 0: PWM, 1: PPM (default 0)
-    pub servo_rate_hz: u16,        // 50..400 Hz (default 50 Hz for analog servo safety)
-    pub rx_serial_proto: u8,       // 0: i-BUS, 1: S.BUS (default 0)
-    pub crsf_half_duplex: u8,      // 0: Full-Duplex (2-Wire), 1: Half-Duplex (1-Wire)
-    pub _pad_end: [u8; 2],         // Align struct to 4-byte boundary
-}
-
-/// Active-Model Cache Storage layout (exactly 488 bytes in memory)
-#[repr(C)]
-pub struct RadioStorage {
-    pub radio: RadioConfig,                // 140 bytes
-    pub active_model: ModelConfig,         // 348 bytes (cached active model in SRAM)
-}
-```
-
-### Pure PAC Flash Hardware Driver (`FlashStorage`)
-The underlying flash driver implements `embedded_storage::nor_flash::NorFlash` and `MultiwriteNorFlash` directly using the STM32 PAC (`stm32f0::stm32f0x2::pac::FLASH`):
-- **Unlock Sequence:** Unlocks flash control registers via `FLASH_KEYR` (`0x4567_0123`, `0xCDEF_89AB`).
-- **Register Hygiene (`write_with_zero`):** Uses `write_with_zero` on `FLASH_CR` to prevent inadvertent re-assertion of the `LOCK` bit when setting `PER` (Page Erase) or `PG` (Programming).
-- **Error Flag Clearing:** Clears pending `EOP`, `WRPRTERR`, and `PGERR` flags in `FLASH_SR` before initiating erase or write commands.
-- **16-Bit Halfword Programming:** Programs data in halfword increments with hardware `BSY` polling and post-write verification.
-- **In-Flight Flash Write Protection:** To prevent SPI bus contention, flash programming latency spikes, and CPU stalls while flying, all flash persistence routines (`save_active_model`, `save_storage`) are strictly inhibited while the aircraft is armed (`!pipeline.prev_armed`).
-- **Debounced Active Model Trim Auto-Save:** Modifications to trim rockers (`roll`, `pitch`, `throttle`, `yaw`) are automatically tracked in `BackgroundIdleManager::tick`. Trim changes trigger a 2000 ms debounce timer. Once adjustments settle and the aircraft is disarmed, the updated trims are safely appended to the active model record in Flash without user intervention.
-- **Safe Receiver ID Persistence Outside ISR:** When an over-the-air bind succeeds in the RF interrupt, the captured `rx_id` is passed via a thread-safe atomic flag to the background execution loop, deferring Flash persistence until the radio is outside interrupt context and verified disarmed.
-
-### Automatic Migration & Backward Compatibility
-The configuration loader follows an automatic multi-tier fallback:
-1. **Sequential Storage Check**: Probes the 4-page log across Pages 60–63 (`0x0801_E000`). If valid keys exist, loads radio config (Key 0) and model profiles (Keys 1..20).
-2. **Legacy v3 Snapshot Migration**: If sequential storage is empty, probes the old snapshot base at Page 62 (`0x0801_F000`) for `magic == 0x4653_4B59`. If found, migrates `RadioConfig` and all 20 `ModelConfig` records into the sequential log.
-3. **Legacy v1/v2 Migration**: If Page 62 is unprogrammed, probes Page 63 (`0x0801_F800`) for legacy signatures:
-   - Copies existing stick and pot calibration into `storage.radio`.
-   - Copies existing `rx_id` into Model 01.
-   - Copies radio preferences (audio, backlight, contrast, etc.).
-   - Migrates the structure into sequential storage.
-4. **Factory Default Fallback**: If no valid signature is found anywhere, initializes clean default calibrations, creates default model names (`MODEL 01` through `MODEL 20`), sets standard 5-point linear throttle curves (`[0, 25, 50, 75, 100]`), and commits Key 0 through Key 20 to the append-only log.
+This document describes the `SCHEMA_VERSION = 3` non-volatile storage layout in [`crates/ferrox-core/src/storage.rs`](../crates/ferrox-core/src/storage.rs) and the interactive calibration wizard in [`crates/ferrox-core/src/calib.rs`](../crates/ferrox-core/src/calib.rs).
 
 ---
 
-## 2. Endpoint Calibration Wizard (`src/calib.rs`)
+## 1. Storage Architecture
 
-The calibration wizard provides an interactive on-screen workflow to measure the true physical limits of the transmitter gimbals and rotary dials:
+Ferrox accesses non-volatile memory through the `StorageBus` trait. Board HAL crates bind `StorageBus` to the radio's physical storage:
+- **STM32F0 (FS-i6X, FS-i6S, Turnigy Evolution):** External 16 KB I2C EEPROM on `I2C2` (`PB10`/`PB11`, auto-probed `0x50..=0x57`, 64-byte page writes).
+- **STM32F4 (RadioMaster, Jumper, FrSky, RadioLink):** On-board I2C EEPROM, falling back to SPI2 microSD (`/FERROX/`) or internal SPI flash when no EEPROM is present.
+
+All radio and model slots use an 8-byte `SlotHeader` (`magic = 0x4658` `"FX"`, `version`, `generation`, `len`, `crc16`) with compile-time size assertions:
+
+| Constant / Type | Size / Value | Address / Layout |
+| :--- | :--- | :--- |
+| `SLOT_MAGIC` | `0x4658` (`"FX"`) | 2-byte header magic |
+| `SCHEMA_VERSION` | `3` (`SCHEMA_VERSION_V2 = 2`) | Auto-migrates v2 (`rc12..rc14`) to v3 in place |
+| `HEADER_SIZE` | `8 bytes` | Prepended to every radio and model slot |
+| `RadioConfig` | `160 bytes` | Ping-pong Slot A (`0x0000`) and Slot B (`0x0100`), 256-byte slots |
+| `ModelConfig` | `760 bytes` | 20 slots (`NUM_MODELS = 20`) at `0x0200 + i * 768` (`MODEL_SLOT_SIZE = 768 B`) |
+| `RadioStorage` (RAM cache) | `920 bytes` | Holds `RadioConfig` (160 B) + active `ModelConfig` (760 B) only |
+
+### Schema v2 to v3 Migration
+- **From `SCHEMA_VERSION = 2` (`rc12` to `rc14`):** `RadioConfig` shares an identical 160-byte layout, so Ferrox upgrades it in place without losing stick calibration. `ModelConfig` slots run `migrate_model_v2_to_v3()` on load, converting MultiSwitch labels to 1-byte preset IDs and freeing a 101-byte `_reserved` tail for `v1.x` extensions.
+- **From `SCHEMA_VERSION = 1` (`rc11` and earlier):** Rejected with `StorageError::VersionMismatch` and initialized to clean v3 factory defaults.
+
+---
+
+## 2. Binary Struct Layouts (`#[repr(C)]`)
+
+### `RadioConfig` (160 Bytes, 4-Byte Aligned)
+
+| Offset | Field(s) | Purpose |
+| :--- | :--- | :--- |
+| `0..8` | `magic`, `version` | `0x4653_4B59` (`"FSKY"`), `CONFIG_VERSION = 5` |
+| `8..40` | `sticks: [ChannelCalib; 4]` | Min, center, max ADC counts for Roll, Pitch, Throttle, Yaw |
+| `40..106` | `aux_pots: [PotCalib; 11]` | Min, center, max ADC counts for 11 auxiliary analog channels |
+| `106..121` | `servo_rate_hz`, `active_model`, `audio_enabled`, `backlight_*`, `vbat_warn_deci`, `lcd_contrast`, `usb_mode`, `ext_module_pwr`, `tone_style`, `rx_out_mode`, `rx_serial_proto`, `ext_switches`, `ext_adc` | Core system, display, USB, and hardware option flags |
+| `121..132` | `adc_modes: [u8; 11]` | `AdcInputMode` per auxiliary analog input |
+| `132..144` | `stick_mode`, `trainer_config`, `rear_left_func`, `rear_right_func`, `touch_disabled`, `j4_sg_sh_en`, `switch_beep`, `gimbal_type`, `stick_invert_mask`, `voice_cfg`, `voice_interval`, `unit_system` | Stick mode, trainer, audio/voice, Metric/Imperial units |
+| `144..148` | `aux_invert_mask: u16`, `func_sw_mode`, `beep_volume` | Per-input `NORM`/`REV` bitmask, 6-button array mode (`6-POS`/`MOMENT`/`LATCH`), `Beep Vol` (`1..=10`) |
+| `148..160` | `_reserved: [u8; 12]` | Zero-initialized tail reserved for `v1.x` additions |
+
+### `ModelConfig` (760 Bytes, Exact 768-Byte Slot with 8-Byte Header)
+
+| Group | Bytes | Contents |
+| :--- | :--- | :--- |
+| **4-byte aligned masks** | 16 B | `rx_id`, `channel_reverse`, `motor_mask`, `bidir_mask` |
+| **2-byte aligned settings** | 42 B | `gvars: [i16; 5]`, `multiswitch_addresses: [i16; 4]`, `timer_secs`, `failsafe_thr`, `servo_rate_hz`, `timers_ext: [TimerConfig; 3]` |
+| **Identity, RF, safety, timers, vario, trims, curve, soaring** | 72 B | `name[10]`, `model_type`, `rf_protocol`, `rf_module_target`, `rf_power`, CRSF/DSM/MPM parameters, `failsafe_*`, `arm_switch`, `sd_log_mode`, Timer 1 triggers, vario parameters, `telem_slots[4]`, `trims[4]`, `trim_map[4]`, `trim_mode`, 9-point `thr_curve`, `SoaringConfig` |
+| **Q10 Mixer v2 arrays** | 488 B | `channels[18]` (72 B), `input_mods` (64 B), `mixers` (32 B), `chan_mods` (16 B), `mixes[32]` (256 B), `logical_switches[8]` (48 B) |
+| **CRSF MultiSwitch** | 36 B | `multiswitch_momentary[4]` (4 B), `multiswitch_labels[4][8]` (32 B preset IDs) |
+| **v1.x extension fields & tail** | 106 B | `telem_reset_src`, `rssi_warn_low`, `rssi_warn_crit`, `afhds2a_one_way`, `crsf_rx_num`, and `_reserved: [u8; 101]` |
+
+---
+
+## 3. Write Safety and Wear Minimization
+
+- **In-Flight Write Lockout:** Ferrox blocks non-volatile writes (`save_active_model`, `save_radio_config`) while the aircraft is armed so EEPROM or SD writes cannot stall the control loop.
+- **Debounced Trim Auto-Save:** Trim adjustments start a 2-second idle timer and save once settled while disarmed.
+- **Safe Bind Persistence:** Receiver bind IDs captured inside RF handlers pass through an atomic flag to the background loop and write only outside interrupt context.
+- **Active-Model RAM Cache:** `RadioStorage` caches only `RadioConfig` and the single active `ModelConfig` (920 bytes total) rather than all 20 models, keeping SRAM and stack usage low on STM32F072.
+- **In-Place Loading:** Loaders populate `&mut RadioStorage`, `&mut RadioConfig`, or `&mut ModelConfig` directly to avoid large stack copies.
+
+---
+
+## 4. Interactive Calibration Wizard (`crates/ferrox-core/src/calib.rs`)
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Inactive : Flight Screen
-    Inactive --> Step1_Center : Hold OK for 1.2s (or on boot)
-    
-    state Step1_Center {
-        [*] --> ReleaseGuard1 : Wait for OK Release
-        ReleaseGuard1 --> WaitingForOK : Center sticks & pots (Throttle to 50%)
-        WaitingForOK --> CaptureCenter : Press OK
-    }
-    
-    Step1_Center --> Step2_Limits : Tone & Transition
-    Step1_Center --> Inactive : Press Cancel (Exit without saving)
-    
-    state Step2_Limits {
-        [*] --> ReleaseGuard2 : Wait for OK Release
-        ReleaseGuard2 --> Tracking : Stir sticks in circles & turn pots
-        Tracking --> Tracking : Extent bars fill & OK checks appear
-        Tracking --> SaveToFlash : Press OK (when all 4 sticks are OK)
-    }
-    
-    Step2_Limits --> Inactive : Press Cancel (Exit without saving)
-    
-    SaveToFlash --> Inactive : Success Chime & Return to Flight Screen
+    [*] --> Inactive
+    Inactive --> Step1_Center : Open Stick Calibration or hold OK on boot
+    Step1_Center --> Step2_Limits : Center sticks & pots, press OK
+    Step1_Center --> Inactive : Press CANCEL (discard)
+    Step2_Limits --> Save : Move all sticks & pots to limits, press OK
+    Step2_Limits --> Inactive : Press CANCEL (discard)
+    Save --> Inactive : Write RadioConfig & return to flight screen
 ```
 
----
+### Step 1: Center Capture
+1. Release the entry button (a release guard prevents skipping Step 1 on long-press entry).
+2. Leave spring sticks centered, set throttle to 50%, and center detented pots.
+3. Press `OK` to record center counts and initialize min/max trackers for sticks and all configured continuous pots.
 
-## 3. Calibration Steps Explained
-
-### Step 1 (Center)
-1. **Key Release Guard**: When entering the wizard from the flight dashboard by holding `OK` for 1.2s, the wizard requires `OK` to be physically released before accepting input. This prevents accidentally skipping Step 1.
-2. **Neutral Reference**: The user leaves Roll, Pitch, and Yaw spring-centered, manually positions the friction Throttle stick to the physical middle (50%), and centers all active potentiometers.
-3. **Capture**: Pressing `[OK]` records `centers` and initializes `mins` and `maxs` across sticks and all currently configured continuous potentiometers (`collect_configured_pots`).
-
-### Step 2 (Limits & Margins)
-1. **Dynamic Tracking**: The user moves both sticks in full circles touching all 4 corners, and rotates all active rotary dials from stop to stop.
-2. **Real-Time Display**:
-   - **Gimbals**: 4 primary stick gauges (`A`, `E`, `T`, `R`) with symmetric inner spans. Extent fill lines and live cursor ticks track full throw. Once an axis has measured sufficient deflection (>= 250 counts in both directions), its status changes from `--` to `OK`.
-   - **Dynamic Potentiometer Layout**: The wizard dynamically collects all channels configured as continuous potentiometers (`AdcInputMode::Pot` or `AdcInputMode::PotDetent`).
-     - **<= 2 Pots active**: Renders full-width single or dual gauges with center reference ticks and sliding cursors.
-     - **3..4 Pots active**: Switches to a 2-column split layout with compact bars.
-     - **> 4 Pots active**: Renders a dense multi-channel matrix tracking calibration across all extended dials.
-3. **Potentiometer Physics & ADC Range**:
-   - The STM32 12-bit ADC spans `0..4095` counts (0V..3.3V).
-   - However, standard rotary potentiometers have an electrical rotation angle of ~270°, whereas transmitter gimbals physically only tilt ±25° (a total travel of ~50°).
-   - Consequently, the physical wiper only traverses ~20%..25% of the resistive element, producing raw ADC counts between ~380 and ~3720. The hardware physically cannot output 0 or 4095.
-   - The calibration gauges scale dynamically to this physical travel (rather than fixed full-rail 0..4095), allowing the fill and cursors to cleanly reach the outer edges of the screen boxes at physical stops.
-4. **Tolerance Margin Application**:
-   When `[OK]` is pressed, the wizard applies OpenTX standard margin (`STICK_TOLERANCE = 64`):
+### Step 2: Endpoint Tracking and Margin
+1. Move both gimbals in full circles touching all 4 corners and sweep every active pot from stop to stop.
+2. Each stick axis changes from `--` to `OK` once travel reaches at least `250` counts per direction (`200` counts in `HALL` mode).
+3. Press `OK` to apply the OpenTX 1/64 endpoint tolerance margin (`STICK_TOLERANCE = 64`):
    ```text
    effective_min = center - ((center - min) * 63) / 64
    effective_max = center + ((max - center) * 63) / 64
    ```
-   This ~1.6% margin ensures ±100% (and 0% / 100% for throttle) is reliably reached right at the gimbal bezel without straining the gimbal arms.
-5. **Commit**: Updates active runtime calibration in `input::apply_calibration`, writes `RadioConfig` to Flash, plays the 2-tone success chime, and displays `CALIBRATION SAVED!`.
-
----
-
-## 4. Operational Shortcuts
-
-- **Hold `OK` for 1.2s** on the flight dashboard: launches calibration.
-- **Hold `OK` during Power-On**: launches calibration immediately on boot.
-- **Press `Cancel` (`ESC`)**: aborts calibration at any stage without changing saved values.
-
----
-
-## 5. Zero-Alloc In-Place Storage Architecture
-
-To maintain deterministic execution and prevent stack-on-static collisions, configuration persistence is engineered around zero-alloc in-place routines:
-
-### Stack Safety & Direct Flash Access
-- **Targeted Key Reads (`load_radio_config`)**: Routines requiring only system settings read Key 0 (128 bytes) directly from the sequential storage log without loading the 20-model array.
-- **Granular Model Profile Loading (`load_model_config`)**: Individual model slots are read directly by key (Keys 1..20) into caller-provided references.
-- **In-Place Storage Loading (`load_storage_into`)**: Rather than returning a 2,688-byte `RadioStorage` struct by value on the stack, storage routines populate caller-provided references directly (`storage: &mut RadioStorage`).
-- **Direct Receiver ID Extraction**: The AFHDS 2A driver directly loads the active model's `rx_id` from sequential storage without allocating temporary buffers.
-- **BSS Relocation**: Volatile runtime caches (such as ExpressLRS parameter cache `CONFIG_ENGINE`) are zero-initialized in `.bss` rather than occupying `.data`.
-
-> [!NOTE]
-> For the comprehensive Flash partition table, SRAM allocation breakdown, and stack safety margins, see [ARCHITECTURE.md (Memory Footprint)](ARCHITECTURE.md#4-memory-footprint).
+   This ~1.6% margin lets the sticks reach full `+/-100%` cleanly against the bezel without mechanical strain.
+4. Ferrox updates active calibration in `input`, saves `RadioConfig`, plays the confirmation chime, and exits. Press `CANCEL` / `RTN` at any step to abort without changing saved data.
