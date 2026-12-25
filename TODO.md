@@ -6,7 +6,7 @@ The single source of truth for post-`v1.0.0` features is GitHub Issue [#66 (v1.1
 
 ## Release Status
 
-- **`v1.0.0` (Current Target):** Feature-complete through `v1.0.0-rc16` (`SCHEMA_VERSION = 3` with automatic `v2 -> v3` migration). Verified on FlySky FS-i6X, FlySky FS-i6S / Turnigy Evolution, RadioMaster TX12 MKII, and Jumper T-Pro V2, with 9 additional STM32F4 radios available under the Experimental flag.
+- **`v1.0.0` (Released):** Feature-complete (`SCHEMA_VERSION = 3` with automatic `v2 -> v3` migration). Verified on 6 radios (FlySky FS-i6X, FlySky FS-i6S / Turnigy i6S / Evolution, RadioMaster TX12 MKII, Jumper T-Pro V2, RadioMaster Pocket, and RadioMaster Zorro), with 7 additional STM32F4 radios available under the Experimental flag.
 - **`v1.0.x` (Patch Branch if Needed):** Create `release/1.0` from tag `v1.0.0` only if a patch release is needed after `dev` starts taking `v1.1.0` changes.
 - **`v1.1.0` (Active Development on `dev`):** Tracked in [Issue #66](https://github.com/ferrox-rc/ferrox/issues/66) using dedicated `feat/<topic>` branches off `dev`.
 

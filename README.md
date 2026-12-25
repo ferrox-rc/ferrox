@@ -62,8 +62,8 @@ Ferrox selects hardware pinouts and UI layouts at compile time. For per-board sw
 | **FlySky FS-i6S / Turnigy i6S / Turnigy Evolution** | Verified (Evolution auto-detected) | STM32F072 / APM32F072 (M0 @ 48 MHz) | 128x64 Touch + Jog | Internal AFHDS 2A + External CRSF/ELRS, CC2500, DSM, MPM | 16 KB EEPROM |
 | **RadioMaster TX12 MKII** | Verified | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 (`USART1`) + JR Bay | EEPROM + MicroSD |
 | **Jumper T-Pro V2** | Verified | STM32F407 (M4F @ 168 MHz) | 128x64 Mono OLED + Roller | Internal ELRS / CC2500 / 4-in-1 MPM (`USART3`) + Nano Bay | EEPROM + MicroSD |
-| **RadioMaster Pocket** | Experimental | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 (`USART1`) + Nano Bay | EEPROM + MicroSD |
-| **RadioMaster Zorro** | Experimental | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 / 4-in-1 MPM (`USART1`) + Nano Bay | EEPROM + MicroSD |
+| **RadioMaster Pocket** | Verified | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 (`USART1`) + Nano Bay | EEPROM + MicroSD |
+| **RadioMaster Zorro** | Verified | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 / 4-in-1 MPM (`USART1`) + Nano Bay | EEPROM + MicroSD |
 | **RadioMaster Boxer** | Experimental | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal ELRS / CC2500 / 4-in-1 MPM (`USART1`) + JR Bay | EEPROM + MicroSD |
 | **RadioMaster GX12** | Experimental | STM32F407 (M4F @ 168 MHz) | 128x64 Mono OLED + Roller | Internal ELRS Gemini (`USART1`) + Nano Bay | EEPROM + SPI Flash |
 | **Jumper T12 / T12 Pro** | Experimental | STM32F407 (M4F @ 168 MHz) | 128x64 Mono LCD + Roller | Internal CC2500 / MPM (`USART3`) + JR Bay | EEPROM + MicroSD |
