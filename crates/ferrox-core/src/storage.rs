@@ -242,7 +242,8 @@ pub struct RadioConfig {
     pub aux_invert_mask: u16,      // 144..146: Bits 0..10 aux ADC, 11..14 SE..SH, 15 6-button array
     pub func_sw_mode: u8,          // 146: 0: 6-Pos Group, 1: Discrete Momentary, 2: Discrete 2-Pos Latch
     pub beep_volume: u8,           // 147: 0 = default (50%), 1..=10 = 10%..100%
-    pub _reserved: [u8; 12],       // 148..160: Zero-initialized tail for v1.x extensions
+    pub startup_page: u8,          // 148: Default boot dashboard page (0..=4 = P1..P5)
+    pub _reserved: [u8; 11],       // 149..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -362,7 +363,8 @@ impl RadioConfig {
             aux_invert_mask: 0,
             func_sw_mode: 0,
             beep_volume: 0,
-            _reserved: [0; 12],
+            startup_page: 0,
+            _reserved: [0; 11],
         }
     }
 
@@ -424,6 +426,34 @@ impl RadioConfig {
     pub const VOICE_LANGS: [&'static str; 12] = [
         "en", "de", "fr", "nl", "es", "it", "pt", "cs", "pl", "ru", "zh", "ja",
     ];
+
+    /// Return default boot dashboard page index (`0..=4` for P1..P5).
+    #[inline(always)]
+    pub const fn startup_page(&self) -> u8 {
+        if self.startup_page <= 4 {
+            self.startup_page
+        } else {
+            0
+        }
+    }
+
+    /// Cycle default boot dashboard page (`P1 -> P2 -> P3 -> P4 -> P5 -> P1`).
+    #[inline]
+    pub fn cycle_startup_page(&mut self) {
+        self.startup_page = (self.startup_page() + 1) % 5;
+    }
+
+    /// Return short UI label for the configured boot dashboard page.
+    #[inline(always)]
+    pub const fn startup_page_label(&self) -> &'static str {
+        match self.startup_page() {
+            1 => "P2 CH1-10",
+            2 => "P3 CH11-18",
+            3 => "P4 FLIGHT",
+            4 => "P5 TELEM",
+            _ => "P1 GIMBALS",
+        }
+    }
 
     /// Return buzzer / tone volume (`10..=100%`, default `50%`).
     #[inline(always)]
@@ -752,6 +782,22 @@ pub const FAILSAFE_MODE_RECEIVER: u8 = 3;
 /// `ModelConfig::failsafe_flags` bit 0: per-channel failsafe table has been explicitly configured.
 pub const FAILSAFE_FLAG_CUSTOM_INIT: u8 = 0x01;
 
+/// Highest valid telemetry sensor ID (`0..=31`; `22` = OFF).
+pub const MAX_TELEM_SENSOR_ID: u8 = 31;
+/// Telemetry sensor ID representing an unused/disabled tile.
+pub const TELEM_SENSOR_OFF: u8 = 22;
+/// Custom telemetry dashboard grid layouts (`ModelConfig::telem_layout`).
+pub const TELEM_LAYOUT_4: u8 = 0;
+pub const TELEM_LAYOUT_6: u8 = 1;
+pub const TELEM_LAYOUT_8: u8 = 2;
+/// `ModelConfig::telem_flags` bit 0: extended telemetry slots (5..8) have been initialized.
+pub const TELEM_FLAG_EXT_INIT: u8 = 0x01;
+/// `ModelConfig::telem_flags` bit 1: Flight View (`P4/5`) hero slots have been initialized.
+pub const TELEM_FLAG_FV_INIT: u8 = 0x02;
+/// `P4/5` view modes (`ModelConfig::flight_view_mode`).
+pub const FLIGHT_VIEW_MODE_FLIGHT: u8 = 0;
+pub const FLIGHT_VIEW_MODE_MODEL: u8 = 1;
+
 /// Complete profile for an individual aircraft/model (SCHEMA_VERSION = 3, exactly 760 bytes).
 /// Fits cleanly inside `MODEL_SLOT_SIZE` (`768 B` = `8 B` header + `760 B` payload) with
 /// natural alignment and a 68-byte `_reserved` tail for v1.x extensions.
@@ -829,7 +875,12 @@ pub struct ModelConfig {
     pub crsf_rx_num: u8,     // 0..=63: CRSF / ExpressLRS Model Match ID (Receiver Number)
     pub failsafe_flags: u8,  // bit 0: per-channel failsafe table explicitly initialized (offset 659)
     pub failsafe_channels: [u16; NUM_FAILSAFE_CHANNELS], // 660..692: 0=Hold, 0xFFFF=NoPulse, 850..=2150=µs
-    pub _reserved: [u8; 68],
+    pub telem_slots_ext: [u8; 4],                        // 692..696: Extended custom telemetry slots 5..8
+    pub telem_layout: u8,                                // 696: 0=4-Tile/Diag, 1=6-Tile (2x3), 2=8-Tile (2x4)
+    pub telem_flags: u8,                                 // 697: bit0=ext slots init, bit1=flight view slots init
+    pub flight_view_mode: u8,                            // 698: 0=Flight View (large font), 1=Classic Model Info
+    pub flight_view_slots: [u8; 2],                      // 699..701: Customizable P4/5 hero tiles (default [T1, RX BAT])
+    pub _reserved: [u8; 59],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -935,7 +986,101 @@ impl ModelConfig {
             crsf_rx_num: (idx as u8) & 0x3F,
             failsafe_flags: 0,
             failsafe_channels: [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS],
-            _reserved: [0; 68],
+            telem_slots_ext: [TELEM_SENSOR_OFF; 4],
+            telem_layout: TELEM_LAYOUT_4,
+            telem_flags: TELEM_FLAG_EXT_INIT | TELEM_FLAG_FV_INIT,
+            flight_view_mode: FLIGHT_VIEW_MODE_FLIGHT,
+            flight_view_slots: [11, 0], // Timer 1 + RX Battery
+            _reserved: [0; 59],
+        }
+    }
+
+    /// Ensure extended telemetry slots (5..8) are initialized to `OFF` for models upgraded from v1.0.0.
+    pub fn ensure_ext_telem_init(&mut self) {
+        if (self.telem_flags & TELEM_FLAG_EXT_INIT) == 0 {
+            self.telem_slots_ext = [TELEM_SENSOR_OFF; 4];
+            self.telem_flags |= TELEM_FLAG_EXT_INIT;
+        }
+    }
+
+    /// Ensure P4/5 Flight View hero slots are initialized to `[TIMER 1, RX BAT]` for models upgraded from v1.0.0.
+    pub fn ensure_flight_view_init(&mut self) {
+        if (self.telem_flags & TELEM_FLAG_FV_INIT) == 0 {
+            self.flight_view_slots = [11, 0];
+            self.telem_flags |= TELEM_FLAG_FV_INIT;
+        }
+    }
+
+    /// Return the number of active custom telemetry tiles on P5 (`4`, `6`, or `8`).
+    #[inline(always)]
+    pub const fn telem_slot_count(&self) -> usize {
+        match self.telem_layout {
+            TELEM_LAYOUT_6 => 6,
+            TELEM_LAYOUT_8 => 8,
+            _ => 4,
+        }
+    }
+
+    /// Return whether P5 renders custom telemetry tiles (vs. default link diagnostics).
+    #[inline(always)]
+    pub fn is_custom_telem_active(&self) -> bool {
+        self.telem_layout != TELEM_LAYOUT_4 || self.telem_slots != [0, 1, 2, 3]
+    }
+
+    /// Read effective telemetry sensor ID for custom tile index `0..8`.
+    #[inline(always)]
+    pub const fn effective_telem_slot(&self, idx: usize) -> u8 {
+        match idx {
+            0..=3 => self.telem_slots[idx],
+            4..=7 => {
+                if (self.telem_flags & TELEM_FLAG_EXT_INIT) == 0 {
+                    TELEM_SENSOR_OFF
+                } else {
+                    self.telem_slots_ext[idx - 4]
+                }
+            }
+            _ => TELEM_SENSOR_OFF,
+        }
+    }
+
+    /// Set telemetry sensor ID for custom tile index `0..8`.
+    #[inline]
+    pub fn set_telem_slot(&mut self, idx: usize, sensor_id: u8) {
+        let val = if sensor_id <= MAX_TELEM_SENSOR_ID {
+            sensor_id
+        } else {
+            TELEM_SENSOR_OFF
+        };
+        match idx {
+            0..=3 => self.telem_slots[idx] = val,
+            4..=7 => {
+                self.ensure_ext_telem_init();
+                self.telem_slots_ext[idx - 4] = val;
+            }
+            _ => {}
+        }
+    }
+
+    /// Read effective `[left, right]` sensor IDs for the P4/5 large-font Flight View.
+    #[inline(always)]
+    pub const fn effective_flight_view_slots(&self) -> [u8; 2] {
+        if (self.telem_flags & TELEM_FLAG_FV_INIT) == 0 {
+            [11, 0]
+        } else {
+            self.flight_view_slots
+        }
+    }
+
+    /// Set P4/5 Flight View hero slot (`0` = left, `1` = right).
+    #[inline]
+    pub fn set_flight_view_slot(&mut self, idx: usize, sensor_id: u8) {
+        if idx < 2 {
+            self.ensure_flight_view_init();
+            self.flight_view_slots[idx] = if sensor_id <= MAX_TELEM_SENSOR_ID {
+                sensor_id
+            } else {
+                TELEM_SENSOR_OFF
+            };
         }
     }
 
@@ -1772,6 +1917,9 @@ impl RadioStorage {
         if self.radio.beep_volume > 10 {
             self.radio.beep_volume = 0; // Default 50% beep volume
         }
+        if self.radio.startup_page > 4 {
+            self.radio.startup_page = 0; // Default P1 Gimbals
+        }
 
         for stick in self.radio.sticks.iter_mut() {
             if stick.min >= stick.center
@@ -1810,8 +1958,28 @@ impl RadioStorage {
 
         let m = &mut self.active_model;
         for slot in m.telem_slots.iter_mut() {
-            if *slot > 28 {
-                *slot = 22; // OFF
+            if *slot > MAX_TELEM_SENSOR_ID {
+                *slot = TELEM_SENSOR_OFF;
+            }
+        }
+        if (m.telem_flags & TELEM_FLAG_EXT_INIT) != 0 {
+            for slot in m.telem_slots_ext.iter_mut() {
+                if *slot > MAX_TELEM_SENSOR_ID {
+                    *slot = TELEM_SENSOR_OFF;
+                }
+            }
+        }
+        if m.telem_layout > TELEM_LAYOUT_8 {
+            m.telem_layout = TELEM_LAYOUT_4;
+        }
+        if m.flight_view_mode > FLIGHT_VIEW_MODE_MODEL {
+            m.flight_view_mode = FLIGHT_VIEW_MODE_FLIGHT;
+        }
+        if (m.telem_flags & TELEM_FLAG_FV_INIT) != 0 {
+            for slot in m.flight_view_slots.iter_mut() {
+                if *slot > MAX_TELEM_SENSOR_ID {
+                    *slot = TELEM_SENSOR_OFF;
+                }
             }
         }
         if m.telem_reset_src > 44 {
@@ -2299,7 +2467,12 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
     dst.crsf_rx_num = 0;
     dst.failsafe_flags = 0;
     dst.failsafe_channels = [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS];
-    dst._reserved = [0u8; 68];
+    dst.telem_slots_ext = [TELEM_SENSOR_OFF; 4];
+    dst.telem_layout = TELEM_LAYOUT_4;
+    dst.telem_flags = TELEM_FLAG_EXT_INIT | TELEM_FLAG_FV_INIT;
+    dst.flight_view_mode = FLIGHT_VIEW_MODE_FLIGHT;
+    dst.flight_view_slots = [11, 0];
+    dst._reserved = [0u8; 59];
     dst
 }
 
@@ -2853,9 +3026,22 @@ mod tests {
     #[test]
     fn test_telem_slots_sanitize() {
         let mut storage = RadioStorage::default_factory();
-        storage.active_model.telem_slots = [0, 23, 28, 29];
+        storage.active_model.telem_slots = [0, 23, 31, 32];
+        storage.active_model.telem_slots_ext = [29, 30, 31, 99];
+        storage.active_model.telem_layout = 9;
+        storage.active_model.flight_view_mode = 7;
+        storage.active_model.flight_view_slots = [11, 55];
+        storage.radio.startup_page = 12;
         storage.sanitize();
-        assert_eq!(storage.active_model.telem_slots, [0, 23, 28, 22]);
+        assert_eq!(storage.active_model.telem_slots, [0, 23, 31, 22]);
+        assert_eq!(storage.active_model.telem_slots_ext, [29, 30, 31, 22]);
+        assert_eq!(storage.active_model.telem_layout, TELEM_LAYOUT_4);
+        assert_eq!(
+            storage.active_model.flight_view_mode,
+            FLIGHT_VIEW_MODE_FLIGHT
+        );
+        assert_eq!(storage.active_model.flight_view_slots, [11, 22]);
+        assert_eq!(storage.radio.startup_page, 0);
     }
 
     #[test]
@@ -3239,7 +3425,11 @@ mod tests {
         assert_eq!(migrated.crsf_rx_num, 0);
         assert_eq!(migrated.failsafe_flags, 0);
         assert_eq!(migrated.failsafe_channels, [FAILSAFE_CH_HOLD; NUM_FAILSAFE_CHANNELS]);
-        assert_eq!(migrated._reserved, [0u8; 68]);
+        assert_eq!(migrated.telem_slots_ext, [TELEM_SENSOR_OFF; 4]);
+        assert_eq!(migrated.telem_layout, TELEM_LAYOUT_4);
+        assert_eq!(migrated.flight_view_mode, FLIGHT_VIEW_MODE_FLIGHT);
+        assert_eq!(migrated.flight_view_slots, [11, 0]);
+        assert_eq!(migrated._reserved, [0u8; 59]);
     }
 
     #[test]

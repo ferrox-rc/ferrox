@@ -360,6 +360,38 @@ impl St7567 {
         }
     }
 
+    /// Render a 2x-scaled 8x12 bold character (derived from `FONT_4X6_DATA` with zero extra ROM).
+    /// If `invert` is true, lit glyph pixels are cleared (useful over solid inverted bars).
+    #[inline(never)]
+    pub fn draw_char_8x12(&mut self, x: i32, y: i32, c: u8, invert: bool) {
+        if !(0x20..=0x7E).contains(&c) {
+            return;
+        }
+        let glyph = &crate::display::fonts::FONT_4X6_DATA[(c - 0x20) as usize];
+        let pixel_on = !invert;
+        for (col, &col_bits) in glyph.iter().enumerate() {
+            let px = x + (col as i32) * 2;
+            for row in 0..6i32 {
+                if (col_bits & (1 << row)) != 0 {
+                    let py = y + row * 2;
+                    self.set_pixel(px, py, pixel_on);
+                    self.set_pixel(px + 1, py, pixel_on);
+                    self.set_pixel(px, py + 1, pixel_on);
+                    self.set_pixel(px + 1, py + 1, pixel_on);
+                }
+            }
+        }
+    }
+
+    /// Render a 2x-scaled 8x12 bold ASCII string starting at top-left (x, y).
+    #[inline(never)]
+    pub fn draw_str_8x12(&mut self, mut x: i32, y: i32, text: &str, invert: bool) {
+        for &byte in text.as_bytes() {
+            self.draw_char_8x12(x, y, byte, invert);
+            x += 8;
+        }
+    }
+
     #[cfg(test)]
     pub fn framebuffer(&self) -> &[u8; BUFFER_SIZE] {
         &self.framebuffer

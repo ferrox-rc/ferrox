@@ -202,6 +202,11 @@ pub fn update_radio_setup(
                 storage.radio.toggle_unit_system();
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::StartupPage => {
+                buzzer.click();
+                storage.radio.cycle_startup_page();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::InputSetupSubmenu => {
                 buzzer.click();
                 ctrl.state = MenuState::InputSetup;
@@ -383,6 +388,15 @@ fn render_radio_setup_item(
                 "METRIC"
             };
             widgets::draw_list_row_right(lcd, slot, is_sel, "Units:", Some(u_str));
+        }
+        RadioSetupItem::StartupPage => {
+            widgets::draw_list_row_right(
+                lcd,
+                slot,
+                is_sel,
+                "Start Pg:",
+                Some(storage.radio.startup_page_label()),
+            );
         }
         RadioSetupItem::InputSetupSubmenu => {
             widgets::draw_list_row_right(lcd, slot, is_sel, "Input Modes", Some(">"));
@@ -797,17 +811,18 @@ pub fn update_input_setup(
     widgets::draw_footer(lcd, footer);
 }
 
-pub const TELEM_SENSOR_NAMES: [&str; 29] = [
+pub const TELEM_SENSOR_NAMES: [&str; 32] = [
     "RX BAT", "LQ/RSSI", "TX BAT", "CURRENT", "CAP mAh", "TX PWR", "SNR", "PKT RATE", "ANTENNA",
-    "PKTS TX", "PKTS RX", "TIMER", "VSPD", "ALT", "CELLS", "RPM", "TEMP", "GSPD", "SATS", "HDG",
-    "PITCH", "ROLL", "OFF", "1RSS dBm", "2RSS dBm", "GALT", "TRSS dBm", "TQLY", "TSNR",
+    "PKTS TX", "PKTS RX", "TIMER 1", "VSPD", "ALT", "CELLS", "RPM", "TEMP", "GSPD", "SATS", "HDG",
+    "PITCH", "ROLL", "OFF", "1RSS dBm", "2RSS dBm", "GALT", "TRSS dBm", "TQLY", "TSNR", "TIMER 2",
+    "TIMER 3", "TIMER 4",
 ];
 
 /// Return `true` if telemetry sensor index `sensor_id` is applicable for `proto`.
 pub const fn is_sensor_supported_for_protocol(sensor_id: u8, proto: RfProtocol) -> bool {
     match sensor_id {
-        // Universal core sensors (RX BAT, LQ/RSSI, TX BAT, TIMER, VSPD, ALT, RPM, TEMP, OFF)
-        0 | 1 | 2 | 11 | 12 | 13 | 15 | 16 | 22 => true,
+        // Universal core sensors (RX BAT, LQ/RSSI, TX BAT, TIMERS 1..4, VSPD, ALT, RPM, TEMP, OFF)
+        0 | 1 | 2 | 11 | 12 | 13 | 15 | 16 | 22 | 29 | 30 | 31 => true,
         // Current, Capacity, Cells, GPS sensors (CRSF, MPM, CC2500, AFHDS2A)
         3 | 4 | 14 | 17 | 18 | 25 => !matches!(proto, RfProtocol::Dsm),
         // Heading (CRSF, MPM, CC2500)
@@ -862,7 +877,47 @@ pub fn next_sensor_for_protocol(current: u8, proto: RfProtocol) -> u8 {
     22 // OFF fallback
 }
 
+/// Step backward to the previous sensor ID supported by `proto`.
+pub fn prev_sensor_for_protocol(current: u8, proto: RfProtocol) -> u8 {
+    let count = TELEM_SENSOR_NAMES.len() as u8;
+    let mut prev = if current == 0 { count - 1 } else { current - 1 };
+    for _ in 0..count {
+        if is_sensor_supported_for_protocol(prev, proto) {
+            return prev;
+        }
+        prev = if prev == 0 { count - 1 } else { prev - 1 };
+    }
+    22 // OFF fallback
+}
+
 pub const SLOT_NAMES: [&str; 4] = ["Top-L:", "Top-R:", "Btm-L:", "Btm-R:"];
+pub const SLOT_NAMES_EXT: [&str; 8] = [
+    "Slot 1:", "Slot 2:", "Slot 3:", "Slot 4:", "Slot 5:", "Slot 6:", "Slot 7:", "Slot 8:",
+];
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum TelemSetupRow {
+    Layout,
+    Slot(u8),
+    FlightViewMode,
+    FlightViewSlot(u8),
+    ResetSw,
+    ResetAction,
+    RssiLow,
+    RssiCrit,
+}
+
+fn format_bracketed_str<'a>(s: &'a str, bracketed: bool, buf: &'a mut [u8; 14]) -> &'a str {
+    if !bracketed {
+        return s;
+    }
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(buf.len() - 2);
+    buf[0] = b'[';
+    buf[1..1 + len].copy_from_slice(&bytes[..len]);
+    buf[1 + len] = b']';
+    ascii_as_str(&buf[..len + 2])
+}
 
 #[inline(never)]
 pub fn update_telem_setup(
@@ -872,6 +927,40 @@ pub fn update_telem_setup(
     storage: &mut RadioStorage,
     buzzer: &mut Buzzer,
 ) {
+    let proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
+    let slot_count = storage.active_model.telem_slot_count();
+    let is_flight_view =
+        storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT;
+
+    let mut rows = [TelemSetupRow::Layout; 16];
+    let mut row_count = 0usize;
+    {
+        let mut push = |r: TelemSetupRow| {
+            rows[row_count] = r;
+            row_count += 1;
+        };
+        push(TelemSetupRow::Layout);
+        for i in 0..slot_count {
+            push(TelemSetupRow::Slot(i as u8));
+        }
+        push(TelemSetupRow::FlightViewMode);
+        if is_flight_view {
+            push(TelemSetupRow::FlightViewSlot(0));
+            push(TelemSetupRow::FlightViewSlot(1));
+        }
+        push(TelemSetupRow::ResetSw);
+        push(TelemSetupRow::ResetAction);
+        push(TelemSetupRow::RssiLow);
+        push(TelemSetupRow::RssiCrit);
+    }
+
+    if ctrl.selected_item >= row_count {
+        ctrl.selected_item = row_count.saturating_sub(1);
+    }
+    if ctrl.scroll_offset > ctrl.selected_item {
+        ctrl.scroll_offset = ctrl.selected_item;
+    }
+
     if keys.cancel {
         if ctrl.editing {
             ctrl.editing = false;
@@ -879,80 +968,167 @@ pub fn update_telem_setup(
             buzzer.click();
         } else {
             ctrl.state = MenuState::ModelSetup;
-            ctrl.selected_item = 7;
-            ctrl.scroll_offset = 4;
+            ctrl.selected_item = 6;
+            ctrl.scroll_offset = 3;
             buzzer.click();
             return;
         }
     }
 
-    const ITEM_COUNT: usize = 8;
-    let proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
+    let cur_row = rows[ctrl.selected_item];
 
     if !ctrl.editing {
         widgets::navigate_4slot_list(
             &mut ctrl.selected_item,
             &mut ctrl.scroll_offset,
-            ITEM_COUNT,
+            row_count,
             keys.up,
             keys.down,
             buzzer,
         );
 
         if keys.ok {
-            let idx = ctrl.selected_item;
-            if idx < 4 {
-                buzzer.click();
-                let current = storage.active_model.telem_slots[idx];
-                storage.active_model.telem_slots[idx] = next_sensor_for_protocol(current, proto);
-                storage::save_active_model(storage);
-            } else if idx == 4 || idx == 6 || idx == 7 {
-                ctrl.editing = true;
-                buzzer.click();
-            } else if idx == 5 {
-                ctrl.request_telem_reset = true;
-                buzzer.play_tone(2400, 100);
+            match cur_row {
+                TelemSetupRow::Layout => {
+                    buzzer.click();
+                    storage.active_model.ensure_ext_telem_init();
+                    storage.active_model.telem_layout =
+                        (storage.active_model.telem_layout + 1) % 3;
+                    storage::save_active_model(storage);
+                }
+                TelemSetupRow::FlightViewMode => {
+                    buzzer.click();
+                    storage.active_model.ensure_flight_view_init();
+                    storage.active_model.flight_view_mode =
+                        if storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT
+                        {
+                            storage::FLIGHT_VIEW_MODE_MODEL
+                        } else {
+                            storage::FLIGHT_VIEW_MODE_FLIGHT
+                        };
+                    storage::save_active_model(storage);
+                }
+                TelemSetupRow::Slot(_)
+                | TelemSetupRow::FlightViewSlot(_)
+                | TelemSetupRow::ResetSw
+                | TelemSetupRow::RssiLow
+                | TelemSetupRow::RssiCrit => {
+                    ctrl.editing = true;
+                    buzzer.click();
+                }
+                TelemSetupRow::ResetAction => {
+                    ctrl.request_telem_reset = true;
+                    buzzer.play_tone(2400, 100);
+                }
             }
         }
-    } else if ctrl.selected_item == 4 {
-        let cur = storage.active_model.telem_reset_src;
-        if let Some(sw) = keys.sw_change {
-            storage.active_model.telem_reset_src = sw;
-            buzzer.play_tone(2400, 40);
-        } else if keys.up {
-            storage.active_model.telem_reset_src =
-                storage.next_available_switch_cond(cur, SWITCH_COND_NAMES.len());
-            buzzer.play_tone(2200, 20);
-        } else if keys.down {
-            storage.active_model.telem_reset_src =
-                storage.prev_available_switch_cond(cur, SWITCH_COND_NAMES.len());
-            buzzer.play_tone(2200, 20);
-        }
-        if keys.ok {
-            ctrl.editing = false;
-            storage::save_active_model(storage);
-            buzzer.click();
-        }
-    } else if ctrl.selected_item == 6 || ctrl.selected_item == 7 {
-        let val = if ctrl.selected_item == 6 {
-            &mut storage.active_model.rssi_warn_low
-        } else {
-            &mut storage.active_model.rssi_warn_crit
-        };
-        if keys.up {
-            *val = (*val + 1).min(99);
-            buzzer.play_tone(2200, 20);
-        } else if keys.down {
-            *val = val.saturating_sub(1);
-            buzzer.play_tone(2200, 20);
-        }
-        if keys.ok {
-            ctrl.editing = false;
-            storage::save_active_model(storage);
-            buzzer.click();
-        }
     } else {
-        ctrl.editing = false;
+        match cur_row {
+            TelemSetupRow::Slot(idx) => {
+                let cur = storage.active_model.effective_telem_slot(idx as usize);
+                if keys.up {
+                    let next = next_sensor_for_protocol(cur, proto);
+                    storage.active_model.set_telem_slot(idx as usize, next);
+                    buzzer.play_tone(2200, 20);
+                } else if keys.down {
+                    let prev = prev_sensor_for_protocol(cur, proto);
+                    storage.active_model.set_telem_slot(idx as usize, prev);
+                    buzzer.play_tone(2200, 20);
+                }
+                if keys.ok {
+                    ctrl.editing = false;
+                    storage::save_active_model(storage);
+                    buzzer.click();
+                }
+            }
+            TelemSetupRow::FlightViewSlot(idx) => {
+                let cur = storage.active_model.effective_flight_view_slots()[idx as usize];
+                if keys.up {
+                    let next = next_sensor_for_protocol(cur, proto);
+                    storage.active_model.set_flight_view_slot(idx as usize, next);
+                    buzzer.play_tone(2200, 20);
+                } else if keys.down {
+                    let prev = prev_sensor_for_protocol(cur, proto);
+                    storage.active_model.set_flight_view_slot(idx as usize, prev);
+                    buzzer.play_tone(2200, 20);
+                }
+                if keys.ok {
+                    ctrl.editing = false;
+                    storage::save_active_model(storage);
+                    buzzer.click();
+                }
+            }
+            TelemSetupRow::ResetSw => {
+                let cur = storage.active_model.telem_reset_src;
+                if let Some(sw) = keys.sw_change {
+                    storage.active_model.telem_reset_src = sw;
+                    buzzer.play_tone(2400, 40);
+                } else if keys.up {
+                    storage.active_model.telem_reset_src =
+                        storage.next_available_switch_cond(cur, SWITCH_COND_NAMES.len());
+                    buzzer.play_tone(2200, 20);
+                } else if keys.down {
+                    storage.active_model.telem_reset_src =
+                        storage.prev_available_switch_cond(cur, SWITCH_COND_NAMES.len());
+                    buzzer.play_tone(2200, 20);
+                }
+                if keys.ok {
+                    ctrl.editing = false;
+                    storage::save_active_model(storage);
+                    buzzer.click();
+                }
+            }
+            TelemSetupRow::RssiLow | TelemSetupRow::RssiCrit => {
+                let val = if cur_row == TelemSetupRow::RssiLow {
+                    &mut storage.active_model.rssi_warn_low
+                } else {
+                    &mut storage.active_model.rssi_warn_crit
+                };
+                if keys.up {
+                    *val = (*val + 1).min(99);
+                    buzzer.play_tone(2200, 20);
+                } else if keys.down {
+                    *val = val.saturating_sub(1);
+                    buzzer.play_tone(2200, 20);
+                }
+                if keys.ok {
+                    ctrl.editing = false;
+                    storage::save_active_model(storage);
+                    buzzer.click();
+                }
+            }
+            _ => {
+                ctrl.editing = false;
+            }
+        }
+    }
+
+    // Recompute row list after potential Layout / FlightViewMode toggle
+    let slot_count = storage.active_model.telem_slot_count();
+    let is_flight_view =
+        storage.active_model.flight_view_mode == storage::FLIGHT_VIEW_MODE_FLIGHT;
+    row_count = 0;
+    {
+        let mut push = |r: TelemSetupRow| {
+            rows[row_count] = r;
+            row_count += 1;
+        };
+        push(TelemSetupRow::Layout);
+        for i in 0..slot_count {
+            push(TelemSetupRow::Slot(i as u8));
+        }
+        push(TelemSetupRow::FlightViewMode);
+        if is_flight_view {
+            push(TelemSetupRow::FlightViewSlot(0));
+            push(TelemSetupRow::FlightViewSlot(1));
+        }
+        push(TelemSetupRow::ResetSw);
+        push(TelemSetupRow::ResetAction);
+        push(TelemSetupRow::RssiLow);
+        push(TelemSetupRow::RssiCrit);
+    }
+    if ctrl.selected_item >= row_count {
+        ctrl.selected_item = row_count.saturating_sub(1);
     }
 
     widgets::draw_header(lcd, "TELEM DASH SETUP");
@@ -962,36 +1138,58 @@ pub fn update_telem_setup(
 
     for slot in 0..4 {
         let idx = ctrl.scroll_offset + slot;
-        if idx >= ITEM_COUNT {
+        if idx >= row_count {
             break;
         }
         let is_sel = idx == ctrl.selected_item;
         let is_ed = ctrl.editing && is_sel;
-        match idx {
-            0..=3 => {
-                let sensor_id = storage.active_model.telem_slots[idx];
-                widgets::draw_list_row_right(
-                    lcd,
-                    slot,
-                    is_sel,
-                    SLOT_NAMES[idx],
-                    Some(sensor_label_for_protocol(sensor_id, proto)),
-                );
+        let mut s_buf = [0u8; 14];
+        match rows[idx] {
+            TelemSetupRow::Layout => {
+                let val_str = match storage.active_model.telem_layout {
+                    storage::TELEM_LAYOUT_6 => "6-TILE",
+                    storage::TELEM_LAYOUT_8 => "8-TILE",
+                    _ => "4-TILE",
+                };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "P5 Layout:", Some(val_str));
             }
-            4 => {
+            TelemSetupRow::Slot(i) => {
+                let sensor_id = storage.active_model.effective_telem_slot(i as usize);
+                let label = if slot_count == 4 {
+                    SLOT_NAMES[i as usize]
+                } else {
+                    SLOT_NAMES_EXT[i as usize]
+                };
+                let raw_val = sensor_label_for_protocol(sensor_id, proto);
+                let val_str = format_bracketed_str(raw_val, is_ed, &mut s_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, label, Some(val_str));
+            }
+            TelemSetupRow::FlightViewMode => {
+                let val_str = if is_flight_view { "FLIGHT" } else { "MODEL" };
+                widgets::draw_list_row_right(lcd, slot, is_sel, "P4 View:", Some(val_str));
+            }
+            TelemSetupRow::FlightViewSlot(i) => {
+                let sensor_id = storage.active_model.effective_flight_view_slots()[i as usize];
+                let label = if i == 0 { "P4 Left:" } else { "P4 Rght:" };
+                let raw_val = sensor_label_for_protocol(sensor_id, proto);
+                let val_str = format_bracketed_str(raw_val, is_ed, &mut s_buf);
+                widgets::draw_list_row_right(lcd, slot, is_sel, label, Some(val_str));
+            }
+            TelemSetupRow::ResetSw => {
                 let sw = storage.active_model.telem_reset_src as usize;
-                let val_str = if sw == 0 || sw >= SWITCH_COND_NAMES.len() {
+                let raw_val = if sw == 0 || sw >= SWITCH_COND_NAMES.len() {
                     "NONE"
                 } else {
                     SWITCH_COND_NAMES[sw]
                 };
+                let val_str = format_bracketed_str(raw_val, is_ed, &mut s_buf);
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Reset Sw:", Some(val_str));
             }
-            5 => {
+            TelemSetupRow::ResetAction => {
                 widgets::draw_list_row_right(lcd, slot, is_sel, "Action:", Some("[Reset]"));
             }
-            6 | 7 => {
-                let (label, raw, eff) = if idx == 6 {
+            TelemSetupRow::RssiLow | TelemSetupRow::RssiCrit => {
+                let (label, raw, eff) = if rows[idx] == TelemSetupRow::RssiLow {
                     (
                         if is_crsf { "LQ Low:" } else { "RSSI Low:" },
                         storage.active_model.rssi_warn_low,
@@ -1027,7 +1225,6 @@ pub fn update_telem_setup(
                 let val_str = core::str::from_utf8(&buf[..pos]).unwrap_or("AUTO");
                 widgets::draw_list_row_right(lcd, slot, is_sel, label, Some(val_str));
             }
-            _ => {}
         }
     }
 

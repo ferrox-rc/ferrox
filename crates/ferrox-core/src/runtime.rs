@@ -1096,6 +1096,9 @@ impl BackgroundIdleManager {
                     self.board_idle.clear_menu_open_state();
                 }
             } else {
+                if self.ok_hold_ms > 0 && self.ok_hold_ms < 500 && dashboard.page == 4 {
+                    dashboard.cycle_telem_view_mode(buzzer);
+                }
                 #[cfg(any(feature = "soaring", test))]
                 if self.ok_hold_ms > 0
                     && self.ok_hold_ms < 500
@@ -1114,6 +1117,7 @@ impl BackgroundIdleManager {
         let active_idx = storage.radio.active_model;
         let model = storage.active_model();
         let timer_configs = model.all_timer_configs();
+        let active_proto = ActiveBoard::resolve_protocol(model.rf_protocol);
 
         let model_changed = self.prev_timer_model != active_idx;
         if flight.just_telem_reset {
@@ -1121,6 +1125,8 @@ impl BackgroundIdleManager {
             if !menu_active && !model_changed {
                 buzzer.play_tone(2400, 100);
             }
+        } else {
+            dashboard.update_telem_minmax(active_proto, &flight.telem, flight.state.battery_mv);
         }
 
         if model_changed {
@@ -1382,8 +1388,10 @@ impl BackgroundIdleManager {
                 trims,
                 &flight.rf_chs,
                 rf_ok,
+                flight.is_armed,
                 flight.is_binding,
                 &flight.telem,
+                &self.timers,
                 #[cfg(any(feature = "soaring", test))]
                 &self.f5j,
                 timer_str,
@@ -1739,6 +1747,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     let mut pipeline = FlightPipeline::new(storage, &init_state);
     let mut idle_manager = BackgroundIdleManager::new(&init_state, bind_on_boot);
     let mut dashboard = DashboardController::new();
+    dashboard.apply_startup_page(storage);
     let mut last_tick_ms: u32 = 0;
 
     // Main event loop: decoupled into high-rate flight pipeline and 30 Hz background idle tasks

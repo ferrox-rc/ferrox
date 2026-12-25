@@ -198,6 +198,7 @@ pub enum RadioSetupItem {
     VoiceInterval,
     VoiceLang,
     Units,
+    StartupPage,
     SwitchBeep,
     BacklightTimeout,
     BacklightBrightness,

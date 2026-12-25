@@ -88,6 +88,7 @@ impl BoardProfile for I6sSpec {
         RadioSetupItem::GimbalType,
         RadioSetupItem::SwitchBeep,
         RadioSetupItem::Units,
+        RadioSetupItem::StartupPage,
         RadioSetupItem::InputSetupSubmenu,
     ];
 

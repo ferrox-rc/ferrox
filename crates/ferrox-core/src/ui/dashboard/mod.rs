@@ -4,9 +4,10 @@
 //! - Page 0 (P1/5): Primary Gimbals, Trims, Switches, Pots
 //! - Page 1 (P2/5): 18-Channel Dual-Column Live Monitor
 //! - Page 2 (P3/5): 18-Channel Dual-Column Live Monitor cont.
-//! - Page 3 (P4/5): Model Dashboard, Type, RX ID, Throttle Curve
-//! - Page 4 (P5/5): Telemetry & RF Diagnostics (CRSF Link Diag / AFHDS 2A)
+//! - Page 3 (P4/5): Customizable Flight View / Model Dashboard
+//! - Page 4 (P5/5): Telemetry & RF Diagnostics (4/6/8-Tile Custom + Session Min/Max)
 
+pub mod minmax;
 pub mod pages;
 pub mod status_bar;
 
@@ -16,7 +17,9 @@ use crate::display::St7567;
 use crate::input::InputState;
 use crate::rf::afhds2a::TelemetryData;
 use crate::storage::RadioStorage;
+use crate::timer::TimerBank;
 use crate::trim::TrimController;
+use minmax::{SessionMinMax, TelemViewMode, SEEN_RSSI, SEEN_RX_VBAT};
 
 pub struct DashboardController {
     pub page: usize,
@@ -26,6 +29,8 @@ pub struct DashboardController {
     pub min_rssi: u8,
     pub min_rx_v_mv: u16,
     pub telem_seen: bool,
+    pub telem_minmax: SessionMinMax,
+    pub telem_view_mode: TelemViewMode,
     pub max_pages: usize,
     #[cfg(feature = "multiswitch")]
     pub multiswitch_states: [u8; crate::multiswitch::MAX_PAGES],
@@ -49,6 +54,8 @@ impl DashboardController {
             min_rssi: 100,
             min_rx_v_mv: 0xFFFF,
             telem_seen: false,
+            telem_minmax: SessionMinMax::new(),
+            telem_view_mode: TelemViewMode::Live,
             max_pages: 5,
             #[cfg(feature = "multiswitch")]
             multiswitch_states: [0; crate::multiswitch::MAX_PAGES],
@@ -62,7 +69,39 @@ impl DashboardController {
         self.min_rssi = 100;
         self.min_rx_v_mv = 0xFFFF;
         self.telem_seen = false;
+        self.telem_minmax.reset();
+        self.telem_view_mode = TelemViewMode::Live;
         self.rssi_alarm_timer = 0;
+    }
+
+    /// Apply the user-configured default startup page from `RadioConfig`.
+    pub fn apply_startup_page(&mut self, storage: &RadioStorage) {
+        self.configure_pages(storage);
+        let desired = storage.radio.startup_page() as usize;
+        self.page = desired.min(self.max_pages.saturating_sub(1));
+    }
+
+    /// Cycle P5 telemetry view mode: `Live -> Min -> Max -> Live`.
+    pub fn cycle_telem_view_mode(&mut self, buzzer: &mut Buzzer) {
+        self.telem_view_mode = self.telem_view_mode.next();
+        buzzer.click();
+    }
+
+    /// Sample live telemetry into the session min/max tracker regardless of active page.
+    pub fn update_telem_minmax(
+        &mut self,
+        proto: crate::board::RfProtocol,
+        telem: &TelemetryData,
+        battery_mv: u16,
+    ) {
+        self.telem_minmax.update(proto, telem, battery_mv);
+        if self.telem_minmax.has(SEEN_RSSI) {
+            self.telem_seen = true;
+            self.min_rssi = self.telem_minmax.min_rssi;
+        }
+        if self.telem_minmax.has(SEEN_RX_VBAT) {
+            self.min_rx_v_mv = self.telem_minmax.min_rx_vbat_mv;
+        }
     }
 
     /// Dedicated blind-tappable Touch Trim page index (active only on `HAS_TOUCH` boards).
@@ -219,8 +258,10 @@ impl DashboardController {
         trims: &TrimController,
         rf_chs: &[u16; crate::mixer::NUM_CHANNELS],
         rf_ok: bool,
+        is_armed: bool,
         is_binding: bool,
         telem: &TelemetryData,
+        timers: &TimerBank,
         #[cfg(any(feature = "soaring", test))] f5j: &crate::soaring::f5j::F5jEngine,
         timer_str: Option<&str>,
         timer_expired: bool,
@@ -277,7 +318,19 @@ impl DashboardController {
             ),
             1 => pages::channels::render(lcd, rf_chs, is_binding, 0),
             2 => pages::channels::render(lcd, rf_chs, is_binding, 1),
-            3 => pages::model::render(lcd, storage, telem, is_binding, now_ms),
+            3 => pages::model::render(
+                lcd,
+                state,
+                storage,
+                trims,
+                telem,
+                timers,
+                &self.telem_minmax,
+                is_armed,
+                is_binding,
+                blink_on,
+                now_ms,
+            ),
             4 => {
                 let proto =
                     crate::board::ActiveBoard::resolve_protocol(storage.active_model().rf_protocol);
@@ -288,11 +341,10 @@ impl DashboardController {
                     is_crsf,
                     telem,
                     state.battery_mv,
-                    self.min_rssi,
-                    self.min_rx_v_mv,
-                    self.telem_seen,
+                    timers,
+                    &self.telem_minmax,
+                    self.telem_view_mode,
                     is_binding,
-                    timer_str,
                     now_ms,
                 );
             }
@@ -348,8 +400,11 @@ mod tests {
         let mut lcd = St7567::new();
         let mut storage = RadioStorage::default_factory();
         let telem = TelemetryData::default();
+        let mut timers = TimerBank::new();
+        let minmax = SessionMinMax::new();
 
-        storage.active_model.telem_slots = [4, 5, 6, 11]; // Custom slots: CAPACITY, TX POWER, SNR, TIMER
+        storage.active_model.telem_slots = [4, 5, 6, 11]; // Custom slots: CAPACITY, TX POWER, SNR, TIMER 1
+        timers.timers[0].remaining_secs = 332;
 
         pages::telemetry::render(
             &mut lcd,
@@ -357,11 +412,10 @@ mod tests {
             false,
             &telem,
             4100,
-            0,
-            0,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
             false,
-            false,
-            Some("05:32"),
             10000,
         );
     }
@@ -370,6 +424,8 @@ mod tests {
     fn test_dashboard_stale_telemetry_indicator() {
         let mut lcd = St7567::new();
         let mut storage = RadioStorage::default_factory();
+        let timers = TimerBank::new();
+        let mut minmax = SessionMinMax::new();
         // Custom slots: RPM (15), TEMP (16), VSPD (12), ALT (13)
         storage.active_model.telem_slots = [15, 16, 12, 13];
 
@@ -385,22 +441,52 @@ mod tests {
             last_alt_ms: 1000,
             ..Default::default()
         };
+        minmax.update(crate::board::RfProtocol::Afhds2a, &telem, 4000);
 
         // Render at 2000ms: only 1000ms elapsed (< 2500ms) -> Live, no stale indicator
         pages::telemetry::render(
-            &mut lcd, &storage, false, &telem, 4000, 100, 4000, true, false, None, 2000,
+            &mut lcd,
+            &storage,
+            false,
+            &telem,
+            4000,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            false,
+            2000,
         );
 
         // Render at 5000ms: 4000ms elapsed (>= 2500ms) -> Stale, displays last known values with *
         pages::telemetry::render(
-            &mut lcd, &storage, false, &telem, 4000, 100, 4000, true, false, None, 5000,
+            &mut lcd,
+            &storage,
+            false,
+            &telem,
+            4000,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            false,
+            5000,
         );
     }
 
     #[test]
     fn test_model_dashboard_stale_telemetry_indicator() {
         let mut lcd = St7567::new();
-        let storage = RadioStorage::default_factory();
+        let mut storage = RadioStorage::default_factory();
+        let state = InputState {
+            gimbals: Default::default(),
+            pots: Default::default(),
+            switches: Default::default(),
+            battery_mv: 4100,
+            aux_pots: [0; 11],
+            raw: [2048; crate::adc::NUM_CHANNELS],
+        };
+        let trims = TrimController::new();
+        let timers = TimerBank::new();
+        let minmax = SessionMinMax::new();
 
         let telem = TelemetryData {
             connected: true,
@@ -410,17 +496,55 @@ mod tests {
             ..Default::default()
         };
 
-        // Render at 2000ms: 1000ms elapsed (< 2500ms) -> Live, no stale indicator
-        pages::model::render(&mut lcd, &storage, &telem, false, 2000);
+        // Flight View (default mode 0)
+        pages::model::render(
+            &mut lcd, &state, &storage, &trims, &telem, &timers, &minmax, true, false, false, 2000,
+        );
+        pages::model::render(
+            &mut lcd, &state, &storage, &trims, &telem, &timers, &minmax, false, false, true, 5000,
+        );
 
-        // Render at 5000ms: 4000ms elapsed (>= 2500ms) -> Stale, displays last known values with *
-        pages::model::render(&mut lcd, &storage, &telem, false, 5000);
+        // Classic Model Info (mode 1)
+        storage.active_model.flight_view_mode = crate::storage::FLIGHT_VIEW_MODE_MODEL;
+        pages::model::render(
+            &mut lcd, &state, &storage, &trims, &telem, &timers, &minmax, false, false, false,
+            2000,
+        );
+        pages::model::render(
+            &mut lcd, &state, &storage, &trims, &telem, &timers, &minmax, false, false, false,
+            5000,
+        );
 
         // Also test CRSF mode (rf_protocol = 1)
         let mut storage_crsf = RadioStorage::default_factory();
         storage_crsf.active_model.rf_protocol = 1;
-        pages::model::render(&mut lcd, &storage_crsf, &telem, false, 2000);
-        pages::model::render(&mut lcd, &storage_crsf, &telem, false, 5000);
+        storage_crsf.active_model.flight_view_mode = crate::storage::FLIGHT_VIEW_MODE_MODEL;
+        pages::model::render(
+            &mut lcd,
+            &state,
+            &storage_crsf,
+            &trims,
+            &telem,
+            &timers,
+            &minmax,
+            false,
+            false,
+            false,
+            2000,
+        );
+        pages::model::render(
+            &mut lcd,
+            &state,
+            &storage_crsf,
+            &trims,
+            &telem,
+            &timers,
+            &minmax,
+            false,
+            false,
+            false,
+            5000,
+        );
     }
 
     #[cfg(feature = "multiswitch")]
@@ -443,5 +567,151 @@ mod tests {
         dash.configure_pages(&storage);
         assert_eq!(dash.max_pages, base);
         assert_eq!(dash.multiswitch_slot(&storage), None);
+    }
+
+    #[test]
+    fn test_startup_page_and_telem_layouts_and_timers() {
+        let mut dash = DashboardController::new();
+        let mut storage = RadioStorage::default_factory();
+        let mut buzzer = Buzzer::new();
+
+        // Startup page selection applies P4 Flight View / P5 Telem
+        storage.radio.startup_page = 3;
+        dash.apply_startup_page(&storage);
+        assert_eq!(dash.page, 3);
+
+        storage.radio.startup_page = 4;
+        dash.apply_startup_page(&storage);
+        assert_eq!(dash.page, 4);
+
+        // Cycle Live -> Min -> Max -> Live
+        assert_eq!(dash.telem_view_mode, TelemViewMode::Live);
+        dash.cycle_telem_view_mode(&mut buzzer);
+        assert_eq!(dash.telem_view_mode, TelemViewMode::Min);
+        dash.cycle_telem_view_mode(&mut buzzer);
+        assert_eq!(dash.telem_view_mode, TelemViewMode::Max);
+        dash.reset_telemetry();
+        assert_eq!(dash.telem_view_mode, TelemViewMode::Live);
+
+        // Configure Timers 1..4 and verify format_sensor_reading outputs all 4 independently
+        let mut timers = TimerBank::new();
+        let mut t2 = crate::timer::TimerConfig::disabled();
+        t2.secs = 120;
+        t2.start_src = 3;
+        storage.active_model.set_timer_config(1, t2);
+        let mut t3 = crate::timer::TimerConfig::disabled();
+        t3.secs = 0; // count up
+        t3.start_src = 3;
+        storage.active_model.set_timer_config(2, t3);
+        let configs = storage.active_model.all_timer_configs();
+        timers.reset_all(&configs);
+        timers.timers[0].remaining_secs = 245; // 04:05
+        timers.timers[1].remaining_secs = 0;
+        timers.timers[1].elapsed_secs = 12; // +00:12 overtime
+        timers.timers[2].elapsed_secs = 75; // 01:15
+
+        let telem = TelemetryData {
+            connected: true,
+            rx_voltage_mv: 5050,
+            last_rx_voltage_ms: 1000,
+            alt_m: 140,
+            last_alt_ms: 1000,
+            rssi: 95,
+            ..Default::default()
+        };
+        let mut minmax = SessionMinMax::new();
+        minmax.update(crate::board::RfProtocol::Afhds2a, &telem, 4120);
+
+        let mut buf = [0u8; 12];
+        let r1 = pages::telemetry::format_sensor_reading(
+            11,
+            crate::board::RfProtocol::Afhds2a,
+            false,
+            &telem,
+            4120,
+            &storage,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            1500,
+            &mut buf,
+        );
+        assert_eq!(r1.label, "TIMER 1");
+        assert_eq!(r1.val, "04:05");
+        assert!(!r1.is_alert);
+
+        let r2 = pages::telemetry::format_sensor_reading(
+            29,
+            crate::board::RfProtocol::Afhds2a,
+            false,
+            &telem,
+            4120,
+            &storage,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            1500,
+            &mut buf,
+        );
+        assert_eq!(r2.label, "TIMER 2");
+        assert_eq!(r2.val, "+00:12");
+        assert!(r2.is_alert);
+
+        let r3 = pages::telemetry::format_sensor_reading(
+            30,
+            crate::board::RfProtocol::Afhds2a,
+            false,
+            &telem,
+            4120,
+            &storage,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            1500,
+            &mut buf,
+        );
+        assert_eq!(r3.label, "TIMER 3");
+        assert_eq!(r3.val, "01:15");
+
+        let r4 = pages::telemetry::format_sensor_reading(
+            31,
+            crate::board::RfProtocol::Afhds2a,
+            false,
+            &telem,
+            4120,
+            &storage,
+            &timers,
+            &minmax,
+            TelemViewMode::Live,
+            1500,
+            &mut buf,
+        );
+        assert_eq!(r4.label, "TIMER 4");
+        assert_eq!(r4.val, "--:--");
+
+        // Render 6-tile and 8-tile custom telemetry in Live, Min, Max modes
+        let mut lcd = St7567::new();
+        storage.active_model.telem_layout = crate::storage::TELEM_LAYOUT_6;
+        storage.active_model.telem_slots = [11, 29, 0, 1];
+        storage.active_model.set_telem_slot(4, 13);
+        storage.active_model.set_telem_slot(5, 30);
+        for mode in [TelemViewMode::Live, TelemViewMode::Min, TelemViewMode::Max] {
+            lcd.clear_buffer();
+            pages::telemetry::render(
+                &mut lcd, &storage, false, &telem, 4120, &timers, &minmax, mode, false, 1500,
+            );
+            assert!(lcd.framebuffer().iter().any(|&b| b != 0));
+        }
+
+        storage.active_model.telem_layout = crate::storage::TELEM_LAYOUT_8;
+        storage.active_model.set_telem_slot(6, 2);
+        storage.active_model.set_telem_slot(7, 31);
+        for mode in [TelemViewMode::Live, TelemViewMode::Min, TelemViewMode::Max] {
+            lcd.clear_buffer();
+            pages::telemetry::render(
+                &mut lcd, &storage, false, &telem, 4120, &timers, &minmax, mode, false, 1500,
+            );
+            assert!(lcd.framebuffer().iter().any(|&b| b != 0));
+        }
     }
 }
