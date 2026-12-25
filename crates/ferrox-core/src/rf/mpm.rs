@@ -14,31 +14,91 @@ pub use crate::rf::cc2500::{Cc2500Protocol, MultiProtoSpec};
 /// UART baud index for 100,000 baud 8E2 (Even Parity, 2 Stop Bits) MULTI-Module stream.
 pub const BAUD_IDX_MULTI_100K_8E2: u8 = crate::uart::BAUD_IDX_MULTI_100K_8E2;
 
-/// MULTI-Module Wire Protocol IDs:
+/// MULTI-Module Wire Protocol IDs (authoritative per DIY-Multiprotocol-TX-Module `Multiprotocol.h`):
 pub const MPM_PROTO_FLYSKY: u8 = 1;
 pub const MPM_PROTO_HUBSAN: u8 = 2;
 pub const MPM_PROTO_FRSKY_D: u8 = 3;
+pub const MPM_PROTO_HISKY: u8 = 4;
+pub const MPM_PROTO_V2X2: u8 = 5;
 pub const MPM_PROTO_DSM: u8 = 6;
 pub const MPM_PROTO_DEVO: u8 = 7;
+pub const MPM_PROTO_YD717: u8 = 8;
+pub const MPM_PROTO_KN: u8 = 9;
 pub const MPM_PROTO_SYMAX: u8 = 10;
 pub const MPM_PROTO_SLT: u8 = 11;
+pub const MPM_PROTO_CX10: u8 = 12;
 pub const MPM_PROTO_BAYANG: u8 = 14;
 pub const MPM_PROTO_FRSKY_X: u8 = 15;
+pub const MPM_PROTO_ESKY: u8 = 16;
+pub const MPM_PROTO_MT99XX: u8 = 17;
+pub const MPM_PROTO_MJXQ: u8 = 18;
 pub const MPM_PROTO_SFHSS: u8 = 21;
+pub const MPM_PROTO_FQ777: u8 = 23;
+pub const MPM_PROTO_ASSAN: u8 = 24;
 pub const MPM_PROTO_FRSKY_V: u8 = 25;
 pub const MPM_PROTO_AFHDS2A: u8 = 28;
-pub const MPM_PROTO_CORONA: u8 = 36;
+pub const MPM_PROTO_WK2X01: u8 = 30;
+pub const MPM_PROTO_Q303: u8 = 31;
+pub const MPM_PROTO_CABELL: u8 = 34;
+pub const MPM_PROTO_ESKY150: u8 = 35;
+pub const MPM_PROTO_H8_3D: u8 = 36;
+pub const MPM_PROTO_CORONA: u8 = 37;
 pub const MPM_PROTO_HITEC: u8 = 39;
+pub const MPM_PROTO_WFLY: u8 = 40;
+pub const MPM_PROTO_BUGS: u8 = 41;
+pub const MPM_PROTO_TRAXXAS: u8 = 43;
+pub const MPM_PROTO_E01X: u8 = 45;
+pub const MPM_PROTO_V911S: u8 = 46;
+pub const MPM_PROTO_GD00X: u8 = 47;
+pub const MPM_PROTO_V761: u8 = 48;
+pub const MPM_PROTO_KF606: u8 = 49;
 pub const MPM_PROTO_REDPINE: u8 = 50;
 pub const MPM_PROTO_HOTT: u8 = 57;
+pub const MPM_PROTO_FX: u8 = 58;
+pub const MPM_PROTO_PELIKAN: u8 = 60;
+pub const MPM_PROTO_EAZYRC: u8 = 61;
+pub const MPM_PROTO_XK: u8 = 62;
 pub const MPM_PROTO_FRSKY_X2: u8 = 64;
-pub const MPM_PROTO_RLINK: u8 = 67;
-pub const MPM_PROTO_SKYARTEC: u8 = 70;
+pub const MPM_PROTO_FRSKY_R9: u8 = 65;
+pub const MPM_PROTO_FRSKYL: u8 = 67;
+pub const MPM_PROTO_SKYARTEC: u8 = 68;
+pub const MPM_PROTO_ESKY150V2: u8 = 69;
+pub const MPM_PROTO_JJRC345: u8 = 71;
+pub const MPM_PROTO_Q90C: u8 = 72;
+pub const MPM_PROTO_KYOSHO: u8 = 73;
 pub const MPM_PROTO_RADIOLINK: u8 = 74;
-pub const MPM_PROTO_OMP: u8 = 76;
-pub const MPM_PROTO_MLINK: u8 = 77;
+pub const MPM_PROTO_RLINK: u8 = 74;
+pub const MPM_PROTO_OMP: u8 = 77;
+pub const MPM_PROTO_MLINK: u8 = 78;
+pub const MPM_PROTO_WFLY2: u8 = 79;
+pub const MPM_PROTO_E016HV2: u8 = 80;
+pub const MPM_PROTO_LOLI: u8 = 82;
+pub const MPM_PROTO_E129: u8 = 83;
+pub const MPM_PROTO_JOYSWAY: u8 = 84;
+pub const MPM_PROTO_E016H: u8 = 85;
+pub const MPM_PROTO_LOSI: u8 = 89;
+pub const MPM_PROTO_MT99XX2: u8 = 92;
+pub const MPM_PROTO_KYOSHO2: u8 = 93;
+pub const MPM_PROTO_SCORPIO: u8 = 94;
+pub const MPM_PROTO_BLUEFLY: u8 = 95;
+pub const MPM_PROTO_BUMBLEB: u8 = 96;
+pub const MPM_PROTO_SGF22: u8 = 97;
+pub const MPM_PROTO_KYOSHO3: u8 = 98;
+pub const MPM_PROTO_XK2: u8 = 99;
+pub const MPM_PROTO_YUXIANG: u8 = 100;
+pub const MPM_PROTO_UDIRC: u8 = 101;
+pub const MPM_PROTO_JIABAILE: u8 = 102;
+pub const MPM_PROTO_H36: u8 = 103;
+pub const MPM_PROTO_KAMTOM: u8 = 104;
+pub const MPM_PROTO_SHENQI2: u8 = 105;
+pub const MPM_PROTO_WL91X: u8 = 106;
+pub const MPM_PROTO_WPL: u8 = 107;
+pub const MPM_PROTO_ARES: u8 = 108;
+pub const MPM_PROTO_MOFLY: u8 = 109;
+pub const MPM_PROTO_FRSKY_A: u8 = 112;
 
-/// Authoritative 4-in-1 MPM protocol table (25 entries across CC2500/A7105/CYRF6936/NRF24L01).
+/// Authoritative 4-in-1 MPM protocol table across CC2500/A7105/CYRF6936/NRF24L01.
+/// Indices `0..46` are preserved in exact order for backward compatibility with saved models.
 pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_X, default_sub: 0, name: "FrSkyX" },
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_X, default_sub: 2, name: "FrSkyX LBT" },
@@ -48,7 +108,7 @@ pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_V, default_sub: 0, name: "FrSkyV" },
     MultiProtoSpec { wire_id: MPM_PROTO_AFHDS2A, default_sub: 0, name: "AFHDS2A" },
     MultiProtoSpec { wire_id: MPM_PROTO_FLYSKY, default_sub: 0, name: "FlySky" },
-    MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 1, name: "DSMX" },
+    MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 3, name: "DSMX" },
     MultiProtoSpec { wire_id: MPM_PROTO_DSM, default_sub: 0, name: "DSM2" },
     MultiProtoSpec { wire_id: MPM_PROTO_SFHSS, default_sub: 0, name: "SFHSS" },
     MultiProtoSpec { wire_id: MPM_PROTO_HOTT, default_sub: 0, name: "HoTT" },
@@ -65,7 +125,136 @@ pub const MPM_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: MPM_PROTO_OMP, default_sub: 0, name: "OMP" },
     MultiProtoSpec { wire_id: MPM_PROTO_SKYARTEC, default_sub: 0, name: "Skyartec" },
     MultiProtoSpec { wire_id: MPM_PROTO_RLINK, default_sub: 0, name: "RLINK" },
+    // Extended 4-in-1 protocols (indices 25..46)
+    MultiProtoSpec { wire_id: MPM_PROTO_HISKY, default_sub: 0, name: "HiSky" },
+    MultiProtoSpec { wire_id: MPM_PROTO_V2X2, default_sub: 0, name: "V2x2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_YD717, default_sub: 0, name: "YD717" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KN, default_sub: 0, name: "KN" },
+    MultiProtoSpec { wire_id: MPM_PROTO_CX10, default_sub: 0, name: "CX10" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MJXQ, default_sub: 0, name: "MJXq" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ASSAN, default_sub: 0, name: "Assan" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ESKY, default_sub: 0, name: "ESky" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FQ777, default_sub: 0, name: "FQ777" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E01X, default_sub: 0, name: "E01X" },
+    MultiProtoSpec { wire_id: MPM_PROTO_V761, default_sub: 0, name: "V761" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KF606, default_sub: 0, name: "KF606" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_R9, default_sub: 0, name: "FrSkyR9" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ESKY150, default_sub: 0, name: "ESky150" },
+    MultiProtoSpec { wire_id: MPM_PROTO_PELIKAN, default_sub: 0, name: "Pelikan" },
+    MultiProtoSpec { wire_id: MPM_PROTO_XK, default_sub: 0, name: "XK" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E016HV2, default_sub: 0, name: "E016Hv2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_JJRC345, default_sub: 0, name: "JJRC345" },
+    MultiProtoSpec { wire_id: MPM_PROTO_Q90C, default_sub: 0, name: "Q90C" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKYL, default_sub: 0, name: "FrSkyL" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO, default_sub: 0, name: "Kyosho" },
+    // Latest MPM v1.3.4+ protocols (indices 46+)
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_A, default_sub: 0, name: "FrSkyA" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FRSKY_A, default_sub: 2, name: "FrSkyA LBT" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MT99XX, default_sub: 0, name: "MT99xx" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WK2X01, default_sub: 0, name: "WK2x01" },
+    MultiProtoSpec { wire_id: MPM_PROTO_Q303, default_sub: 0, name: "Q303" },
+    MultiProtoSpec { wire_id: MPM_PROTO_CABELL, default_sub: 0, name: "Cabell" },
+    MultiProtoSpec { wire_id: MPM_PROTO_H8_3D, default_sub: 0, name: "H8_3D" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WFLY, default_sub: 0, name: "Wfly" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BUGS, default_sub: 0, name: "Bugs" },
+    MultiProtoSpec { wire_id: MPM_PROTO_TRAXXAS, default_sub: 0, name: "Traxxas" },
+    MultiProtoSpec { wire_id: MPM_PROTO_V911S, default_sub: 0, name: "V911S" },
+    MultiProtoSpec { wire_id: MPM_PROTO_GD00X, default_sub: 0, name: "GD00x" },
+    MultiProtoSpec { wire_id: MPM_PROTO_FX, default_sub: 0, name: "FX" },
+    MultiProtoSpec { wire_id: MPM_PROTO_EAZYRC, default_sub: 0, name: "EazyRC" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ESKY150V2, default_sub: 0, name: "ESky150V2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WFLY2, default_sub: 0, name: "Wfly2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_LOLI, default_sub: 0, name: "LoLi" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E129, default_sub: 0, name: "E129" },
+    MultiProtoSpec { wire_id: MPM_PROTO_JOYSWAY, default_sub: 0, name: "Joysway" },
+    MultiProtoSpec { wire_id: MPM_PROTO_E016H, default_sub: 0, name: "E016H" },
+    MultiProtoSpec { wire_id: MPM_PROTO_LOSI, default_sub: 0, name: "Losi" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MT99XX2, default_sub: 0, name: "MT99xx2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO2, default_sub: 0, name: "Kyosho2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SCORPIO, default_sub: 0, name: "Scorpio" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BLUEFLY, default_sub: 0, name: "BlueFly" },
+    MultiProtoSpec { wire_id: MPM_PROTO_BUMBLEB, default_sub: 0, name: "BumbleB" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SGF22, default_sub: 0, name: "SGF22" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KYOSHO3, default_sub: 0, name: "Kyosho3" },
+    MultiProtoSpec { wire_id: MPM_PROTO_XK2, default_sub: 0, name: "XK2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_YUXIANG, default_sub: 0, name: "YuXiang" },
+    MultiProtoSpec { wire_id: MPM_PROTO_UDIRC, default_sub: 0, name: "UdiRC" },
+    MultiProtoSpec { wire_id: MPM_PROTO_JIABAILE, default_sub: 0, name: "JiaBaiLe" },
+    MultiProtoSpec { wire_id: MPM_PROTO_H36, default_sub: 0, name: "H36" },
+    MultiProtoSpec { wire_id: MPM_PROTO_KAMTOM, default_sub: 0, name: "KamTom" },
+    MultiProtoSpec { wire_id: MPM_PROTO_SHENQI2, default_sub: 0, name: "ShenQi2" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WL91X, default_sub: 0, name: "WL91x" },
+    MultiProtoSpec { wire_id: MPM_PROTO_WPL, default_sub: 0, name: "WPL" },
+    MultiProtoSpec { wire_id: MPM_PROTO_ARES, default_sub: 0, name: "Ares" },
+    MultiProtoSpec { wire_id: MPM_PROTO_MOFLY, default_sub: 0, name: "MoFly" },
 ];
+
+/// Return the ordered MPM sub-protocol labels for `wire_id`, or an empty slice if the protocol
+/// has only a single fixed sub-protocol.
+pub const fn sub_protocols_for(wire_id: u8) -> &'static [&'static str] {
+    match wire_id {
+        MPM_PROTO_FLYSKY => &["FlySky", "V9x9", "V6x6", "V912", "CX20"],
+        MPM_PROTO_HUBSAN => &["H107", "H301", "H501"],
+        MPM_PROTO_FRSKY_D => &["D8", "Cloned"],
+        MPM_PROTO_HISKY => &["HiSky", "HK310"],
+        MPM_PROTO_V2X2 => &["V2x2", "JXD506", "MR101"],
+        MPM_PROTO_DSM => &["DSM2 22", "DSM2 11", "DSMX 22", "DSMX 11", "AUTO", "DSMR"],
+        MPM_PROTO_YD717 => &["YD717", "SkyWlkr", "SymaX4", "XinXun", "NiHui"],
+        MPM_PROTO_KN => &["WLtoys", "FeiLun"],
+        MPM_PROTO_SYMAX => &["SymaX", "SymaX5C"],
+        MPM_PROTO_SLT => &["V1_6CH", "V2_8CH", "Q100", "Q200", "MR100"],
+        MPM_PROTO_CX10 => &["Green", "Blue", "DM007", "JC3015A", "JC3015B", "MK33041"],
+        MPM_PROTO_BAYANG => &["Bayang", "H8S3D", "X16_AH", "IRDrone", "DHD_D4", "QX100"],
+        MPM_PROTO_FRSKY_X | MPM_PROTO_FRSKY_X2 => {
+            &["CH_16", "CH_8", "EU_16", "EU_8", "Cloned", "Cloned8"]
+        }
+        MPM_PROTO_FRSKY_A => &["CH_16", "CH_8", "EU_16", "EU_8"],
+        MPM_PROTO_MJXQ => &["WLH08", "X600", "X800", "H26D", "E010", "H26WH", "Phoenix"],
+        MPM_PROTO_AFHDS2A => &[
+            "PWM+iBUS", "PPM+iBUS", "PWM+SBUS", "PPM+SBUS", "PWM+iB16", "PPM+iB16",
+        ],
+        MPM_PROTO_ESKY => &["Std", "ET4"],
+        MPM_PROTO_CORONA => &["V1", "V2", "FD_V3"],
+        MPM_PROTO_HITEC => &["OPT_FW", "OPT_HUB", "MINIMA"],
+        MPM_PROTO_E01X => &["E012", "E015", "E016H"],
+        MPM_PROTO_V761 => &["3CH", "4CH", "TopRC"],
+        MPM_PROTO_KF606 => &["KF606", "MIG320"],
+        MPM_PROTO_REDPINE => &["FAST", "SLOW"],
+        MPM_PROTO_FRSKY_R9 => &[
+            "915MHz", "868MHz", "915_8ch", "868_8ch", "FCC", "EU", "FCC_8ch", "EU_8ch",
+        ],
+        MPM_PROTO_ESKY150 => &["4CH", "7CH"],
+        MPM_PROTO_HOTT => &["SYNC", "NO_SYNC"],
+        MPM_PROTO_PELIKAN => &["Pro", "Lite", "SCX24"],
+        MPM_PROTO_XK => &["X450", "X420"],
+        MPM_PROTO_JJRC345 => &["JJRC345", "SkyTmbl"],
+        MPM_PROTO_RADIOLINK => &["Surface", "Air", "DumboRC"],
+        MPM_PROTO_FRSKYL => &["LR12", "LR12_6c"],
+        MPM_PROTO_KYOSHO => &["FHSS", "Hype"],
+        _ => &[],
+    }
+}
+
+/// Resolve the effective wire sub-protocol index for `spec` given stored `sub_override`
+/// (`ModelConfig::rx_out_mode`) and D16 `ch8_mode` flag.
+#[inline]
+pub const fn resolve_sub_proto(spec: &MultiProtoSpec, sub_override: u8, ch8_mode: bool) -> u8 {
+    let subs = sub_protocols_for(spec.wire_id);
+    if subs.is_empty() {
+        spec.default_sub
+    } else {
+        let base = if (sub_override as usize) < subs.len() {
+            sub_override
+        } else {
+            spec.default_sub
+        };
+        if is_d16_protocol(spec.wire_id) && ch8_mode {
+            base | 0x01
+        } else {
+            base
+        }
+    }
+}
 
 /// 4-in-1 Multi-Protocol Module selector (stored in `ModelConfig::rx_serial_proto` when `RfProtocol::Mpm`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -119,7 +308,7 @@ impl MpmProtocol {
     }
 }
 
-/// Decoded Telemetry state from MPM / CC2500 S.Port, Hub, HoTT, or AFHDS2A stream.
+/// Decoded Telemetry state from MPM / CC2500 S.Port, Hub, HoTT, AFHDS2A, M-Link, Bayang, Devo, Hitec, or RadioLink stream.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct MpmTelemetry {
     pub connected: bool,
@@ -128,23 +317,46 @@ pub struct MpmTelemetry {
     pub fw_ver: [u8; 4],
     pub rssi: u8,
     pub lq: u8,
+    pub tx_rssi: u8,
+    pub tx_lqi: u8,
     pub rx_batt_mv: u16,
+    pub current_ma: u16,
+    pub capacity_mah: u32,
+    pub cell_min_mv: u16,
     pub alt_m: i16,
     pub alt_dm: i16,
     pub vspeed_cms: i16,
     pub has_vspeed: bool,
     pub rpm: u16,
     pub temp_c_x10: i16,
+    pub gps_satellites: u8,
+    pub gps_speed_kmh_x10: u16,
+    pub gps_heading_cdeg: u16,
+    pub gps_alt_m: i16,
+    pub gps_alt_offset_m: i16,
+    pub gps_alt_offset_set: bool,
+    pub last_rssi_ms: u32,
     pub last_rx_batt_ms: u32,
+    pub last_current_ms: u32,
     pub last_alt_ms: u32,
     pub last_vspd_ms: u32,
     pub last_rpm_ms: u32,
     pub last_temp_ms: u32,
+    pub last_gps_ms: u32,
     pub packets_sent: u16,
     pub packets_received: u16,
 }
 
 impl MpmTelemetry {
+    #[inline(always)]
+    pub const fn gps_alt_rel_m(&self) -> i16 {
+        if self.gps_alt_offset_set {
+            self.gps_alt_m.saturating_sub(self.gps_alt_offset_m)
+        } else {
+            self.gps_alt_m
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             connected: false,
@@ -153,18 +365,32 @@ impl MpmTelemetry {
             fw_ver: [0; 4],
             rssi: 0,
             lq: 0,
+            tx_rssi: 0,
+            tx_lqi: 0,
             rx_batt_mv: 0,
+            current_ma: 0,
+            capacity_mah: 0,
+            cell_min_mv: 0,
             alt_m: 0,
             alt_dm: 0,
             vspeed_cms: 0,
             has_vspeed: false,
             rpm: 0,
             temp_c_x10: 0,
+            gps_satellites: 0,
+            gps_speed_kmh_x10: 0,
+            gps_heading_cdeg: 0,
+            gps_alt_m: 0,
+            gps_alt_offset_m: 0,
+            gps_alt_offset_set: false,
+            last_rssi_ms: 0,
             last_rx_batt_ms: 0,
+            last_current_ms: 0,
             last_alt_ms: 0,
             last_vspd_ms: 0,
             last_rpm_ms: 0,
             last_temp_ms: 0,
+            last_gps_ms: 0,
             packets_sent: 0,
             packets_received: 0,
         }
@@ -248,6 +474,7 @@ pub fn reset_telemetry() {
 }
 
 static mut LAST_SPEC: Option<&'static MultiProtoSpec> = None;
+static mut LAST_SUB_OVERRIDE: u8 = 0;
 static mut LAST_CHS: [u16; NUM_CHANNELS] = [1500; NUM_CHANNELS];
 static mut LAST_RX_FLAGS: u8 = 0;
 static mut LAST_FREQ_TUNE: i8 = 0;
@@ -255,25 +482,30 @@ static mut LAST_BIND_REQ: bool = false;
 static mut LAST_RANGE_CHECK: bool = false;
 static mut LAST_TARGET_FLAGS: u8 = 0;
 static mut LAST_FAILSAFE_THR: u16 = 0;
+static mut LAST_MOTOR_MASK: u32 = 1 << 2;
+static mut LAST_BIDIR_MASK: u32 = 0;
 static mut FS_COUNTER: u16 = 0;
 
 /// Periodic MPM/CC2500 serial frame transmission (`~111 Hz` / `9 ms` interval).
 ///
-/// `raw_mpm_rx_flags` is `ModelConfig::mpm_rx_num` (`bits 3:0` = rx_num, `5:4` = d16_bind_opt,
-/// `6` = low_power, `7` = ch8_mode); `raw_target_flags` is `ModelConfig::rf_module_target`
-/// (`bit 0` = external_bay, `1` = autobind); `failsafe_thr_opt` is `0` when disabled or
-/// the CH3 throttle failsafe pulse (`988..=2012` us).
+/// `sub_proto_override` is `ModelConfig::rx_out_mode`; `raw_mpm_rx_flags` is `ModelConfig::mpm_rx_num`
+/// (`bits 3:0` = rx_num, `5:4` = d16_bind_opt, `6` = low_power, `7` = ch8_mode);
+/// `raw_target_flags` is `ModelConfig::rf_module_target` (`bit 0` = external_bay, `1` = autobind);
+/// `failsafe_thr_opt` is `0` when disabled or the motor failsafe pulse (`988..=2012` us).
 #[allow(clippy::too_many_arguments)]
 pub fn update_link(
     now_ms: u32,
     channels_us: &[u16; NUM_CHANNELS],
     spec: &'static MultiProtoSpec,
+    sub_proto_override: u8,
     raw_mpm_rx_flags: u8,
     freq_tune: i8,
     bind_req: bool,
     range_check: bool,
     raw_target_flags: u8,
     failsafe_thr_opt: u16,
+    motor_mask: u32,
+    bidir_mask: u32,
 ) {
     unsafe {
         if !MPM_ENABLED {
@@ -282,6 +514,7 @@ pub fn update_link(
 
         if crate::board::ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
             LAST_SPEC = Some(spec);
+            LAST_SUB_OVERRIDE = sub_proto_override;
             LAST_CHS = *channels_us;
             LAST_RX_FLAGS = raw_mpm_rx_flags;
             LAST_FREQ_TUNE = freq_tune;
@@ -289,6 +522,8 @@ pub fn update_link(
             LAST_RANGE_CHECK = range_check;
             LAST_TARGET_FLAGS = raw_target_flags;
             LAST_FAILSAFE_THR = failsafe_thr_opt;
+            LAST_MOTOR_MASK = motor_mask;
+            LAST_BIDIR_MASK = bidir_mask;
         }
 
         if bind_req && !PREV_BIND_REQ {
@@ -300,9 +535,10 @@ pub fn update_link(
         }
         PREV_BIND_REQ = bind_req;
 
-        // Auto-complete bind after 10 seconds fallback so pilot doesn't stay stuck in bind mode
+        // Auto-complete bind after 30 seconds fallback (enough for two-step FrSkyA
+        // Register + RX power-cycle + Bind; module status auto-exits earlier on completion)
         let binding = if bind_req {
-            if BIND_START_MS != 0 && now_ms.wrapping_sub(BIND_START_MS) >= 10_000 {
+            if BIND_START_MS != 0 && now_ms.wrapping_sub(BIND_START_MS) >= 30_000 {
                 crate::rf::set_bind_mode(false);
                 BIND_START_MS = 0;
                 BIND_CONFIRMED_BY_MODULE = false;
@@ -322,11 +558,7 @@ pub fn update_link(
             let ch8_mode = (raw_mpm_rx_flags & 0x80) != 0;
             let external_bay = (raw_target_flags & 0x01) != 0;
             let autobind = (raw_target_flags & 0x02) != 0;
-            let sub_proto = if is_d16_protocol(spec.wire_id) && ch8_mode {
-                spec.default_sub | 0x01
-            } else {
-                spec.default_sub
-            };
+            let sub_proto = resolve_sub_proto(spec, sub_proto_override, ch8_mode);
 
             let send_failsafe = failsafe_thr_opt != 0 && !binding && FS_COUNTER == 0;
             FS_COUNTER = (FS_COUNTER + 1) % 1000;
@@ -346,9 +578,23 @@ pub fn update_link(
                 autobind,
                 send_failsafe,
                 failsafe_thr_opt,
+                motor_mask,
+                bidir_mask,
                 &mut frame,
             );
             crate::uart::write_bytes(&frame[..len]);
+            #[cfg(feature = "dsm-fwd-prog")]
+            if spec.wire_id == MPM_PROTO_DSM {
+                let engine = crate::dsm::get_config_engine();
+                engine.poll_tick(now_ms);
+                if let Some(cmd) = engine.tx_pending_cmd.take() {
+                    let mut ext_frame = [0u8; 10];
+                    ext_frame[0] = 0x54;
+                    ext_frame[1] = 0x70;
+                    ext_frame[2..10].copy_from_slice(&cmd);
+                    crate::uart::write_bytes(&ext_frame);
+                }
+            }
             MPM_TELEM.packets_sent = MPM_TELEM.packets_sent.wrapping_add(1);
         }
     }
@@ -368,12 +614,15 @@ pub fn pump_if_due(now_ms: u32) {
             now_ms,
             &chs,
             spec,
+            LAST_SUB_OVERRIDE,
             LAST_RX_FLAGS,
             LAST_FREQ_TUNE,
             LAST_BIND_REQ,
             LAST_RANGE_CHECK,
             LAST_TARGET_FLAGS,
             LAST_FAILSAFE_THR,
+            LAST_MOTOR_MASK,
+            LAST_BIDIR_MASK,
         );
     }
 }
@@ -501,11 +750,16 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.packets_received = telem.packets_received.wrapping_add(1);
 
                 match app_id {
-                    // RSSI
+                    // RSSI + MPM TX_RSSI (2x dB -> >> 1) & TX_LQI (%)
                     0xF101 => {
                         let rssi = (val_u32 & 0xFF).min(100) as u8;
+                        let tx_rssi = (((val_u32 >> 8) & 0xFF) >> 1).min(100) as u8;
+                        let tx_lqi = ((val_u32 >> 24) & 0xFF).min(100) as u8;
                         telem.rssi = rssi;
                         telem.lq = rssi;
+                        telem.tx_rssi = tx_rssi;
+                        telem.tx_lqi = tx_lqi;
+                        telem.last_rssi_ms = now_ms;
                     }
                     // RxBatt / A1 (0.05176V per count -> ~52 mV per count)
                     0xF104 | 0xF102 => {
@@ -513,10 +767,35 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                         telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
                         telem.last_rx_batt_ms = now_ms;
                     }
+                    // A2 voltage (fallback if RxBatt not yet populated)
+                    0xF103 => {
+                        if telem.rx_batt_mv == 0 {
+                            let raw = val_u32 & 0xFF;
+                            telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
+                            telem.last_rx_batt_ms = now_ms;
+                        }
+                    }
+                    // FCS Current (0.1 A units -> mA)
+                    0x0200..=0x020F => {
+                        telem.current_ma = (val_u32.saturating_mul(100)).min(u16::MAX as u32) as u16;
+                        telem.last_current_ms = now_ms;
+                    }
                     // VFAS (0.01V)
                     0x0210..=0x021F => {
                         telem.rx_batt_mv = (val_u32.saturating_mul(10)).min(65535) as u16;
                         telem.last_rx_batt_ms = now_ms;
+                    }
+                    // FLVSS Cell Voltages (packed 12-bit pairs in 2 mV units)
+                    0x0300..=0x030F => {
+                        let c1_mv = (((val_u32 >> 8) & 0x0FFF) * 2) as u16;
+                        let c2_mv = (((val_u32 >> 20) & 0x0FFF) * 2) as u16;
+                        let mut min_c = telem.cell_min_mv;
+                        for c_mv in [c1_mv, c2_mv] {
+                            if (1000..=5000).contains(&c_mv) && (min_c == 0 || c_mv < min_c) {
+                                min_c = c_mv;
+                            }
+                        }
+                        telem.cell_min_mv = min_c;
                     }
                     // Baro Altitude (cm)
                     0x0100..=0x010F => {
@@ -542,30 +821,113 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                         telem.rpm = val_u32.min(65535) as u16;
                         telem.last_rpm_ms = now_ms;
                     }
+                    // Fuel / Capacity (mAh or %)
+                    0x0600..=0x060F => {
+                        telem.capacity_mah = val_u32;
+                    }
+                    // GPS Altitude (cm MSL) with auto-offset latching
+                    0x0820..=0x082F => {
+                        let alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                        telem.gps_alt_m = alt_m;
+                        if !telem.gps_alt_offset_set && val_i32 != 0 {
+                            telem.gps_alt_offset_m = alt_m;
+                            telem.gps_alt_offset_set = true;
+                        }
+                        telem.last_gps_ms = now_ms;
+                    }
+                    // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000 ~= * 1214 >> 16)
+                    0x0830..=0x083F => {
+                        telem.gps_speed_kmh_x10 =
+                            ((val_u32.min(3_500_000) * 1214) >> 16).min(u16::MAX as u32) as u16;
+                        telem.last_gps_ms = now_ms;
+                    }
+                    // GPS Course / Heading (0.01 deg)
+                    0x0840..=0x084F => {
+                        telem.gps_heading_cdeg = (val_u32 % 36000) as u16;
+                        telem.last_gps_ms = now_ms;
+                    }
                     _ => {}
                 }
             }
         }
-        // 0x03: FrSky Hub / D8 link telemetry (9 bytes: 0xFE, a1, a2, rx_rssi, tx_rssi, ...)
+        // 0x03: FrSky Hub / D8 link telemetry (9 bytes: 0xFE, a1, a2, rx_rssi, tx_rssi*2, rx_lqi, tx_lqi, ...)
         0x03 => {
             if payload.len() >= 5 && payload[0] == 0xFE {
                 let a1 = payload[1] as u32;
                 let rx_rssi = payload[3].min(100);
+                let tx_rssi = (payload[4] >> 1).min(100);
+                let tx_lqi = if payload.len() >= 7 {
+                    payload[6].min(100)
+                } else {
+                    0
+                };
                 telem.connected = rx_rssi > 0;
                 telem.rssi = rx_rssi;
                 telem.lq = rx_rssi;
+                telem.tx_rssi = tx_rssi;
+                telem.tx_lqi = tx_lqi;
+                if telem.connected {
+                    telem.last_rssi_ms = now_ms;
+                }
                 telem.rx_batt_mv = ((a1 * 13200) / 255) as u16;
                 telem.last_rx_batt_ms = now_ms;
                 telem.packets_received = telem.packets_received.wrapping_add(1);
             }
         }
+        // 0x05: FrSky Hub user data frames (0x5E, id, lo, hi, ...)
+        0x05 => {
+            let mut i = 0usize;
+            while i + 3 < payload.len() {
+                if payload[i] == 0x5E {
+                    let id = payload[i + 1];
+                    let raw_u16 = u16::from_le_bytes([payload[i + 2], payload[i + 3]]);
+                    let raw_i16 = raw_u16 as i16;
+                    telem.connected = true;
+                    telem.packets_received = telem.packets_received.wrapping_add(1);
+                    match id {
+                        0x02 => {
+                            // Temp1 (°C)
+                            telem.temp_c_x10 = raw_i16.saturating_mul(10);
+                            telem.last_temp_ms = now_ms;
+                        }
+                        0x03 => {
+                            // RPM (raw * 60)
+                            telem.rpm = raw_u16.saturating_mul(60);
+                            telem.last_rpm_ms = now_ms;
+                        }
+                        0x10 => {
+                            // Baro Altitude (whole meters)
+                            telem.alt_m = raw_i16;
+                            telem.alt_dm = raw_i16.saturating_mul(10);
+                            telem.last_alt_ms = now_ms;
+                        }
+                        0x28 => {
+                            // Current (0.1 A -> mA)
+                            telem.current_ma = raw_u16.saturating_mul(100);
+                            telem.last_current_ms = now_ms;
+                        }
+                        0x30 => {
+                            // Vario (cm/s)
+                            telem.vspeed_cms = raw_i16;
+                            telem.has_vspeed = true;
+                            telem.last_vspd_ms = now_ms;
+                        }
+                        0x39 => {
+                            // VFAS (0.1 V -> mV)
+                            telem.rx_batt_mv = raw_u16.saturating_mul(100);
+                            telem.last_rx_batt_ms = now_ms;
+                        }
+                        _ => {}
+                    }
+                    i += 4;
+                } else {
+                    i += 1;
+                }
+            }
+        }
         // 0x04: Spektrum DSM Flight Log telemetry via MPM (16-byte or 2+16-byte payload)
         0x04 if payload.len() >= 16 => {
-            let off = if payload.len() >= 18 && (payload[2] == 0x7F || payload[2] == 0xFE) {
-                2
-            } else {
-                0
-            };
+            let off = if payload.len() >= 18 { 2 } else { 0 };
             let frame = &payload[off..off + 16];
             if frame[0] == 0x7F || frame[0] == 0xFE {
                 let frame_losses = u16::from_be_bytes([frame[8], frame[9]]);
@@ -583,11 +945,22 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 telem.connected = true;
                 telem.rssi = rssi;
                 telem.lq = rssi;
+                telem.last_rssi_ms = now_ms;
                 if volts_raw != 0xFFFF {
                     telem.rx_batt_mv = volts_raw.saturating_mul(10);
                     telem.last_rx_batt_ms = now_ms;
                 }
                 telem.packets_received = telem.packets_received.wrapping_add(1);
+            }
+            #[cfg(feature = "dsm-fwd-prog")]
+            if frame[0] == crate::dsm::TELEM_ID_FWD_PROG
+                || frame[0] == crate::dsm::TELEM_ID_TEXTGEN
+            {
+                let mut telem_buf = [0u8; 16];
+                telem_buf.copy_from_slice(frame);
+                telem.connected = true;
+                telem.packets_received = telem.packets_received.wrapping_add(1);
+                crate::dsm::get_config_engine().process_telem_frame(&telem_buf);
             }
         }
         // 0x06 / 0x0C: FlySky AFHDS 2A telemetry via MPM
@@ -614,6 +987,13 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                             telem.rpm = raw_u16;
                             telem.last_rpm_ms = now_ms;
                         }
+                        0x05 => {
+                            telem.current_ma = raw_u16.saturating_mul(10);
+                            telem.last_current_ms = now_ms;
+                        }
+                        0x06 => {
+                            telem.capacity_mah = raw_u16 as u32;
+                        }
                         0x41 => {
                             telem.alt_dm = raw_i16;
                             telem.alt_m = raw_i16 / 10;
@@ -628,6 +1008,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                             let lq = (raw_u16 & 0xFF).min(100) as u8;
                             telem.rssi = lq;
                             telem.lq = lq;
+                            telem.last_rssi_ms = now_ms;
                         }
                         _ => {}
                     }
@@ -643,6 +1024,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             let rssi = payload[0].min(100);
             telem.rssi = rssi;
             telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
             if payload[1] > 0 {
                 telem.rx_batt_mv = (payload[1] as u16) * 100;
                 telem.last_rx_batt_ms = now_ms;
@@ -666,6 +1048,113 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 }
             }
         }
+        // 0x08: Hitec telemetry via MPM ([frame_id, d0..d5])
+        0x08 if payload.len() >= 4 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let rssi = payload[0].min(100);
+            telem.rssi = rssi;
+            telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
+            let volts_deci = u16::from_be_bytes([payload[1], payload[2]]);
+            if volts_deci > 0 && volts_deci < 6000 {
+                telem.rx_batt_mv = volts_deci.saturating_mul(10);
+                telem.last_rx_batt_ms = now_ms;
+            }
+        }
+        // 0x09: Bayang telemetry via MPM ([rx_v_lo, rx_v_hi, tx_v_lo, tx_v_hi, lqi])
+        0x09 if payload.len() >= 5 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let rx_v = u16::from_le_bytes([payload[0], payload[1]]);
+            if rx_v > 0 {
+                telem.rx_batt_mv = rx_v.saturating_mul(10);
+                telem.last_rx_batt_ms = now_ms;
+            }
+            let lqi = payload[4].min(100);
+            telem.rssi = lqi;
+            telem.lq = lqi;
+            telem.last_rssi_ms = now_ms;
+        }
+        // 0x0A / 0x0F: RadioLink telemetry via MPM ([rssi, rx_volt_0.1V, ext_v_lo, ext_v_hi])
+        0x0A | 0x0F if payload.len() >= 2 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let rssi = payload[0].min(100);
+            telem.rssi = rssi;
+            telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
+            if payload[1] > 0 {
+                telem.rx_batt_mv = (payload[1] as u16) * 100;
+                telem.last_rx_batt_ms = now_ms;
+            }
+        }
+        // 0x0B: Walkera Devo telemetry via MPM ([rssi, rx_volt_0.1V, temp_c, ...])
+        0x0B if payload.len() >= 3 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let rssi = payload[0].min(100);
+            telem.rssi = rssi;
+            telem.lq = rssi;
+            telem.last_rssi_ms = now_ms;
+            if payload[1] > 0 {
+                telem.rx_batt_mv = (payload[1] as u16) * 100;
+                telem.last_rx_batt_ms = now_ms;
+            }
+            telem.temp_c_x10 = (payload[2] as i8 as i16).saturating_mul(10);
+            telem.last_temp_ms = now_ms;
+        }
+        // 0x0D: Multiplex M-Link telemetry via MPM ([addr_class, val_lo, val_hi])
+        0x0D if payload.len() >= 3 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let val_class = payload[0] & 0x0F;
+            let raw = u16::from_le_bytes([payload[1], payload[2]]);
+            // Bit 0 is alarm flag; bits 15:1 carry signed 15-bit value
+            let signed15 = (raw as i16) >> 1;
+            match val_class {
+                0x00 => {
+                    // LQI (%)
+                    let lq = signed15.clamp(0, 100) as u8;
+                    telem.rssi = lq;
+                    telem.lq = lq;
+                    telem.last_rssi_ms = now_ms;
+                }
+                0x01 => {
+                    // Voltage (0.1 V -> mV)
+                    telem.rx_batt_mv = (signed15.max(0) as u16).saturating_mul(100);
+                    telem.last_rx_batt_ms = now_ms;
+                }
+                0x02 => {
+                    // Current (0.1 A -> mA)
+                    telem.current_ma = (signed15.max(0) as u16).saturating_mul(100);
+                    telem.last_current_ms = now_ms;
+                }
+                0x03 => {
+                    // Vario (0.1 m/s -> cm/s)
+                    telem.vspeed_cms = signed15.saturating_mul(10);
+                    telem.has_vspeed = true;
+                    telem.last_vspd_ms = now_ms;
+                }
+                0x05 => {
+                    // RPM (100 RPM units)
+                    telem.rpm = (signed15.max(0) as u16).saturating_mul(100);
+                    telem.last_rpm_ms = now_ms;
+                }
+                0x06 => {
+                    // Temperature (0.1 °C)
+                    telem.temp_c_x10 = signed15;
+                    telem.last_temp_ms = now_ms;
+                }
+                0x08 => {
+                    // Altitude (1 m)
+                    telem.alt_m = signed15;
+                    telem.alt_dm = signed15.saturating_mul(10);
+                    telem.last_alt_ms = now_ms;
+                }
+                _ => {}
+            }
+        }
         _ => {}
     }
 }
@@ -675,7 +1164,8 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
 /// - Byte 1: `(bind << 7) | (auto_bind << 6) | (range_check << 5) | (proto_id & 0x1F)`
 /// - Byte 2: `(low_power << 7) | ((sub_proto & 0x07) << 4) | (rx_num & 0x0F)`
 /// - Byte 3: `option` (`-127..+127`, frequency fine tuning)
-/// - Bytes 4..26: 16 channels packed as 11-bit values (`0..2047`, 22 bytes total)
+/// - Bytes 4..26: 16 channels packed as 11-bit values (`0..2047`, 22 bytes total; in failsafe
+///   packets, `0` = Hold, `1..2046` = Custom pulse, `2047` = No pulses)
 /// - Byte 26 (Multi v1.3+): `(proto_id & 0xC0) | (rx_num & 0x30) | (external_bay << 3)`
 /// - Byte 27 (optional, when binding FrSky D16 `FrSkyX`/`FrSkyX2`): `d16_bind_opt & 0x03`
 ///   (`0` = Ch1-8 Tel ON, `1` = Ch1-8 Tel OFF, `2` = Ch9-16 Tel ON, `3` = Ch9-16 Tel OFF).
@@ -694,6 +1184,8 @@ pub fn pack_mpm_frame(
     autobind: bool,
     failsafe: bool,
     failsafe_thr: u16,
+    motor_mask: u32,
+    bidir_mask: u32,
     out: &mut [u8; 28],
 ) -> usize {
     let proto_id = spec.wire_id;
@@ -724,23 +1216,29 @@ pub fn pack_mpm_frame(
     out[2] = b2;
     out[3] = freq_tune as u8;
 
-    // Pack 16 channels as 11-bit values (988..2012 us -> 172..1811)
+    // Pack 16 channels as 11-bit values (988..2012 us -> 172..1811; failsafe Hold = 0)
     let mut bit_acc: u32 = 0;
     let mut bits_in_acc: u8 = 0;
     let mut byte_idx = 4;
 
     for (ch_i, &live_us) in channels_us[..16].iter().enumerate() {
-        let us = if failsafe {
-            if ch_i == 2 {
-                failsafe_thr
+        let val11 = if failsafe {
+            let bit = 1u32 << ch_i;
+            if (motor_mask & bit) != 0 {
+                let fs_us = if (bidir_mask & bit) != 0 {
+                    1500
+                } else {
+                    failsafe_thr
+                };
+                let us_clamped = fs_us.clamp(988, 2012) as u32;
+                (((us_clamped - 988) * 1639) >> 10).saturating_add(172).min(2046)
             } else {
-                1500
+                0 // MPM failsafe Hold last position
             }
         } else {
-            live_us
+            let us_clamped = live_us.clamp(988, 2012) as u32;
+            (((us_clamped - 988) * 1639) >> 10).saturating_add(172).min(2047)
         };
-        let us_clamped = us.clamp(988, 2012) as u32;
-        let val11 = (((us_clamped - 988) * 1639) >> 10).saturating_add(172).min(2047);
         bit_acc |= val11 << bits_in_acc;
         bits_in_acc += 11;
         while bits_in_acc >= 8 && byte_idx < 26 {
@@ -767,6 +1265,24 @@ pub fn pack_mpm_frame(
 mod tests {
     use super::*;
 
+    fn unpack_11bit_channels(frame: &[u8]) -> [u16; 16] {
+        let mut out = [0u16; 16];
+        let mut bit_acc: u32 = 0;
+        let mut bits_in_acc: u8 = 0;
+        let mut byte_idx = 4usize;
+        for slot in out.iter_mut() {
+            while bits_in_acc < 11 {
+                bit_acc |= (frame[byte_idx] as u32) << bits_in_acc;
+                bits_in_acc += 8;
+                byte_idx += 1;
+            }
+            *slot = (bit_acc & 0x07FF) as u16;
+            bit_acc >>= 11;
+            bits_in_acc -= 11;
+        }
+        out
+    }
+
     #[test]
     fn test_pack_mpm_frame_structure() {
         let chs = [1500u16; NUM_CHANNELS];
@@ -786,6 +1302,8 @@ mod tests {
             false,
             false,
             1000,
+            1 << 2,
+            0,
             &mut frame,
         );
 
@@ -796,7 +1314,7 @@ mod tests {
         assert_eq!(frame[3] as i8, -15); // Frequency tuning
         assert_eq!(frame[26], 0x00); // Internal: normal telemetry, proto < 64
 
-        // Failsafe packet sets header bit 1 (0x57)
+        // Failsafe packet sets header bit 1 (0x57), Hold (0) on non-motor, cutoff on CH3, neutral on bidir CH4
         let fs_len = pack_mpm_frame(
             &chs,
             Cc2500Protocol::FrSkyX.spec(),
@@ -811,10 +1329,16 @@ mod tests {
             false,
             true,
             1000,
+            (1 << 2) | (1 << 3),
+            1 << 3,
             &mut frame,
         );
         assert_eq!(fs_len, 27);
         assert_eq!(frame[0], 0x57);
+        let unpacked = unpack_11bit_channels(&frame);
+        assert_eq!(unpacked[0], 0, "Non-motor CH1 must encode Hold (0)");
+        assert!(unpacked[2] >= 172 && unpacked[2] <= 210, "CH3 unidir motor cutoff: {}", unpacked[2]);
+        assert!(unpacked[3] >= 985 && unpacked[3] <= 998, "CH4 bidir motor neutral: {}", unpacked[3]);
     }
 
     #[test]
@@ -837,6 +1361,8 @@ mod tests {
             true,
             false,
             1000,
+            1 << 2,
+            0,
             &mut frame,
         );
 
@@ -861,6 +1387,8 @@ mod tests {
             false,
             false,
             1000,
+            1 << 2,
+            0,
             &mut frame,
         );
         assert_eq!(len_d16, 28);
@@ -890,6 +1418,8 @@ mod tests {
                 false,
                 false,
                 1000,
+                1 << 2,
+                0,
                 &mut frame
             ),
             27
@@ -913,6 +1443,8 @@ mod tests {
                 false,
                 false,
                 1000,
+                1 << 2,
+                0,
                 &mut frame
             ),
             27
@@ -936,6 +1468,8 @@ mod tests {
                 false,
                 false,
                 1000,
+                1 << 2,
+                0,
                 &mut frame,
             ),
             28
@@ -946,14 +1480,93 @@ mod tests {
         assert_eq!(frame[26], 0x40 | 0x08);
         assert_eq!(frame[27], 1);
 
-        // Verify MpmProtocol table bounds & cycling
-        assert_eq!(MpmProtocol::COUNT, 25);
+        // Verify expanded MpmProtocol table bounds & cycling (85 entries, preserving 0..45)
+        assert_eq!(MpmProtocol::COUNT, 85);
         let mut m = MpmProtocol::from_u8(0);
         for _ in 0..MpmProtocol::COUNT {
             assert!(!m.name().is_empty());
             m = m.next();
         }
         assert_eq!(m.as_u8(), 0);
+
+        // Verify MPM v1.3.4+ high wire ID framing: FrSkyA (wire_id = 112 = 0x70 = 0x40 | 0x20 | 0x10)
+        // bit 5 (0x20) selects 0x54 header; bits 7:6 (0x40) go into byte 26; bits 4:0 (0x10) go into byte 1.
+        let frsky_a = MpmProtocol::from_u8(46);
+        assert_eq!(frsky_a.name(), "FrSkyA");
+        assert_eq!(frsky_a.spec().wire_id, MPM_PROTO_FRSKY_A);
+        let len_a = pack_mpm_frame(
+            &chs,
+            frsky_a.spec(),
+            2, // EU_16
+            3,
+            0,
+            false,
+            false,
+            true,
+            0,
+            false,
+            false,
+            false,
+            1000,
+            1 << 2,
+            0,
+            &mut frame,
+        );
+        assert_eq!(len_a, 27);
+        assert_eq!(frame[0], 0x54);
+        assert_eq!(frame[1], 112 & 0x1F);
+        assert_eq!(frame[2], (2 << 4) | 3);
+        assert_eq!(frame[26], 0x40 | 0x08);
+    }
+
+    #[cfg(feature = "dsm-fwd-prog")]
+    #[test]
+    fn test_mpm_dsm_forward_prog_rx_forwarding() {
+        let mut telem = MpmTelemetry::new();
+        let mut state = RxParseState::Idle;
+        let mut buf = [0u8; 40];
+
+        crate::dsm::start_forward_prog();
+        // MPM 0x04 packet: 2-byte MPM header + 16-byte Spektrum 0x09 Forward Programming reply
+        let mut pkt = [0u8; 22];
+        pkt[0] = b'M';
+        pkt[1] = b'P';
+        pkt[2] = 0x04;
+        pkt[3] = 18;
+        pkt[4] = 0x00; // MPM RSSI byte A
+        pkt[5] = 0x00; // MPM RSSI byte B
+        pkt[6] = crate::dsm::TELEM_ID_FWD_PROG; // 0x09
+        pkt[7] = 0x00;
+        pkt[8] = 0x09; // length
+        pkt[9] = 0x01; // Version response cmd
+        pkt[10] = 0x01;
+        pkt[11] = 0x02;
+        for &b in &pkt {
+            feed_telemetry_byte(b, 2000, &mut telem, &mut state, &mut buf);
+        }
+        assert!(telem.connected);
+        assert_eq!(telem.packets_received, 1);
+    }
+
+    #[test]
+    fn test_mpm_sub_protocols_and_resolve() {
+        // AFHDS2A has 6 sub-protocols (PWM/PPM x iBUS/SBUS/iB16)
+        assert_eq!(sub_protocols_for(MPM_PROTO_AFHDS2A).len(), 6);
+        let afhds_spec = MpmProtocol::from_u8(6).spec();
+        assert_eq!(resolve_sub_proto(afhds_spec, 3, false), 3); // PPM+SBUS
+        assert_eq!(resolve_sub_proto(afhds_spec, 99, false), 0); // Out of range -> default
+
+        // DSM has 6 sub-protocols; DSMX defaults to 3 (DSMX 11ms)
+        let dsmx_spec = MpmProtocol::from_u8(8).spec();
+        assert_eq!(dsmx_spec.default_sub, 3);
+        assert_eq!(resolve_sub_proto(dsmx_spec, 4, false), 4); // AUTO
+
+        // FrSkyX LBT with ch8_mode sets bit 0 (EU_16=2 -> EU_8=3)
+        let lbt_spec = MpmProtocol::from_u8(1).spec();
+        assert_eq!(resolve_sub_proto(lbt_spec, 2, true), 3);
+
+        // Single-sub protocols return empty slice
+        assert!(sub_protocols_for(MPM_PROTO_SFHSS).is_empty());
     }
 
     #[test]
@@ -974,6 +1587,17 @@ mod tests {
         assert!(telem.connected);
         assert_eq!(telem.alt_dm, 1234);
         assert_eq!(telem.alt_m, 123);
+
+        // 1b. S.Port 0xF101 RSSI packet: RX_RSSI=88, TX_RSSI=164 (82 dB), RX_LQI=95, TX_LQI=99
+        let rssi_pkt = [
+            b'M', b'P', 0x02, 9, 0x98, 0x10, 0x01, 0xF1, 88, 164, 95, 99, 0x00,
+        ];
+        for &b in &rssi_pkt {
+            feed_telemetry_byte(b, 1050, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.rssi, 88);
+        assert_eq!(telem.tx_rssi, 82);
+        assert_eq!(telem.tx_lqi, 99);
 
         // 2. HoTT telemetry packet (RSSI=92, RxV=5.2V (52), Temp=0, Alt=650 (150m), Vario=30120 (+120 cm/s))
         let hott_pkt = [
@@ -998,5 +1622,53 @@ mod tests {
         assert_eq!(telem.alt_dm, 1500);
         assert_eq!(telem.vspeed_cms, 120);
         assert!(telem.has_vspeed);
+    }
+
+    #[test]
+    fn test_mpm_expanded_telemetry_decoders() {
+        let mut telem = MpmTelemetry::new();
+        let mut state = RxParseState::Idle;
+        let mut buf = [0u8; 40];
+
+        // 1. S.Port FCS Current (0x0200 = 155 -> 15.5 A = 15500 mA)
+        let cur_b = 155u32.to_le_bytes();
+        for &b in &[b'M', b'P', 0x02, 9, 0x22, 0x10, 0x00, 0x02, cur_b[0], cur_b[1], cur_b[2], cur_b[3], 0] {
+            feed_telemetry_byte(b, 1000, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.current_ma, 15500);
+
+        // 2. S.Port FLVSS Cells (0x0300: cell1 = 1900*2=3800 mV, cell2 = 1850*2=3700 mV)
+        let flvss: u32 = (1900 << 8) | (1850 << 20);
+        let fb = flvss.to_le_bytes();
+        for &b in &[b'M', b'P', 0x02, 9, 0xA1, 0x10, 0x00, 0x03, fb[0], fb[1], fb[2], fb[3], 0] {
+            feed_telemetry_byte(b, 1010, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.cell_min_mv, 3700);
+
+        // 3. FrSky Hub 0x05 user data: Baro Alt (0x10 = 85 m) + Vario (0x30 = +140 cm/s)
+        let hub_pkt = [
+            b'M', b'P', 0x05, 8, 0x5E, 0x10, 85, 0, 0x5E, 0x30, 140, 0,
+        ];
+        for &b in &hub_pkt {
+            feed_telemetry_byte(b, 1020, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.alt_m, 85);
+        assert_eq!(telem.vspeed_cms, 140);
+
+        // 4. Bayang 0x09 telemetry: rx_v = 385 (3.85V -> 3850 mV), lqi = 88
+        let bayang_pkt = [b'M', b'P', 0x09, 5, 0x81, 0x01, 0x00, 0x00, 88];
+        for &b in &bayang_pkt {
+            feed_telemetry_byte(b, 1030, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.rx_batt_mv, 3850);
+        assert_eq!(telem.rssi, 88);
+
+        // 5. Multiplex M-Link 0x0D telemetry: class 0x01 Voltage = 74 (7.4V), shifted left 1
+        let mlink_v = (74u16 << 1).to_le_bytes();
+        let mlink_pkt = [b'M', b'P', 0x0D, 3, 0x11, mlink_v[0], mlink_v[1]];
+        for &b in &mlink_pkt {
+            feed_telemetry_byte(b, 1040, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.rx_batt_mv, 7400);
     }
 }

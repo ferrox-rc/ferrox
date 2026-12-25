@@ -9,6 +9,7 @@
 use crate::board::{ActiveBoard, BoardIdleHook, BoardProfile};
 use crate::buzzer::Buzzer;
 use crate::calib::CalibWizard;
+#[cfg(feature = "rf-crsf")]
 use crate::crsf;
 use crate::display::St7567;
 #[cfg(feature = "rf-dsm")]
@@ -29,6 +30,22 @@ use crate::vario::Vario;
 use crate::watchdog;
 
 pub const MAX_POTS: usize = 7;
+
+/// Returns `true` when internal/serial RF links should transmit.
+/// Silenced during USB simulator mode, USB-UART passthrough, or trainer/external PPM Out.
+#[inline(always)]
+pub(crate) const fn is_rf_active(sim_mode: bool, passthrough: bool, ppm_out_active: bool) -> bool {
+    !sim_mode && !passthrough && !ppm_out_active
+}
+
+/// Returns `true` when the internal A7105 AFHDS 2A transceiver should be held in deep sleep.
+#[inline(always)]
+pub(crate) const fn should_silence_afhds2a(
+    proto: crate::board::RfProtocol,
+    rf_active: bool,
+) -> bool {
+    !rf_active || !matches!(proto, crate::board::RfProtocol::Afhds2a)
+}
 
 /// High-rate flight pipeline state and outputs.
 pub struct FlightSnapshot {
@@ -103,9 +120,11 @@ impl FlightPipeline {
         self.pkts_rx_zero = raw_pkts_rx;
 
         match proto {
+            #[cfg(feature = "rf-crsf")]
             crate::board::RfProtocol::Crsf => crsf::reset_telemetry(),
             #[cfg(feature = "rf-dsm")]
             crate::board::RfProtocol::Dsm => dsm::reset_telemetry(),
+            #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
             crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                 rf::mpm::reset_telemetry()
             }
@@ -222,71 +241,122 @@ impl FlightPipeline {
         }
 
         let sim_mode = usb::is_sim_mode();
+        let passthrough = usb::passthrough::is_active();
+        let ppm_out_active = !sim_mode && !passthrough && storage.radio.is_ppm_out_enabled();
 
         // 5c. PPM Output: Update 22.5ms CPPM stream on PF10 if PPM Out is enabled
-        if !sim_mode && storage.radio.is_ppm_out_enabled() {
+        if ppm_out_active {
             trainer::update_out_channels(&rf_chs);
         }
 
-        // 6. Publish channels to active RF subsystem via typed SerialRouteConfig
+        // 6. Publish channels to active RF subsystem via typed SerialRouteConfig.
+        // Silence internal and serial RF during USB sim, passthrough, or PPM Out
+        // (avoids 2.4 GHz interference with external PPM modules and buddy-box RF leakage).
         let proto = ActiveBoard::resolve_protocol(active_model.rf_protocol);
         let is_crsf = proto == crate::board::RfProtocol::Crsf;
-        let rf_active = !sim_mode;
+        let rf_active = is_rf_active(sim_mode, passthrough, ppm_out_active);
 
-        let serial_route = crate::uart::resolve_serial_route(
-            proto,
-            active_model.rf_module_target() != 0,
-            active_model.crsf_half_duplex != 0,
-            active_model.crsf_baud,
-        );
-        let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
-        crate::uart::configure_route(serial_active, serial_route);
+        if !passthrough {
+            let serial_route = if proto == crate::board::RfProtocol::Dsm {
+                #[cfg(feature = "rf-dsm")]
+                {
+                    crate::uart::resolve_dsm_route(
+                        active_model.rf_module_target() != 0,
+                        dsm::is_native_serial(active_model.dsm_sub_proto),
+                    )
+                }
+                #[cfg(not(feature = "rf-dsm"))]
+                {
+                    crate::uart::resolve_dsm_route(active_model.rf_module_target() != 0, false)
+                }
+            } else {
+                crate::uart::resolve_serial_route(
+                    proto,
+                    active_model.rf_module_target() != 0,
+                    active_model.crsf_half_duplex != 0,
+                    active_model.crsf_baud,
+                )
+            };
+            let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
+            crate::uart::configure_route(serial_active, serial_route);
+        }
 
+        #[cfg(feature = "rf-crsf")]
         crsf::set_enabled(
             is_crsf && rf_active,
             active_model.crsf_baud,
             active_model.crsf_half_duplex != 0,
         );
+        #[cfg(not(feature = "rf-crsf"))]
+        let _ = is_crsf;
         #[cfg(feature = "rf-dsm")]
         dsm::set_enabled(proto == crate::board::RfProtocol::Dsm && rf_active);
+        #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         rf::mpm::set_enabled(
             matches!(
                 proto,
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm
             ) && rf_active,
         );
-        rf::set_silenced(proto != crate::board::RfProtocol::Afhds2a || sim_mode);
+        rf::set_silenced(should_silence_afhds2a(proto, rf_active));
 
         if rf_active {
             match proto {
+                #[cfg(feature = "rf-crsf")]
                 crate::board::RfProtocol::Crsf => {
+                    crsf::send_model_id(active_model.crsf_rx_num(), model_changed);
                     let arm_mode_switch = active_model.crsf_arm_mode != 0;
                     crsf::update_channels(now, &rf_chs, arm_mode_switch, is_armed);
                     #[cfg(any(feature = "multiswitch", test))]
                     let _ = self.multiswitch.tick(now, active_model, true);
                     crsf::poll_telemetry(now);
                 }
+                #[cfg(not(feature = "rf-crsf"))]
+                crate::board::RfProtocol::Crsf => {}
                 #[cfg(feature = "rf-dsm")]
                 crate::board::RfProtocol::Dsm => {
                     dsm::set_bind_mode(rf::is_binding());
+                    dsm::set_range_check(active_model.rf_power != 0);
                     let sub_proto =
                         crate::board::DsmSubProtocol::from_u8(active_model.dsm_sub_proto);
-                    dsm::update_link(now, &rf_chs, sub_proto);
-                    dsm::poll_telemetry(now);
+                    let native_serial = dsm::is_native_serial(active_model.dsm_sub_proto);
+                    dsm::update_link(
+                        now,
+                        &rf_chs,
+                        sub_proto,
+                        active_model.mpm_rx_num(),
+                        active_model.rf_module_target() != 0,
+                        native_serial,
+                    );
+                    if !native_serial {
+                        dsm::poll_telemetry(now);
+                    }
                     rf::set_channels(&rf_chs);
                 }
                 #[cfg(not(feature = "rf-dsm"))]
                 crate::board::RfProtocol::Dsm => {}
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
-                    let spec = if proto == crate::board::RfProtocol::Mpm {
-                        rf::mpm::MpmProtocol::from_u8(active_model.rx_serial_proto).spec()
-                    } else {
-                        rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto).spec()
+                    let spec = {
+                        #[cfg(feature = "rf-mpm")]
+                        {
+                            if proto == crate::board::RfProtocol::Mpm {
+                                rf::mpm::MpmProtocol::from_u8(active_model.rx_serial_proto).spec()
+                            } else {
+                                rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto)
+                                    .spec()
+                            }
+                        }
+                        #[cfg(not(feature = "rf-mpm"))]
+                        {
+                            rf::cc2500::Cc2500Protocol::from_u8(active_model.rx_serial_proto).spec()
+                        }
                     };
                     rf::mpm::update_link(
                         now,
                         &rf_chs,
                         spec,
+                        active_model.rx_out_mode,
                         active_model.mpm_rx_num,
                         active_model.mpm_freq_tune(),
                         rf::is_binding(),
@@ -297,32 +367,56 @@ impl FlightPipeline {
                         } else {
                             0
                         },
+                        active_model.motor_mask,
+                        active_model.bidir_mask,
                     );
                     rf::mpm::poll_telemetry(now);
                     rf::set_channels(&rf_chs);
                 }
+                #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
+                crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {}
                 crate::board::RfProtocol::Afhds2a => {
+                    rf::set_failsafe_config(
+                        active_model.failsafe_mode,
+                        active_model.failsafe_thr,
+                        active_model.motor_mask,
+                        active_model.bidir_mask,
+                    );
+                    let eff_pwr = if active_model.mpm_range_check() {
+                        3 // TEST (100 uW) during Range Test
+                    } else {
+                        active_model.rf_power
+                    };
+                    rf::set_rf_power(eff_pwr);
                     rf::set_channels(&rf_chs);
                 }
             }
         }
 
         // 7. Map telemetry data based on active protocol
-        let mut telem = match proto {
-            crate::board::RfProtocol::Crsf => TelemetryData::from_crsf(&crsf::get_telemetry()),
-            #[cfg(feature = "rf-dsm")]
-            crate::board::RfProtocol::Dsm => TelemetryData::from_dsm(&dsm::get_telemetry(), now),
-            crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
-                TelemetryData::from_mpm(&rf::mpm::get_telemetry())
+        let mut telem = if !rf_active {
+            TelemetryData::new()
+        } else {
+            match proto {
+                #[cfg(feature = "rf-crsf")]
+                crate::board::RfProtocol::Crsf => TelemetryData::from_crsf(&crsf::get_telemetry()),
+                #[cfg(feature = "rf-dsm")]
+                crate::board::RfProtocol::Dsm => {
+                    TelemetryData::from_dsm(&dsm::get_telemetry(), now)
+                }
+                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+                crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
+                    TelemetryData::from_mpm(&rf::mpm::get_telemetry())
+                }
+                _ => rf::get_telemetry_local(&mut self.telem_reading_idx),
             }
-            _ => rf::get_telemetry_local(&mut self.telem_reading_idx),
         };
 
         // 7b. Evaluate Telemetry Reset Switch (rising edge) and apply altitude/packet offsets
         let mut just_telem_reset = model_changed;
         let reset_src = active_model.telem_reset_src;
         if reset_src > 0
-            && (reset_src <= ActiveBoard::MAX_MIX_SWITCH || (29..=44).contains(&reset_src))
+            && (reset_src <= ActiveBoard::MAX_MIX_SWITCH || (29..=50).contains(&reset_src))
         {
             let reset_active = mixer::is_switch_active(reset_src, &state.switches);
             if !menu_active && reset_active && !self.prev_telem_reset_active {
@@ -368,10 +462,12 @@ impl FlightPipeline {
                 self.pkts_rx_zero = 0;
             }
         }
-        let is_binding = !is_crsf && rf::is_binding();
+        let is_binding = rf_active && !is_crsf && rf::is_binding();
 
         // 8. Poll USB subsystem (Joystick HID @ 100Hz, Serial CLI / Telemetry)
-        usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
+        if !passthrough {
+            usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
+        }
 
         // 9. Variometer Acoustic Evaluation & Background Audio Generation
         if !menu_active || vario_preview {
@@ -449,9 +545,10 @@ pub struct BackgroundIdleManager {
     pub telem_was_seen: bool,
     pub vbat_alarm_timer_ms: u32,
     pub rssi_alarm_timer_ms: u32,
-    #[cfg(any(feature = "voice-audio", test))]
+    pub rssi_alarm_active: bool,
+    #[cfg(any(feature = "sd-logging", test))]
     pub telemetry_logger: crate::telemetry_log::TelemetryLogger,
-    #[cfg(any(feature = "voice-audio", test))]
+    #[cfg(any(feature = "sd-logging", test))]
     pub last_telem_log_ms: u32,
     #[cfg(feature = "voice-audio")]
     pub audio_callouts: crate::audio::CalloutScheduler,
@@ -529,9 +626,10 @@ impl BackgroundIdleManager {
             telem_was_seen: false,
             vbat_alarm_timer_ms: 0,
             rssi_alarm_timer_ms: 0,
-            #[cfg(any(feature = "voice-audio", test))]
+            rssi_alarm_active: false,
+            #[cfg(any(feature = "sd-logging", test))]
             telemetry_logger: crate::telemetry_log::TelemetryLogger::new(),
-            #[cfg(any(feature = "voice-audio", test))]
+            #[cfg(any(feature = "sd-logging", test))]
             last_telem_log_ms: 0,
             #[cfg(feature = "voice-audio")]
             audio_callouts: crate::audio::CalloutScheduler::new(),
@@ -700,7 +798,9 @@ impl BackgroundIdleManager {
             }
             let (warn_low, warn_crit) = storage.active_model().effective_rssi_thresholds();
             if flight.telem.rssi < warn_crit {
-                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 3000, dt_ms) {
+                let period = if self.rssi_alarm_active { 3000 } else { 500 };
+                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, period, dt_ms) {
+                    self.rssi_alarm_active = true;
                     buzzer.warn_rssi_critical();
                     #[cfg(feature = "voice-audio")]
                     if storage.radio.audio_enabled != 0 {
@@ -708,18 +808,22 @@ impl BackgroundIdleManager {
                     }
                 }
             } else if flight.telem.rssi < warn_low {
-                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, 6000, dt_ms) {
+                let period = if self.rssi_alarm_active { 6000 } else { 500 };
+                if tick_periodic_alarm(&mut self.rssi_alarm_timer_ms, period, dt_ms) {
+                    self.rssi_alarm_active = true;
                     buzzer.warn_rssi_low();
                     #[cfg(feature = "voice-audio")]
                     if storage.radio.audio_enabled != 0 {
                         crate::audio::play_alert(crate::audio::TelemetryCallout::RssiLow);
                     }
                 }
-            } else {
+            } else if flight.telem.rssi >= warn_low.saturating_add(2) {
                 self.rssi_alarm_timer_ms = 0;
+                self.rssi_alarm_active = false;
             }
         } else {
             self.rssi_alarm_timer_ms = 0;
+            self.rssi_alarm_active = false;
             if self.prev_telem_connected && self.telem_was_seen && !flight.is_binding && rf_ok {
                 buzzer.warn_telemetry_lost();
                 #[cfg(feature = "voice-audio")]
@@ -1082,7 +1186,7 @@ impl BackgroundIdleManager {
         // Evaluate timer triggers and update all 4 timers
         let is_armed_or_unassigned = if model.arm_switch > 0
             && (model.arm_switch <= ActiveBoard::MAX_MIX_SWITCH
-                || (29..=44).contains(&model.arm_switch))
+                || (29..=50).contains(&model.arm_switch))
         {
             flight.is_armed
         } else {
@@ -1519,6 +1623,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     buzzer.init();
     buzzer.enabled = storage.radio.audio_enabled != 0;
     buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
+    buzzer.set_volume(storage.radio.beep_volume_pct());
     #[cfg(feature = "voice-audio")]
     crate::audio::init();
 
@@ -1582,6 +1687,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     usb::init(storage.radio.usb_mode);
 
     // Initialize CRSF / ExpressLRS expansion bay peripheral
+    #[cfg(feature = "rf-crsf")]
     crsf::init(storage.radio.ext_module_pwr == 0);
 
     // Initialize Trainer / PPM subsystem (PPM Out generator and Student PPM In capture)
@@ -1599,6 +1705,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     trims.values.pitch = active.trims[1];
     trims.values.throttle = active.trims[2];
     trims.values.yaw = active.trims[3];
+    rf::set_one_way(active.afhds2a_one_way != 0);
     rf::set_rx_id(active.rx_id);
     rf::set_rf_power(active.rf_power);
     rf::set_rx_settings(
@@ -1653,9 +1760,18 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
         }
 
         let now = time::millis();
+        if usb::passthrough::is_active() {
+            usb::passthrough::tick(now);
+        }
         let dt_ms = (now.wrapping_sub(last_tick_ms)).min(100) as u16;
 
         let menu_active = menu_controller.is_active() || calib_wizard.is_active();
+        if ActiveBoard::HAS_TOUCH {
+            crate::touch::nav::set_touch_trim_mode(
+                !menu_active && dashboard.is_touch_trim_page(),
+                storage.radio.stick_mode,
+            );
+        }
         let keys = ActiveBoard::poll_keys(storage, menu_active);
 
         if dt_ms > 0 {
@@ -1722,6 +1838,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
                 alt_m,
                 0,
                 flight_snapshot.telem.rssi,
+                storage.radio.is_imperial(),
             );
             crate::audio::set_lang(storage.radio.voice_lang());
             crate::audio::tick(storage.radio.voice_volume_pct());
@@ -1760,5 +1877,25 @@ mod tests {
         pipeline.perform_telemetry_reset(crate::board::RfProtocol::Crsf, false, 0, 0, 0);
         assert!(pipeline.alt_zero_pending);
         assert_eq!(pipeline.alt_zero_dm, 0);
+    }
+
+    #[test]
+    fn test_ppm_out_silences_internal_and_serial_rf() {
+        use crate::board::RfProtocol;
+
+        // Normal flight mode: RF active, A7105 active only for AFHDS 2A
+        assert!(is_rf_active(false, false, false));
+        assert!(!should_silence_afhds2a(RfProtocol::Afhds2a, true));
+        assert!(should_silence_afhds2a(RfProtocol::Crsf, true));
+        assert!(should_silence_afhds2a(RfProtocol::Dsm, true));
+        assert!(should_silence_afhds2a(RfProtocol::Mpm, true));
+
+        // PPM Out enabled: RF inactive, A7105 silenced even when model protocol is AFHDS 2A
+        assert!(!is_rf_active(false, false, true));
+        assert!(should_silence_afhds2a(RfProtocol::Afhds2a, false));
+
+        // USB Simulator & USB-UART Passthrough also silence RF
+        assert!(!is_rf_active(true, false, false));
+        assert!(!is_rf_active(false, true, false));
     }
 }

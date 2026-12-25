@@ -14,6 +14,9 @@ pub trait ToneOutput {
     /// Turn off hardware audio generation.
     fn off(&mut self);
 
+    /// Set hardware tone volume percentage (`0..=100`, default `50`).
+    fn set_volume(&mut self, _volume_pct: u8) {}
+
     /// Periodic tick for drivers that manage amplifier warm-up or delayed auto-mute.
     fn tick(&mut self, _elapsed_ms: u16) {}
 
@@ -158,6 +161,8 @@ impl StorageBus for NullStorageBus {
 pub enum SerialFraming {
     Format8N1,
     Format8E2,
+    Format8E1,
+    Format8O1,
 }
 
 /// Physical duplex & bus topology for RF UART routing.
@@ -241,6 +246,26 @@ pub trait SerialPort {
             cfg.duplex == SerialDuplex::HalfDuplexSport,
         );
         self.set_module_power(enabled);
+    }
+
+    /// Configure the target UART directly with an arbitrary baud rate and framing for USB-UART passthrough.
+    /// Does not toggle module power; callers manage power sequencing separately.
+    fn configure_passthrough(
+        &mut self,
+        _enabled: bool,
+        _external_bay: bool,
+        _half_duplex_sport: bool,
+        _baud_rate: u32,
+        _framing: SerialFraming,
+    ) {
+    }
+
+    /// Drive the internal RF module bootloader pin (`INT_RF_BOOTCMD`), if wired on this board.
+    fn set_internal_boot_pin(&mut self, _high: bool) {}
+
+    /// Returns `true` if this board has a wired internal RF bootloader pin (`INT_RF_BOOTCMD`).
+    fn has_internal_boot_pin(&self) -> bool {
+        false
     }
 }
 
@@ -337,6 +362,14 @@ pub trait KeyDriver {
 
     /// Configure J4 pins as GPIO inputs with pull-ups.
     fn init_j4_keys(&mut self, _enabled: bool) {}
+
+    /// Read 6-button customizable function switch array raw pressed bitmask (bits 0..5 = SW1..SW6).
+    fn read_func_switches(&mut self) -> u8 {
+        0
+    }
+
+    /// Drive 6-button indicator LEDs bitmask (bits 0..5 = LED1..LED6, 1 = ON).
+    fn set_func_switch_leds(&mut self, _mask: u8) {}
 }
 
 /// Dummy key driver returning no keys pressed (0).
@@ -616,6 +649,68 @@ impl RfBus for NullRfBus {
     fn disable_gio2_irq(&mut self) {}
 }
 
+/// USB CDC-ACM PSTN line coding (`SET_LINE_CODING` / `GET_LINE_CODING`, 7-byte little-endian).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct UsbLineCoding {
+    pub baud_rate: u32,
+    /// `0` = 1 stop bit, `1` = 1.5 stop bits, `2` = 2 stop bits.
+    pub stop_bits: u8,
+    /// `0` = None, `1` = Odd, `2` = Even.
+    pub parity: u8,
+    /// Typically `8`.
+    pub data_bits: u8,
+}
+
+impl UsbLineCoding {
+    pub const DEFAULT: Self = Self {
+        baud_rate: 115_200,
+        stop_bits: 0,
+        parity: 0,
+        data_bits: 8,
+    };
+
+    pub const fn from_bytes(b: &[u8; 7]) -> Self {
+        let baud_rate = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        Self {
+            baud_rate,
+            stop_bits: b[4],
+            parity: b[5],
+            data_bits: b[6],
+        }
+    }
+
+    pub const fn to_bytes(self) -> [u8; 7] {
+        let br = self.baud_rate.to_le_bytes();
+        [
+            br[0],
+            br[1],
+            br[2],
+            br[3],
+            self.stop_bits,
+            self.parity,
+            self.data_bits,
+        ]
+    }
+
+    pub const fn to_serial_framing(self) -> SerialFraming {
+        match (self.parity, self.stop_bits) {
+            (2, 2) => SerialFraming::Format8E2,
+            (2, _) => SerialFraming::Format8E1,
+            (1, _) => SerialFraming::Format8O1,
+            _ => SerialFraming::Format8N1,
+        }
+    }
+
+    pub const fn framing_str(self) -> &'static str {
+        match self.to_serial_framing() {
+            SerialFraming::Format8N1 => "8N1",
+            SerialFraming::Format8E1 => "8E1",
+            SerialFraming::Format8E2 => "8E2",
+            SerialFraming::Format8O1 => "8O1",
+        }
+    }
+}
+
 /// USB hardware peripheral driver (transceiver, PMA endpoints, and enumeration).
 pub trait UsbDriver {
     /// Initialize USB peripheral hardware in the specified mode (0=Off, 1=Joystick, 2=Serial, 3=Composite).
@@ -633,6 +728,35 @@ pub trait UsbDriver {
 
     /// Check if USB is configured and attached in Joystick simulation mode.
     fn is_sim_mode(&self) -> bool;
+
+    /// Returns `true` if USB host enumeration (`SET_CONFIGURATION`) has completed.
+    fn is_configured(&self) -> bool {
+        false
+    }
+
+    /// Enable or disable raw CDC-ACM passthrough mode (bypasses CLI `SerialHandler`).
+    fn set_passthrough_mode(&mut self, _enabled: bool) {}
+
+    /// Return the current host-configured CDC-ACM line coding.
+    fn current_line_coding(&self) -> UsbLineCoding {
+        UsbLineCoding::DEFAULT
+    }
+
+    /// Consume and return any newly received `SET_LINE_CODING` update from the USB host.
+    fn take_line_coding_changed(&mut self) -> Option<UsbLineCoding> {
+        None
+    }
+
+    /// Read raw CDC-ACM OUT bytes received from the USB host during passthrough mode.
+    fn read_raw(&mut self, _buf: &mut [u8]) -> usize {
+        0
+    }
+
+    /// Queue raw CDC-ACM IN bytes to transmit to the USB host during passthrough mode.
+    /// Returns the number of bytes accepted (0 if the IN endpoint is currently busy).
+    fn write_raw(&mut self, _data: &[u8]) -> usize {
+        0
+    }
 }
 
 /// Dummy USB driver for tests.

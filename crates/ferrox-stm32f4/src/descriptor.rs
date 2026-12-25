@@ -175,6 +175,24 @@ impl SwitchDef {
     }
 }
 
+/// Internal RF UART peripheral & pin mapping for STM32F407 targets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InternalRfUart {
+    /// `USART1` on `PB6` (TX) / `PB7` (RX), APB2 (84 MHz), `DMA2_Stream2` Ch 4.
+    Usart1Pb6Pb7,
+    /// `USART3` on `PB10` (TX) / `PB11` (RX), APB1 (42 MHz), `DMA1_Stream1` Ch 4 (Jumper T-Pro V2 / T12).
+    Usart3Pb10Pb11,
+}
+
+/// External module bay Pin 1 TX hardware mapping for STM32F407 targets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExternalRfTxPin {
+    /// `PC6` (`USART6_TX` AF8 / `TIM8_CH1` AF3) + `PC7` (`USART6_RX` AF8).
+    Usart6Pc6Pc7,
+    /// `PA7` (`TIM8_CH1N` AF3); no `USART6` (frees `PC6` for `INT_RF_PWR` on Jumper T-Pro V2 / T12).
+    Tim8Ch1nPa7,
+}
+
 /// Shared trait defining hardware pinouts and inversions for STM32F407 Q X7 family boards.
 pub trait Qx7HalDescriptor: 'static {
     /// Invert stick axes: `[RV, RH, LV, LH]`.
@@ -202,12 +220,12 @@ pub trait Qx7HalDescriptor: 'static {
     const EEPROM_SDA: PinDef = PinDef::new(Port::B, 9);
     const EEPROM_WP: PinDef = PinDef::new(Port::D, 10);
 
-    /// MicroSD card SPI2 pins.
+    /// MicroSD card SPI2 pins (`SD_DETECT` is `None` on boards with soldered SPI storage like GX12).
     const SD_CS: PinDef = PinDef::new(Port::B, 12);
     const SD_SCK: PinDef = PinDef::new(Port::B, 13);
     const SD_MISO: PinDef = PinDef::new(Port::B, 14);
     const SD_MOSI: PinDef = PinDef::new(Port::B, 15);
-    const SD_DETECT: PinDef = PinDef::new(Port::D, 9);
+    const SD_DETECT: Option<PinDef> = Some(PinDef::new(Port::D, 9));
 
     /// Rotary encoder secondary pin (PE10 on RM, PE11 on QX7/Jumper).
     const ROTENC_PIN_B: u8 = 10;
@@ -248,16 +266,31 @@ pub trait Qx7HalDescriptor: 'static {
     const SW_SG: SwitchDef = SwitchDef::None;
     const SW_SH: SwitchDef = SwitchDef::None;
 
-    /// Soft-power latch output pin (`PD0` on Q X7/Pocket/Zorro, `PD1` on GX12).
+    /// 6-button customizable Function Switch GPIO inputs (`SW1..SW6`, active LOW, e.g. T-Pro V2 `PG7..PG2`).
+    const FUNC_SW_PINS: Option<[PinDef; 6]> = None;
+    /// 6-button Function Switch indicator LEDs (`LED1..LED6`, active HIGH, e.g. T-Pro V2 `PF5..PF0`).
+    const FUNC_SW_LED_PINS: Option<[PinDef; 6]> = None;
+
+    /// True if `PA5` (`ADC1_IN5`) is wired as an extra analog input (Boxer 6-pos block / GX12 SL2).
+    const HAS_PA5_EXTRA_ADC: bool = false;
+    /// True if primary gimbals use FlySky serial Hall protocol on `UART4` (`PA0`/`PA1`, `HALL_SYNC = PE7`, GX12).
+    const HAS_FLYSKY_HALL_GIMBALS: bool = false;
+
+    /// Soft-power latch output pin (`PD0` on Q X7 / Pocket / Zorro / Boxer / GX12).
     const PWR_ON_PIN: PinDef = PinDef::new(Port::D, 0);
-    /// Soft-power button input pin (`PD1` on Q X7/Pocket/Zorro, `PD0` on GX12).
+    /// Soft-power button input pin (`PD1` on Q X7 / Pocket / Zorro / Boxer / GX12).
     const PWR_SWITCH_PIN: PinDef = PinDef::new(Port::D, 1);
 
     /// True if display controller is a 128x64 SSD1309 SPI OLED (GX12) instead of ST7567 LCD.
     const IS_OLED_SSD1309: bool = false;
+    /// Optional OLED VCC enable pin (`PD11` active HIGH on GX12 per EdgeTX `hal.h:696-698`).
+    const OLED_VCC_CS: Option<PinDef> = None;
 
-    /// True if switches SA..SH are attached to PCA9555/TCA9539 I2C2 expanders on PB10/PB11 (GX12).
+    /// True if switches SA..SH and SW1..SW6 are attached to PCA9555/TCA9539 I2C2 expanders on PB10/PB11 (GX12).
     const HAS_PCA9555_SWITCHES: bool = false;
+
+    /// Whether switch/function-button indicator LEDs are driven via WS2812 strip on `PA8` (`TIM1_CH1` + `DMA2_Stream5` Ch 6, e.g. GX12).
+    const HAS_WS2812_SWITCH_LEDS: bool = false;
 
     /// Status LED pin.
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::E, 2));
@@ -265,9 +298,13 @@ pub trait Qx7HalDescriptor: 'static {
     /// Internal RF power and bootloader control pins.
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 4);
     const INT_RF_BOOTCMD: Option<PinDef> = Some(PinDef::new(Port::B, 1));
+    /// Internal RF module UART peripheral & pin mapping.
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart1Pb6Pb7;
 
-    /// External RF module bay power switch pin (`PD8` on most STM32F4 radios).
+    /// External RF module bay power switch pin (`PD8` on most STM32F4 radios, `PE0` on GX12).
     const EXT_RF_PWR: PinDef = PinDef::new(Port::D, 8);
+    /// External RF bay Pin 1 TX hardware mapping.
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Usart6Pc6Pc7;
 
     /// External S.Port (`PD4`) direction polarity: `true` = HIGH for TX / LOW for RX (RadioMaster/Jumper),
     /// `false` = LOW for TX / HIGH for RX (FrSky Q X7 ACCESS / X9D+ 2019).
@@ -294,6 +331,7 @@ pub struct BoxerHal;
 impl Qx7HalDescriptor for BoxerHal {
     const STICK_INVERT: [bool; 4] = [false, true, true, false];
     const S2_INVERT: bool = true;
+    const HAS_PA5_EXTRA_ADC: bool = true; // P3 6-pos push-button ladder on PA5 (ADC1_IN5)
     const KEY_ENTER: PinDef = PinDef::new(Port::A, 10);
     const SW_SB: SwitchDef = SwitchDef::ThreePos {
         high: PinDef::new(Port::E, 7),
@@ -345,7 +383,8 @@ impl Qx7HalDescriptor for Qx7Hal {
     const S1_INVERT: bool = false;
     const S2_INVERT: bool = false;
     const LCD_VERT_INVERT: bool = false;
-    const LCD_HORIZ_INVERT: bool = false;
+    // ST7567 MX=1 (0xA1) + 4-column RAM offset matches EdgeTX x7/x7access (!LCD_VERTICAL_INVERT)
+    const LCD_HORIZ_INVERT: bool = true;
     const EEPROM_WP: PinDef = PinDef::new(Port::B, 5);
     const ROTENC_PIN_B: u8 = 11;
     const ROTENC_INVERT: bool = false;
@@ -375,6 +414,7 @@ impl Qx7HalDescriptor for Qx7Hal {
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::B, 1));
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 5);
     const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const TELEMETRY_DIR_TX_HIGH: bool = false;
 }
 
 /// Jumper T-Pro V2 HAL Descriptor.
@@ -412,9 +452,29 @@ impl Qx7HalDescriptor for TProV2Hal {
     const SW_SF: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 1));
     const SW_SG: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 10));
     const SW_SH: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::G, 9));
+    // 6 front customizable Function Switches (EdgeTX tprov2.json: SW1..SW6 = PG7..PG2)
+    const FUNC_SW_PINS: Option<[PinDef; 6]> = Some([
+        PinDef::new(Port::G, 7),
+        PinDef::new(Port::G, 6),
+        PinDef::new(Port::G, 5),
+        PinDef::new(Port::G, 4),
+        PinDef::new(Port::G, 3),
+        PinDef::new(Port::G, 2),
+    ]);
+    // 6 front Function Switch LEDs (EdgeTX hal.h:161-168: FSLED 1..6 = PF5..PF0, active HIGH)
+    const FUNC_SW_LED_PINS: Option<[PinDef; 6]> = Some([
+        PinDef::new(Port::F, 5),
+        PinDef::new(Port::F, 4),
+        PinDef::new(Port::F, 3),
+        PinDef::new(Port::F, 2),
+        PinDef::new(Port::F, 1),
+        PinDef::new(Port::F, 0),
+    ]);
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::B, 1));
     const INT_RF_PWR: PinDef = PinDef::new(Port::C, 6);
-    const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const INT_RF_BOOTCMD: Option<PinDef> = Some(PinDef::new(Port::F, 11));
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart3Pb10Pb11;
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Tim8Ch1nPa7;
 }
 
 /// Jumper T12 HAL Descriptor.
@@ -427,8 +487,15 @@ impl Qx7HalDescriptor for T12Hal {
     const S2_INVERT: bool = false;
     const LCD_VERT_INVERT: bool = true;
     const LCD_HORIZ_INVERT: bool = false;
+    const EEPROM_SCL: PinDef = PinDef::new(Port::B, 6);
+    const EEPROM_SDA: PinDef = PinDef::new(Port::B, 7);
+    const EEPROM_WP: PinDef = PinDef::new(Port::B, 9);
     const SW_SE: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::E, 14));
     const SW_SF: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::E, 1));
+    const INT_RF_PWR: PinDef = PinDef::new(Port::C, 6);
+    const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const INT_RF_UART: InternalRfUart = InternalRfUart::Usart3Pb10Pb11;
+    const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Tim8Ch1nPa7;
 }
 
 /// FrSky Taranis X9D+ HAL Descriptor.
@@ -503,21 +570,24 @@ impl Qx7HalDescriptor for At9sProHal {
     const LED_STATUS: Option<PinDef> = None;
 }
 
-/// RadioMaster GX12 HAL Descriptor.
+/// RadioMaster GX12 HAL Descriptor (verified against EdgeTX `hal.h`, `gx12.json`, and `gx12/bsp_io.cpp`).
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Gx12Hal;
 
 impl Qx7HalDescriptor for Gx12Hal {
-    const STICK_INVERT: [bool; 4] = [false, true, true, false];
-    const S1_INVERT: bool = false;
-    const S2_INVERT: bool = true;
+    const STICK_INVERT: [bool; 4] = [false, false, false, false];
+    const S1_INVERT: bool = true; // P1 (PA2) inverted per gx12.json
+    const S2_INVERT: bool = true; // P2 (PA3) inverted per gx12.json
+    const SD_DETECT: Option<PinDef> = None; // Soldered SPI flash chip (PD9 is BT RX)
     const LCD_VERT_INVERT: bool = false;
     const LCD_HORIZ_INVERT: bool = false;
     const IS_OLED_SSD1309: bool = true;
+    const OLED_VCC_CS: Option<PinDef> = Some(PinDef::new(Port::D, 11)); // OLED VCC enable (EdgeTX hal.h:697)
     const HAS_PCA9555_SWITCHES: bool = true;
-    const PWR_ON_PIN: PinDef = PinDef::new(Port::D, 1);
-    const PWR_SWITCH_PIN: PinDef = PinDef::new(Port::D, 0);
-    const INT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
+    const HAS_WS2812_SWITCH_LEDS: bool = true; // 8-LED WS2812 strip on PA8 (TIM1_CH1 + DMA2_Stream5 Ch6)
+    const HAS_PA5_EXTRA_ADC: bool = true; // SL2 slider on PA5 (ADC1_IN5)
+    const HAS_FLYSKY_HALL_GIMBALS: bool = true; // UART4 PA0/PA1 + HALL_SYNC PE7
+    const EXT_RF_PWR: PinDef = PinDef::new(Port::E, 0);
     const KEY_ENTER: PinDef = PinDef::new(Port::A, 10);
     const SW_SA: SwitchDef = SwitchDef::None;
     const SW_SB: SwitchDef = SwitchDef::None;
@@ -530,23 +600,32 @@ impl Qx7HalDescriptor for Gx12Hal {
     const LED_STATUS: Option<PinDef> = Some(PinDef::new(Port::A, 7));
 }
 
-/// PCA9555 / TCA9539 I2C2 (PB10 SCL, PB11 SDA) 16-bit GPIO switch expander driver for GX12.
+/// Dual PCA9555 / TCA9539 I2C2 (PB10 SCL, PB11 SDA) 16-bit GPIO switch expander driver for GX12.
+/// - `0x74`: Primary switches SA..SH (EdgeTX `gx12.json` bit mapping)
+/// - `0x75`: 6 Function Switches SW1..SW6 (bits 0..5, active LOW)
+/// - `PE15`: Active-LOW hardware reset pin (`IO_RESET_GPIO`, driven HIGH during normal operation).
 pub mod pca9555 {
     use super::*;
 
-    const PCA9555_ADDR_PRIMARY: u8 = 0x74;
-    const PCA9555_ADDR_ALT: u8 = 0x75;
+    const PCA9555_ADDR_SW: u8 = 0x74;
+    const PCA9555_ADDR_FS: u8 = 0x75;
+    const IO_RESET_PIN: PinDef = PinDef::new(Port::E, 15);
     const I2C_TIMEOUT: u32 = 15_000;
 
-    static mut CACHED_PORTS: u16 = 0xFFFF;
-    static mut DETECTED_ADDR: u8 = 0;
+    static mut CACHED_SW_PORTS: u16 = 0xFFFF;
+    static mut CACHED_FS_PORTS: u16 = 0xFFFF;
 
-    /// Initialize I2C2 on PB10 (SCL, AF4) and PB11 (SDA, AF4) at 400 kHz Fast Mode (APB1 = 42 MHz).
+    /// Initialize I2C2 on PB10 (SCL, AF4) and PB11 (SDA, AF4) at 400 kHz Fast Mode (APB1 = 42 MHz)
+    /// and release the PCA9555/TCA9539 expanders from reset via `PE15` HIGH.
     pub fn init() {
         unsafe {
             let rcc = &*pac::RCC::ptr();
             let gpiob = &*pac::GPIOB::ptr();
             let i2c2 = &*pac::I2C2::ptr();
+
+            // 0. Release PCA9555/TCA9539 expanders from reset (IO_RESET_GPIO = PE15 HIGH)
+            IO_RESET_PIN.enable_clock_and_output(true);
+            cortex_m::asm::delay(168 * 50); // ~50 us settle after reset release
 
             // 1. Enable GPIOB (bit 1) and I2C2 (APB1 bit 22) clocks with read-back (ES0182 2.1.13)
             rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 1)));
@@ -581,13 +660,12 @@ pub mod pca9555 {
             i2c2.trise.write(|w| w.bits(14));
             i2c2.cr1.write(|w| w.bits(1 << 0)); // PE = 1
 
-            // Probe primary (0x74) or secondary (0x75) expander
-            if let Some(val) = read_ports_raw(PCA9555_ADDR_PRIMARY) {
-                DETECTED_ADDR = PCA9555_ADDR_PRIMARY;
-                CACHED_PORTS = val;
-            } else if let Some(val) = read_ports_raw(PCA9555_ADDR_ALT) {
-                DETECTED_ADDR = PCA9555_ADDR_ALT;
-                CACHED_PORTS = val;
+            // 4. Initial read of both switch expander (0x74) and function-switch expander (0x75)
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_SW) {
+                CACHED_SW_PORTS = val;
+            }
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_FS) {
+                CACHED_FS_PORTS = val;
             }
         }
     }
@@ -702,18 +780,27 @@ pub mod pca9555 {
         }
     }
 
-    /// Refresh cached 16-bit switch port state and return `(SA_adc, SB_adc, SC_adc, SD_adc)`.
+    /// Pulse active-LOW `IO_RESET_GPIO` (`PE15`) to recover a wedged PCA9555/TCA9539 expander.
+    #[inline]
+    fn pulse_reset() {
+        IO_RESET_PIN.set_low();
+        cortex_m::asm::delay(168 * 2); // ~2 us (>= 6 ns datasheet min)
+        IO_RESET_PIN.set_high();
+    }
+
+    /// Refresh cached switch (`0x74`) and function-switch (`0x75`) expander state and return
+    /// `(SA_adc, SB_adc, SC_adc, SD_adc)` per EdgeTX `gx12.json` pinout.
     pub fn poll_primary_virtual_adc() -> (u16, u16, u16, u16) {
         let ports = unsafe {
-            let addr = if DETECTED_ADDR != 0 {
-                DETECTED_ADDR
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_SW) {
+                CACHED_SW_PORTS = val;
             } else {
-                PCA9555_ADDR_PRIMARY
-            };
-            if let Some(val) = read_ports_raw(addr) {
-                CACHED_PORTS = val;
+                pulse_reset();
             }
-            CACHED_PORTS
+            if let Some(val) = read_ports_raw(PCA9555_ADDR_FS) {
+                CACHED_FS_PORTS = val;
+            }
+            CACHED_SW_PORTS
         };
 
         let is_low = |bit: u8| ((ports >> bit) & 1) == 0;
@@ -729,16 +816,16 @@ pub mod pca9555 {
         };
 
         (
-            two_pos_adc(0),      // SA (Port 0 bit 0)
-            three_pos_adc(1, 2), // SB (Port 0 bits 1, 2)
-            three_pos_adc(3, 4), // SC (Port 0 bits 3, 4)
-            two_pos_adc(5),      // SD (Port 0 bit 5)
+            two_pos_adc(14),       // SA (PCA95XX_PIN_14)
+            three_pos_adc(10, 11), // SB (high=PIN_10, low=PIN_11)
+            three_pos_adc(5, 4),   // SC (high=PIN_5, low=PIN_4)
+            two_pos_adc(1),        // SD (PCA95XX_PIN_1)
         )
     }
 
-    /// Return decoded `(SE, SF, SG, SH)` from cached PCA9555 Port 1 state.
+    /// Return decoded `(SE, SF, SG, SH)` from cached `0x74` PCA9555 state (EdgeTX `gx12.json`).
     pub fn read_ext_switches() -> (SwitchPos, SwitchPos, SwitchPos, SwitchPos) {
-        let ports = unsafe { CACHED_PORTS };
+        let ports = unsafe { CACHED_SW_PORTS };
         let is_low = |bit: u8| ((ports >> bit) & 1) == 0;
         let two_pos = |bit: u8| {
             if is_low(bit) {
@@ -758,10 +845,200 @@ pub mod pca9555 {
         };
 
         (
-            three_pos(8, 9),   // SE (Port 1 bits 0, 1)
-            three_pos(10, 11), // SF (Port 1 bits 2, 3)
-            two_pos(12),       // SG (Port 1 bit 4)
-            two_pos(13),       // SH (Port 1 bit 5)
+            three_pos(12, 13), // SE (high=PIN_12, low=PIN_13)
+            three_pos(3, 2),   // SF (high=PIN_3, low=PIN_2)
+            two_pos(15),       // SG (PCA95XX_PIN_15)
+            two_pos(0),        // SH (PCA95XX_PIN_0)
         )
+    }
+
+    /// Return 6-button Function Switch pressed bitmask (bits 0..5 = SW1..SW6, active LOW on `0x75`).
+    pub fn read_func_switches() -> u8 {
+        let ports = unsafe { CACHED_FS_PORTS };
+        ((!ports) & 0x3F) as u8
+    }
+
+    /// Return GX12 illuminated toggle switch bits for WS2812 indices 6 (`SD`, `PIN_1`) and 7 (`SA`, `PIN_14`).
+    pub fn read_sa_sd_led_bits() -> u8 {
+        let ports = unsafe { CACHED_SW_PORTS };
+        let mut bits = 0u8;
+        if ((ports >> 1) & 1) == 0 {
+            bits |= 1 << 6; // SD active (cfs_idx = 6)
+        }
+        if ((ports >> 14) & 1) == 0 {
+            bits |= 1 << 7; // SA active (cfs_idx = 7)
+        }
+        bits
+    }
+}
+
+/// GX12 8-LED WS2812 switch strip driver on `PA8` (`TIM1_CH1` AF1 + `DMA2_Stream5` Ch 6).
+///
+/// Verified against STM32F407 RM0090 (Table 43, §10.3.17, §17.4) and EdgeTX `gx12.json` /
+/// `stm32_rgbleds.cpp` (`RGB_LEDS_900NS` @ 168 MHz APB2 timer clock, `RGBLEDS_GRB` byte order):
+/// - Period: `154` ticks (`ARR = 153`) = `916.7 ns` (spec `917 ns`)
+/// - Bit `1` high: `98` ticks = `583.3 ns` (spec `583 ns`)
+/// - Bit `0` high: `42` ticks = `250.0 ns` (spec `250 ns`)
+/// - Indices `0..5`: `SW1..SW6`; index `6`: `SD`; index `7`: `SA`.
+pub mod ws2812 {
+    use core::sync::atomic::{fence, Ordering};
+    use stm32f4::stm32f407 as pac;
+
+    const LED_COUNT: usize = 8;
+    const LEAD_ZERO_SLOTS: usize = 2;
+    const TRAIL_ZERO_SLOTS: usize = 4;
+    const FRAME_SLOTS: usize = LEAD_ZERO_SLOTS + (LED_COUNT * 24) + TRAIL_ZERO_SLOTS;
+
+    const TIM1_ARR: u32 = 153; // 154 ticks @ 168 MHz = 916.7 ns
+    const T1H_TICKS: u16 = 98; // 583.3 ns
+    const T0H_TICKS: u16 = 42; // 250.0 ns
+
+    static mut DMA_BUF: [u16; FRAME_SLOTS] = [0; FRAME_SLOTS];
+    static mut INITIALIZED: bool = false;
+    static mut LAST_MASK: u16 = 0xFFFF; // Sentinel forces initial flush after boot
+
+    /// Initialize `PA8` (AF1, pull-down, high-speed), `TIM1_CH1` PWM1 (CCR1=0), and `DMA2` clock.
+    /// Keeps `PA8` actively driven LOW (`CCR1 = 0`) between frames so the WS2812 reset latch holds.
+    pub fn init() {
+        unsafe {
+            let rcc = &*pac::RCC::ptr();
+            let gpioa = &*pac::GPIOA::ptr();
+            let tim1 = &*pac::TIM1::ptr();
+
+            // 1. Enable GPIOA (bit 0) + DMA2 (bit 22) and TIM1 (APB2 bit 0) clocks (ES0182 §2.1.13)
+            rcc.ahb1enr
+                .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 22)));
+            let _ = rcc.ahb1enr.read().bits();
+            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
+            let _ = rcc.apb2enr.read().bits();
+
+            // 2. Configure PA8: AF1 (TIM1_CH1), push-pull, very high speed, pull-down
+            gpioa
+                .moder
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
+            gpioa.otyper.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+            gpioa
+                .ospeedr
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x03 << 16)));
+            gpioa
+                .pupdr
+                .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
+            gpioa
+                .afrh
+                .modify(|r, w| w.bits((r.bits() & !0x0F) | 0x01));
+
+            // 3. Configure TIM1_CH1 in PWM Mode 1 with preload and CCR1 = 0 (constant LOW)
+            tim1.cr1.write(|w| w.bits(0));
+            tim1.dier.write(|w| w.bits(0));
+            tim1.psc.write(|w| w.bits(0));
+            tim1.arr.write(|w| w.bits(TIM1_ARR));
+            tim1.ccr1().write(|w| w.bits(0));
+            tim1.ccmr1_output()
+                .write(|w| w.bits((0b110 << 4) | (1 << 3))); // OC1M=PWM1, OC1PE=1
+            tim1.ccer.write(|w| w.bits(1 << 0)); // CC1E=1, active high
+            tim1.bdtr.write(|w| w.bits((1 << 15) | (1 << 11))); // MOE=1, OSSR=1
+            tim1.egr.write(|w| w.bits(1 << 0)); // UG=1 to load shadow regs
+            tim1.sr.write(|w| w.bits(0));
+            tim1.cr1.write(|w| w.bits((1 << 7) | (1 << 0))); // ARPE=1, CEN=1
+
+            INITIALIZED = true;
+            LAST_MASK = 0xFFFF;
+        }
+    }
+
+    #[inline]
+    fn encode_byte(dst: *mut u16, offset: usize, mut val: u8) {
+        for bit in 0..8 {
+            let ticks = if (val & 0x80) != 0 {
+                T1H_TICKS
+            } else {
+                T0H_TICKS
+            };
+            unsafe {
+                core::ptr::write_volatile(dst.add(offset + bit), ticks);
+            }
+            val <<= 1;
+        }
+    }
+
+    /// Update the 8 GX12 switch LEDs (`bits 0..5 = SW1..SW6`, `bit 6 = SD`, `bit 7 = SA`).
+    /// Non-blocking: skips if a 180 us DMA frame is still in flight and retries on the next tick.
+    pub fn update(mask: u8) {
+        unsafe {
+            if !INITIALIZED {
+                return;
+            }
+            let dma2 = &*pac::DMA2::ptr();
+            let tim1 = &*pac::TIM1::ptr();
+            let stream5 = &dma2.st[5];
+
+            // If previous DMA frame is still active, retry on the next tick.
+            if (stream5.cr.read().bits() & 1) != 0 {
+                return;
+            }
+
+            // DMA completed: disable UDE request source so TIM1 stays quiet with CCR1 = 0.
+            tim1.dier.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+
+            if LAST_MASK == mask as u16 {
+                return;
+            }
+
+            // Fill DMA buffer (GRB byte order, 2 leading + 4 trailing zero slots)
+            let buf_ptr = core::ptr::addr_of_mut!(DMA_BUF) as *mut u16;
+            for i in 0..LEAD_ZERO_SLOTS {
+                core::ptr::write_volatile(buf_ptr.add(i), 0);
+            }
+            for led in 0..LED_COUNT {
+                let on = (mask & (1u8 << led)) != 0;
+                let (r, g, b): (u8, u8, u8) = if !on {
+                    (0, 0, 0)
+                } else if led < 6 {
+                    // SW1..SW6: crisp cyan-white
+                    (0, 48, 64)
+                } else if led == 6 {
+                    // SD (cfs_idx 6): emerald green
+                    (0, 56, 20)
+                } else {
+                    // SA (cfs_idx 7): warm amber/rust
+                    (64, 24, 0)
+                };
+                let base = LEAD_ZERO_SLOTS + (led * 24);
+                encode_byte(buf_ptr, base, g);
+                encode_byte(buf_ptr, base + 8, r);
+                encode_byte(buf_ptr, base + 16, b);
+            }
+            let trail_start = LEAD_ZERO_SLOTS + (LED_COUNT * 24);
+            for i in 0..TRAIL_ZERO_SLOTS {
+                core::ptr::write_volatile(buf_ptr.add(trail_start + i), 0);
+            }
+
+            fence(Ordering::Release);
+            cortex_m::asm::dsb();
+
+            // Clear DMA2 Stream 5 flags (HIFCR bits 11:6 = 0x3D << 6, RM0090 §10.5.4)
+            dma2.hifcr.write(|w| w.bits(0x3D << 6));
+            stream5.par.write(|w| w.bits(tim1.ccr1().as_ptr() as u32));
+            stream5.m0ar.write(|w| w.bits(buf_ptr as u32));
+            stream5.ndtr.write(|w| w.bits(FRAME_SLOTS as u32));
+            stream5.cr.write(|w| {
+                w.bits(
+                    (6 << 25) // CHSEL = 6 (TIM1_UP, RM0090 Table 43)
+                        | (2 << 16) // PL = High
+                        | (1 << 13) // MSIZE = 16-bit
+                        | (1 << 11) // PSIZE = 16-bit
+                        | (1 << 10) // MINC = 1
+                        | (1 << 6) // DIR = Memory-to-Peripheral
+                        | (1 << 0), // EN = 1
+                )
+            });
+
+            // Start frame on next TIM1 update event
+            tim1.cnt.write(|w| w.bits(0));
+            tim1.sr.write(|w| w.bits(0));
+            tim1.dier.modify(|r, w| w.bits(r.bits() | (1 << 8))); // UDE = 1
+
+            LAST_MASK = mask as u16;
+        }
     }
 }

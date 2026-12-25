@@ -1,4 +1,4 @@
-//! FlySky FS-i6S board profile and touchscreen idle hook.
+//! FlySky FS-i6S / Turnigy i6S / Turnigy Evolution unified board profile and touchscreen idle hook.
 
 use super::{
     BoardIdleHook, BoardProfile, DiagPage, HardwareExtItem, MainMenuItem, RadioSetupItem,
@@ -48,6 +48,9 @@ impl BoardProfile for I6sSpec {
     const HAS_REAR_AND_J4_SWITCHES: bool = true;
     const HAS_SOFT_POWER_LATCH: bool = true;
 
+    // 3.2V minimum supports Turnigy Evolution (1S LiPo) and 1S-modded i6S alongside 4xAA
+    const VBAT_WARN_MIN_DECI: u8 = 32;
+
     const MAIN_MENU_ITEMS: &'static [MainMenuItem] = &[
         MainMenuItem::ModelSelect,
         MainMenuItem::ModelSetup,
@@ -68,12 +71,15 @@ impl BoardProfile for I6sSpec {
     const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
         RadioSetupItem::ThrottleTrim,
         RadioSetupItem::Beeper,
+        RadioSetupItem::BeepVolume,
         RadioSetupItem::ToneStyle,
         RadioSetupItem::BacklightTimeout,
         RadioSetupItem::BacklightBrightness,
         RadioSetupItem::LcdContrast,
         RadioSetupItem::BatteryWarn,
         RadioSetupItem::UsbMode,
+        #[cfg(feature = "usb-passthrough")]
+        RadioSetupItem::UsbPassthrough,
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::RearLeftFunc,
         RadioSetupItem::RearRightFunc,
@@ -81,6 +87,7 @@ impl BoardProfile for I6sSpec {
         RadioSetupItem::StickMode,
         RadioSetupItem::GimbalType,
         RadioSetupItem::SwitchBeep,
+        RadioSetupItem::Units,
         RadioSetupItem::InputSetupSubmenu,
     ];
 
@@ -137,6 +144,7 @@ impl BoardProfile for I6sSpec {
 
     const AUX_SOURCES: &'static [u8] = &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+        58,
     ];
 
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[
@@ -148,6 +156,8 @@ impl BoardProfile for I6sSpec {
         RfProtocol::Cc2500,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm,
+        #[cfg(feature = "rf-mpm")]
+        RfProtocol::Mpm,
     ];
     const DEFAULT_PROTOCOL: RfProtocol = RfProtocol::Afhds2a;
     const HAS_INTERNAL_AFHDS2A: bool = true;

@@ -29,6 +29,10 @@ impl Qx7FamilyProfile for BoxerSpec {
     .as_bytes();
 
     const HAS_S2_POT: bool = true;
+    const BUILTIN_ADC_COUNT: usize = 7;
+    const EXTRA_ANALOG_LABELS: &'static [&'static str] = &["6P:"];
+    const DEFAULT_ADC6_MODE: AdcInputMode = AdcInputMode::SixPos;
+    const HAS_ADC_6POS_BUTTONS: bool = true;
     const DEFAULT_SA_MODE: AdcInputMode = AdcInputMode::TwoPos;
     const DEFAULT_SB_MODE: AdcInputMode = AdcInputMode::ThreePos;
     const DEFAULT_SC_MODE: AdcInputMode = AdcInputMode::ThreePos;
@@ -43,7 +47,9 @@ impl Qx7FamilyProfile for BoxerSpec {
     const AUX_NAMES: &'static [&'static str] =
         &["SA:", "SB:", "SC:", "SD:", "S1:", "S2:", "SE:", "SF:"];
     const ADAPTIVE_CH_NAMES: &'static [&'static str] = &["A", "B", "C", "D", "1", "2", "E", "F"];
-    const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 58];
+    const AUX_SOURCES: &'static [u8] = &[
+        0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 37, 31, 32, 58, 59, 72, 73, 74, 75, 76, 77,
+    ];
 }
 
 impl_qx7_board_profile!(BoxerSpec);

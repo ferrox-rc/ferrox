@@ -98,10 +98,12 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
         let rcc = unsafe { &*pac::RCC::ptr() };
         let spi2 = unsafe { &*pac::SPI2::ptr() };
 
-        // 1. Check card detect pin (low = card inserted)
-        H::SD_DETECT.enable_clock_and_input_pullup();
-        if !H::SD_DETECT.is_low() {
-            return false;
+        // 1. Check card detect pin when present (low = card inserted; None on soldered SPI flash like GX12)
+        if let Some(det) = H::SD_DETECT {
+            det.enable_clock_and_input_pullup();
+            if !det.is_low() {
+                return false;
+            }
         }
 
         // 2. Enable SPI2 clock (bit 14 of APB1ENR)

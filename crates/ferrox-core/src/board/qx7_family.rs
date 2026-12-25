@@ -278,6 +278,11 @@ pub trait Qx7FamilyProfile: Copy + Clone + 'static {
     const STATUS_BANNER: &'static [u8];
 
     const HAS_S2_POT: bool;
+    const BUILTIN_ADC_COUNT: usize = 6;
+    const EXTRA_ANALOG_LABELS: &'static [&'static str] = &[];
+    const DEFAULT_ADC6_MODE: AdcInputMode = AdcInputMode::Pot;
+    const HAS_FUNC_SWITCHES: bool = false;
+    const HAS_ADC_6POS_BUTTONS: bool = false;
     const DEFAULT_SA_MODE: AdcInputMode;
     const DEFAULT_SB_MODE: AdcInputMode;
     const DEFAULT_SC_MODE: AdcInputMode;
@@ -325,6 +330,9 @@ macro_rules! impl_qx7_board_profile {
             const DISPLAY_HEIGHT: usize = <$spec as Qx7FamilyProfile>::DISPLAY_HEIGHT;
 
             const EXT_ADC_COUNT: usize = 0;
+            const BUILTIN_ADC_COUNT: usize = <$spec as Qx7FamilyProfile>::BUILTIN_ADC_COUNT;
+            const HAS_FUNC_SWITCHES: bool = <$spec as Qx7FamilyProfile>::HAS_FUNC_SWITCHES;
+            const HAS_ADC_6POS_BUTTONS: bool = <$spec as Qx7FamilyProfile>::HAS_ADC_6POS_BUTTONS;
             const DEFAULT_SB_MODE: AdcInputMode = <$spec as Qx7FamilyProfile>::DEFAULT_SB_MODE;
             const MAX_MIX_SRC: u8 = 45;
             const MAX_MIX_SWITCH: u8 = 22;
@@ -362,6 +370,7 @@ macro_rules! impl_qx7_board_profile {
             const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
                 RadioSetupItem::ThrottleTrim,
                 RadioSetupItem::Beeper,
+                RadioSetupItem::BeepVolume,
                 RadioSetupItem::ToneStyle,
                 #[cfg(feature = "voice-audio")]
                 RadioSetupItem::VoiceVolume,
@@ -374,9 +383,13 @@ macro_rules! impl_qx7_board_profile {
                 RadioSetupItem::LcdContrast,
                 RadioSetupItem::BatteryWarn,
                 RadioSetupItem::UsbMode,
+                RadioSetupItem::UsbPassthrough,
+                #[cfg(feature = "sd-logging")]
+                RadioSetupItem::FlashMulti,
                 RadioSetupItem::HardwareSetupSubmenu,
                 RadioSetupItem::StickMode,
                 RadioSetupItem::GimbalType,
+                RadioSetupItem::Units,
                 RadioSetupItem::InputSetupSubmenu,
             ];
 
@@ -473,19 +486,88 @@ macro_rules! impl_qx7_board_profile {
                 if raw == 0 {
                     return 0;
                 }
-                let mv = (raw as u64 * 3300 * 659) / (4095 * 160);
+                // Exact GCD-reduced form of (raw * 3300 * 659) / (4095 * 160) (GCD = 300)
+                let mv = (raw as u32 * 7249) / 2184;
                 let drop = if raw > 100 { 250 } else { 0 };
-                (mv as u32 + drop) as u16
+                (mv + drop) as u16
             }
 
             #[inline]
             fn set_j4_mode_enabled(_enabled: bool) {}
 
+            #[inline]
+            fn default_adc_mode(channel_idx: usize) -> AdcInputMode {
+                match channel_idx {
+                    0 => <$spec as Qx7FamilyProfile>::DEFAULT_SA_MODE,
+                    1 => <$spec as Qx7FamilyProfile>::DEFAULT_SB_MODE,
+                    2 => <$spec as Qx7FamilyProfile>::DEFAULT_SC_MODE,
+                    3 => <$spec as Qx7FamilyProfile>::DEFAULT_SD_MODE,
+                    6 => <$spec as Qx7FamilyProfile>::DEFAULT_ADC6_MODE,
+                    _ => AdcInputMode::Pot,
+                }
+            }
+
+            fn input_mode_rows(
+                _ext_switches_enabled: bool,
+                _ext_adc_enabled: bool,
+            ) -> ([crate::board::InputModeRow; 16], usize) {
+                use crate::board::{InputModeKind, InputModeRow};
+                let mut rows = [InputModeRow::EMPTY; 16];
+                let mut count = 0usize;
+                let mut push = |label: &'static str, kind: InputModeKind| {
+                    if count < rows.len() {
+                        rows[count] = InputModeRow { label, kind };
+                        count += 1;
+                    }
+                };
+                let aux_names = <$spec as Qx7FamilyProfile>::AUX_NAMES;
+                for i in 0..5usize {
+                    let lbl = if i < aux_names.len() {
+                        aux_names[i]
+                    } else {
+                        "AUX:"
+                    };
+                    push(lbl, InputModeKind::Adc(i as u8));
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_S2_POT {
+                    let lbl = if aux_names.len() > 5 {
+                        aux_names[5]
+                    } else {
+                        "S2:"
+                    };
+                    push(lbl, InputModeKind::Adc(5));
+                }
+                let extra_labels = <$spec as Qx7FamilyProfile>::EXTRA_ANALOG_LABELS;
+                for (k, &lbl) in extra_labels.iter().enumerate() {
+                    if 6 + k < 11 {
+                        push(lbl, InputModeKind::Adc((6 + k) as u8));
+                    }
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_SE {
+                    push("SE:", InputModeKind::ExtSwitch(0));
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_SF {
+                    push("SF:", InputModeKind::ExtSwitch(1));
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_SG {
+                    push("SG:", InputModeKind::ExtSwitch(2));
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_SH {
+                    push("SH:", InputModeKind::ExtSwitch(3));
+                }
+                if <$spec as Qx7FamilyProfile>::HAS_FUNC_SWITCHES {
+                    push("SW1-6:", InputModeKind::FuncSwitchArray);
+                }
+                (rows, count)
+            }
+
             fn is_source_available(radio: &RadioConfig, model: &ModelConfig, src: u8) -> bool {
+                let has_6btn = <$spec as Qx7FamilyProfile>::HAS_FUNC_SWITCHES
+                    || <$spec as Qx7FamilyProfile>::HAS_ADC_6POS_BUTTONS;
                 match src {
                     0..=4 => true,                       // None, Roll, Pitch, Thr, Yaw
-                    5 => radio.get_adc_mode(4).is_pot(), // S1
-                    6 => <$spec as Qx7FamilyProfile>::HAS_S2_POT && radio.get_adc_mode(5).is_pot(), // S2
+                    5 => radio.get_adc_mode(4).is_pot(), // S1 / P1
+                    6 => <$spec as Qx7FamilyProfile>::HAS_S2_POT && radio.get_adc_mode(5).is_pot(), // S2 / P2
                     7 => matches!(
                         radio.get_adc_mode(0),
                         AdcInputMode::TwoPos | AdcInputMode::ThreePos | AdcInputMode::InstantTrim
@@ -519,12 +601,25 @@ macro_rules! impl_qx7_board_profile {
                     32 => <$spec as Qx7FamilyProfile>::HAS_SF,
                     33 => <$spec as Qx7FamilyProfile>::HAS_SG,
                     34 => <$spec as Qx7FamilyProfile>::HAS_SH,
+                    37 => {
+                        <$spec as Qx7FamilyProfile>::BUILTIN_ADC_COUNT >= 7
+                            && !radio.get_adc_mode(6).is_off()
+                    }
+                    38 => {
+                        <$spec as Qx7FamilyProfile>::BUILTIN_ADC_COUNT >= 8
+                            && !radio.get_adc_mode(7).is_off()
+                    }
                     45..=49 => true, // GV1..GV5
+                    58 => true,      // ThC
+                    59 => has_6btn,  // 6POS
+                    72..=77 => has_6btn, // FS1..FS6
                     _ => false,
                 }
             }
 
             fn is_switch_cond_available(radio: &RadioConfig, cond: u8) -> bool {
+                let has_6btn = <$spec as Qx7FamilyProfile>::HAS_FUNC_SWITCHES
+                    || <$spec as Qx7FamilyProfile>::HAS_ADC_6POS_BUTTONS;
                 match cond {
                     0 => true, // Always ON
                     1 | 2 => matches!(
@@ -549,6 +644,7 @@ macro_rules! impl_qx7_board_profile {
                     13 | 14 => <$spec as Qx7FamilyProfile>::HAS_SF, // SF^, SFv
                     15 | 16 => <$spec as Qx7FamilyProfile>::HAS_SG, // SG^, SGv
                     17 | 18 => <$spec as Qx7FamilyProfile>::HAS_SH, // SH^, SHv
+                    45..=50 => has_6btn, // FS1..FS6
                     _ => false,
                 }
             }
@@ -572,21 +668,28 @@ macro_rules! impl_qx7_board_profile {
             #[inline]
             fn update_flight_switches(
                 state: &mut InputState,
-                _storage: &RadioStorage,
+                storage: &RadioStorage,
                 _menu_active: bool,
             ) {
                 let (se_raw, sf_raw, sg_raw, sh_raw) = crate::boot::read_ext_switches();
+                let maybe_inv = |p: SwitchPos, bit: usize| {
+                    if storage.radio.is_aux_inverted(bit) {
+                        p.invert()
+                    } else {
+                        p
+                    }
+                };
                 if <$spec as Qx7FamilyProfile>::HAS_SE {
-                    state.switches.se = se_raw;
+                    state.switches.se = maybe_inv(se_raw, 11);
                 }
                 if <$spec as Qx7FamilyProfile>::HAS_SF {
-                    state.switches.sf = sf_raw;
+                    state.switches.sf = maybe_inv(sf_raw, 12);
                 }
                 if <$spec as Qx7FamilyProfile>::HAS_SG {
-                    state.switches.sg = sg_raw;
+                    state.switches.sg = maybe_inv(sg_raw, 13);
                 }
                 if <$spec as Qx7FamilyProfile>::HAS_SH {
-                    state.switches.sh = sh_raw;
+                    state.switches.sh = maybe_inv(sh_raw, 14);
                 }
             }
 

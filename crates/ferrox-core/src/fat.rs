@@ -38,6 +38,30 @@ pub struct DirEntry {
     pub is_dir: bool,
 }
 
+/// A regular file returned by [`FatVolume::list_files_in_dir`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ListedFile {
+    pub name: [u8; 32],
+    pub name_len: u8,
+    pub entry: DirEntry,
+}
+
+impl ListedFile {
+    pub const EMPTY: Self = Self {
+        name: [0; 32],
+        name_len: 0,
+        entry: DirEntry {
+            first_cluster: 0,
+            size: 0,
+            is_dir: false,
+        },
+    };
+
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+    }
+}
+
 /// Streaming cursor for reading a file sequentially without allocating.
 #[derive(Copy, Clone, Debug)]
 pub struct FileCursor {
@@ -360,6 +384,185 @@ impl FatVolume {
         }
         Err(FatError::NotFound)
     }
+
+    /// List regular files in `dir_path` (e.g. `"/FIRMWARE"` or `"/"`) whose name ends with
+    /// `ext_suffix` (case-insensitive, e.g. `".bin"`). Returns the number of entries written to `out`.
+    pub fn list_files_in_dir<D: BlockDevice>(
+        &mut self,
+        dev: &mut D,
+        dir_path: &str,
+        ext_suffix: &str,
+        out: &mut [ListedFile],
+    ) -> Result<usize, FatError> {
+        let dir = self.find_path(dev, dir_path)?;
+        if !dir.is_dir {
+            return Err(FatError::NotADirectory);
+        }
+        let is_fat16_root = self.fat_type == FatType::Fat16 && dir.first_cluster == 0;
+        let mut lfn_buf = [0u8; 64];
+        let mut lfn_len = 0usize;
+        let mut lfn_expected_order = 0u8;
+        let mut lfn_checksum = 0u8;
+        let mut sec = [0u8; 512];
+        let mut count = 0usize;
+
+        if is_fat16_root {
+            for s in 0..self.root_dir_sectors {
+                dev.read_sector(self.root_dir_lba + s, &mut sec)
+                    .map_err(|()| FatError::Io)?;
+                if collect_dir_sector(
+                    &sec,
+                    ext_suffix,
+                    &mut lfn_buf,
+                    &mut lfn_len,
+                    &mut lfn_expected_order,
+                    &mut lfn_checksum,
+                    out,
+                    &mut count,
+                ) || count >= out.len()
+                {
+                    break;
+                }
+            }
+            return Ok(count);
+        }
+
+        let mut cluster = dir.first_cluster;
+        let mut guard = 0u32;
+        while cluster >= 2 && guard < 4096 && count < out.len() {
+            guard += 1;
+            let base_lba = self.cluster_to_lba(cluster);
+            let mut done = false;
+            for s in 0..self.sectors_per_cluster as u32 {
+                dev.read_sector(base_lba + s, &mut sec)
+                    .map_err(|()| FatError::Io)?;
+                if collect_dir_sector(
+                    &sec,
+                    ext_suffix,
+                    &mut lfn_buf,
+                    &mut lfn_len,
+                    &mut lfn_expected_order,
+                    &mut lfn_checksum,
+                    out,
+                    &mut count,
+                ) || count >= out.len()
+                {
+                    done = true;
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+            match self.next_cluster(dev, cluster)? {
+                Some(next) => cluster = next,
+                None => break,
+            }
+        }
+        Ok(count)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_dir_sector(
+    sec: &[u8; 512],
+    ext_suffix: &str,
+    lfn_buf: &mut [u8; 64],
+    lfn_len: &mut usize,
+    lfn_expected_order: &mut u8,
+    lfn_checksum: &mut u8,
+    out: &mut [ListedFile],
+    count: &mut usize,
+) -> bool {
+    for i in 0..16 {
+        if *count >= out.len() {
+            return true;
+        }
+        let ent = &sec[i * 32..(i + 1) * 32];
+        let first = ent[0];
+        if first == 0x00 {
+            return true;
+        }
+        if first == 0xE5 {
+            *lfn_len = 0;
+            *lfn_expected_order = 0;
+            continue;
+        }
+        let attr = ent[11];
+        if attr == 0x0F {
+            let seq = first & 0x1F;
+            let is_last = (first & 0x40) != 0;
+            let csum = ent[13];
+            if is_last {
+                lfn_buf.fill(0);
+                *lfn_len = 0;
+                *lfn_expected_order = seq;
+                *lfn_checksum = csum;
+            } else if *lfn_expected_order == 0
+                || seq != *lfn_expected_order - 1
+                || csum != *lfn_checksum
+            {
+                *lfn_len = 0;
+                *lfn_expected_order = 0;
+                continue;
+            } else {
+                *lfn_expected_order = seq;
+            }
+            let base = (seq.saturating_sub(1) as usize) * 13;
+            extract_lfn_chars(ent, base, lfn_buf, lfn_len);
+            continue;
+        }
+
+        // Skip volume labels, hidden/system files, and subdirectories
+        if (attr & 0x1E) != 0 {
+            *lfn_len = 0;
+            *lfn_expected_order = 0;
+            continue;
+        }
+
+        let mut short_buf = [0u8; 12];
+        let short_len = format_short_name(&ent[0..11], &mut short_buf);
+        let short_sum = sfn_checksum(&ent[0..11]);
+
+        let use_lfn = *lfn_expected_order == 1 && *lfn_checksum == short_sum && *lfn_len > 0;
+        let name_bytes = if use_lfn {
+            &lfn_buf[..*lfn_len]
+        } else {
+            &short_buf[..short_len]
+        };
+
+        let ext_bytes = ext_suffix.as_bytes();
+        let short_slice = &short_buf[..short_len];
+        let ends_with_ext = |s: &[u8]| {
+            s.len() >= ext_bytes.len()
+                && eq_ignore_ascii_case(&s[s.len() - ext_bytes.len()..], ext_bytes)
+        };
+        let matches = ends_with_ext(name_bytes) || ends_with_ext(short_slice);
+
+        if matches {
+            let hi = u16::from_le_bytes([ent[20], ent[21]]) as u32;
+            let lo = u16::from_le_bytes([ent[26], ent[27]]) as u32;
+            let first_cluster = (hi << 16) | lo;
+            let size = u32::from_le_bytes([ent[28], ent[29], ent[30], ent[31]]);
+            let mut item = ListedFile {
+                name: [0; 32],
+                name_len: name_bytes.len().min(32) as u8,
+                entry: DirEntry {
+                    first_cluster,
+                    size,
+                    is_dir: false,
+                },
+            };
+            let copy_len = item.name_len as usize;
+            item.name[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+            out[*count] = item;
+            *count += 1;
+        }
+
+        *lfn_len = 0;
+        *lfn_expected_order = 0;
+    }
+    false
 }
 
 /// Scan one 512-byte directory sector (16 entries). Returns `Err(NotFound)` early if 0x00 end marker hit.

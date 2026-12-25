@@ -67,15 +67,19 @@ impl BoardProfile for I6xSpec {
     const RADIO_SETUP_ITEMS: &'static [RadioSetupItem] = &[
         RadioSetupItem::ThrottleTrim,
         RadioSetupItem::Beeper,
+        RadioSetupItem::BeepVolume,
         RadioSetupItem::ToneStyle,
         RadioSetupItem::BacklightTimeout,
         RadioSetupItem::BacklightBrightness,
         RadioSetupItem::LcdContrast,
         RadioSetupItem::BatteryWarn,
         RadioSetupItem::UsbMode,
+        #[cfg(feature = "usb-passthrough")]
+        RadioSetupItem::UsbPassthrough,
         RadioSetupItem::HardwareSetupSubmenu,
         RadioSetupItem::StickMode,
         RadioSetupItem::GimbalType,
+        RadioSetupItem::Units,
         RadioSetupItem::InputSetupSubmenu,
     ];
 
@@ -129,7 +133,8 @@ impl BoardProfile for I6xSpec {
     const ADAPTIVE_CH_NAMES: &'static [&'static str] =
         &["A", "B", "C", "D", "1", "2", "3", "4", "5", "6"];
 
-    const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 35, 36, 37, 38];
+    const AUX_SOURCES: &'static [u8] =
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 35, 36, 37, 38, 58];
 
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[
         #[cfg(feature = "rf-afhds2a")]
@@ -140,6 +145,8 @@ impl BoardProfile for I6xSpec {
         RfProtocol::Cc2500,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm,
+        #[cfg(feature = "rf-mpm")]
+        RfProtocol::Mpm,
     ];
     const DEFAULT_PROTOCOL: RfProtocol = RfProtocol::Afhds2a;
     const HAS_INTERNAL_AFHDS2A: bool = true;

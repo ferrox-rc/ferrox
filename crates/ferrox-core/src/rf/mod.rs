@@ -7,6 +7,8 @@ pub mod a7105;
 pub mod afhds2a;
 pub mod cc2500;
 pub mod mpm;
+#[cfg(any(feature = "sd-logging", test))]
+pub mod mpm_flash;
 pub mod spi;
 
 use crate::mixer::SAFE_IDLE_CHANNELS;
@@ -186,6 +188,9 @@ pub fn set_silenced(silenced: bool) {
         if silenced {
             RF_SILENCED.store(true, Ordering::Release);
             cortex_m::interrupt::free(|_| {
+                // 0. Mask A7105 GIO2 EXTI before sleeping so the GIO2 falling edge on
+                // STROBE_SLEEP cannot fire on_gio2_event() and strobe A7105 back awake (A7105 §10).
+                spi::disable_gio2_irq();
                 // 1. Disable external PA and LNA frontend
                 spi::set_tx_rx_mode(spi::RF_MODE_OFF);
                 // 2. Strobe A7105 into deep power-down sleep (< 1 µA, XTAL off)
@@ -257,6 +262,17 @@ pub fn set_rx_id(rx_id: u32) {
 /// and serial protocol (0: i-BUS, 1: S.BUS).
 pub fn set_rx_settings(rate: u16, out_mode: u8, serial_proto: u8) {
     with_driver_mut(|d| d.set_rx_settings(rate, out_mode, serial_proto));
+}
+
+/// Enable or disable 1-way AFHDS 2A mode (for non-telemetry receivers like FS-A3).
+pub fn set_one_way(one_way: bool) {
+    with_driver_mut(|d| d.set_one_way(one_way));
+}
+
+/// Configure AFHDS 2A failsafe behavior (`mode`: 0=Hold, 1=Custom motor cutoff, `thr_us`: motor pulse,
+/// `motor_mask` / `bidir_mask`: 18-bit motor channel masks).
+pub fn set_failsafe_config(mode: u8, thr_us: u16, motor_mask: u32, bidir_mask: u32) {
+    with_driver_mut(|d| d.set_failsafe_config(mode, thr_us, motor_mask, bidir_mask));
 }
 
 /// Query whether binding has completed.

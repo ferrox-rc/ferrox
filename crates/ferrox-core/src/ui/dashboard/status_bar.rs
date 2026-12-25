@@ -31,8 +31,12 @@ pub fn render(
 ) {
     let proto = crate::board::ActiveBoard::resolve_protocol(storage.active_model().rf_protocol);
     let is_crsf = proto == crate::board::RfProtocol::Crsf;
+    let is_db_rssi = matches!(
+        proto,
+        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+    );
 
-    // --- Model Name (x = 2..60, y = 2) ---
+    // --- Model Name (x = 2..61, y = 2; up to 10 chars @ 6px = 60px) ---
     let act_idx = storage.radio.active_model as usize;
     let raw_name = ascii_as_str(&storage.active_model().name).trim();
     let mut m_buf = *b"M00";
@@ -45,36 +49,73 @@ pub fn render(
     };
     lcd.draw_str_6x10(2, 2, m_display, false);
 
-    // --- RF / Telemetry / Link Status (x = 64..84, y = 3) ---
-    // Using 4x6 px, max 5 chars = 20px wide (e.g. "RF:OK", "NO RF", "R:100", "U:SIM").
-    // Perfectly centered in the middle zone (x = 64..84) between model name and right-aligned battery block.
+    // --- RX Signal Bars (x = 63..69, y = 2..8) + Link Status (x = 72..91, y = 3) ---
+    // 4 crisp 1px bars (1px gap) show RX connection state on every dashboard page including P1/5.
+    let active_bars: u8 = if telem.connected {
+        let sig = telem.rssi.min(100);
+        if sig >= 80 {
+            4
+        } else if sig >= 55 {
+            3
+        } else if sig >= 30 {
+            2
+        } else {
+            1
+        }
+    } else {
+        0
+    };
+    const BAR_HEIGHTS: [u32; 4] = [2, 4, 6, 7];
+    for (i, &h) in BAR_HEIGHTS.iter().enumerate() {
+        let bx = 63 + (i as i32) * 2;
+        if (i as u8) < active_bars {
+            lcd.draw_vline(bx, 9 - h as i32, h, true);
+        } else {
+            // 1px baseline dot when bar inactive / RX disconnected
+            lcd.set_pixel(bx, 8, true);
+        }
+    }
+
     if !rf_ok && !is_crsf {
         let id = rf::get_last_chip_id();
         let mut err_buf = *b"E:00";
         err_buf[2] = HEX_CHARS[((id >> 4) & 0x0F) as usize];
         err_buf[3] = HEX_CHARS[(id & 0x0F) as usize];
         let err_str = ascii_as_str(&err_buf);
-        lcd.draw_str_4x6(64, 3, err_str, false);
+        lcd.draw_str_4x6(72, 3, err_str, false);
     } else if is_binding {
-        lcd.draw_str_4x6(64, 3, "BIND", false);
+        lcd.draw_str_4x6(72, 3, "BIND", false);
     } else if usb::is_sim_mode() {
-        lcd.draw_str_4x6(64, 3, "U:SIM", false);
+        lcd.draw_str_4x6(72, 3, "U:SIM", false);
+    } else if storage.radio.is_ppm_out_enabled() {
+        lcd.draw_str_4x6(72, 3, "PPM", false);
     } else if telem.connected {
-        let mut rssi_buf = *b"R:  %";
         let r = telem.rssi.min(100);
-        if r >= 100 {
-            lcd.draw_str_4x6(64, 3, "R:100", false);
+        if is_crsf {
+            if r >= 100 {
+                lcd.draw_str_4x6(72, 3, "L:100", false);
+            } else {
+                let mut lq_buf = *b"L:  %";
+                write_dec2(r, &mut lq_buf[2..4]);
+                lcd.draw_str_4x6(72, 3, ascii_as_str(&lq_buf), false);
+            }
+        } else if is_db_rssi {
+            if r >= 100 {
+                lcd.draw_str_4x6(72, 3, "100dB", false);
+            } else {
+                let mut db_buf = *b"  dB";
+                write_dec2(r, &mut db_buf[0..2]);
+                lcd.draw_str_4x6(72, 3, ascii_as_str(&db_buf), false);
+            }
+        } else if r >= 100 {
+            lcd.draw_str_4x6(72, 3, "R:100", false);
         } else {
+            let mut rssi_buf = *b"R:  %";
             write_dec2(r, &mut rssi_buf[2..4]);
-            let r_str = ascii_as_str(&rssi_buf);
-            lcd.draw_str_4x6(64, 3, r_str, false);
+            lcd.draw_str_4x6(72, 3, ascii_as_str(&rssi_buf), false);
         }
-    } else if is_crsf {
-        lcd.draw_str_4x6(64, 3, "CRSF", false);
-    } else if rf::is_bound() {
-        lcd.draw_str_4x6(64, 3, "RF:OK", false);
     } else {
-        lcd.draw_str_4x6(64, 3, "NO RF", false);
+        lcd.draw_str_4x6(72, 3, "NO RX", false);
     }
 
     // --- Battery Voltage Alarm & Display (Right-aligned, x = 93..126, y = 3) ---
@@ -85,24 +126,22 @@ pub fn render(
     let vbat_warn_mv = (storage.radio.vbat_warn_deci as u16) * 100;
     let vbat_is_low = battery_mv < vbat_warn_mv;
 
+    let vbat_max_mv = if crate::board::is_evolution_variant() {
+        4200u16.max(vbat_warn_mv.saturating_add(700))
+    } else {
+        6000u16.max(vbat_warn_mv.saturating_add(1600))
+    };
+
     if vbat_is_low {
         if (blink_phase & 0x10) != 0 {
             lcd.fill_rect(92, 1, 22, 8, true);
             lcd.draw_str_4x6(93, 3, vbat_str, true);
         } else {
-            draw_battery_gauge(
-                lcd,
-                116,
-                2,
-                battery_mv,
-                vbat_warn_mv,
-                vbat_warn_mv.max(6000),
-            );
+            draw_battery_gauge(lcd, 116, 2, battery_mv, vbat_warn_mv, vbat_max_mv);
             lcd.draw_str_4x6(93, 3, vbat_str, false);
         }
     } else {
         *vbat_alarm_timer = 7000;
-        let vbat_max_mv = 6000u16.max(vbat_warn_mv.saturating_add(1600));
         draw_battery_gauge(lcd, 116, 2, battery_mv, vbat_warn_mv, vbat_max_mv);
         lcd.draw_str_4x6(93, 3, vbat_str, false);
     }

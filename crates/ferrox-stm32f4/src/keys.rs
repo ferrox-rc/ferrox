@@ -89,6 +89,21 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
         H::SW_SF.init();
         H::SW_SG.init();
         H::SW_SH.init();
+
+        // 6. Configure 6-button Function Switches (SW1..SW6) and Indicator LEDs (e.g. T-Pro V2)
+        if let Some(pins) = H::FUNC_SW_PINS {
+            for pin in pins.iter() {
+                pin.enable_clock_and_input_pullup();
+            }
+        }
+        if let Some(leds) = H::FUNC_SW_LED_PINS {
+            for led in leds.iter() {
+                led.enable_clock_and_output(false);
+            }
+        }
+        if H::HAS_WS2812_SWITCH_LEDS {
+            crate::descriptor::ws2812::init();
+        }
     }
 
     fn scan_keys(&mut self) -> u16 {
@@ -199,6 +214,41 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
             let sg = H::SW_SG.read_switch_pos();
             let sh = H::SW_SH.read_switch_pos();
             (se, sf, sg, sh)
+        }
+    }
+
+    fn read_func_switches(&mut self) -> u8 {
+        if H::HAS_PCA9555_SWITCHES {
+            crate::descriptor::pca9555::read_func_switches()
+        } else if let Some(pins) = H::FUNC_SW_PINS {
+            let mut mask = 0u8;
+            for (i, pin) in pins.iter().enumerate() {
+                if pin.is_low() {
+                    mask |= 1u8 << i;
+                }
+            }
+            mask
+        } else {
+            0
+        }
+    }
+
+    fn set_func_switch_leds(&mut self, mask: u8) {
+        if H::HAS_WS2812_SWITCH_LEDS {
+            let sa_sd = if H::HAS_PCA9555_SWITCHES {
+                crate::descriptor::pca9555::read_sa_sd_led_bits()
+            } else {
+                0
+            };
+            crate::descriptor::ws2812::update((mask & 0x3F) | sa_sd);
+        } else if let Some(leds) = H::FUNC_SW_LED_PINS {
+            for (i, led) in leds.iter().enumerate() {
+                if (mask & (1u8 << i)) != 0 {
+                    led.set_high();
+                } else {
+                    led.set_low();
+                }
+            }
         }
     }
 }

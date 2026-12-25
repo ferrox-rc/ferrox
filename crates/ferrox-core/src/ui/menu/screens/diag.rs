@@ -93,7 +93,7 @@ pub fn update_diag_anas(
                     ("SW:SH", switches.sh),
                 ];
                 for (i, &(label, pos)) in items.iter().enumerate() {
-                    let y = 13 + (i as i32 * 9);
+                    let y = 13 + (i as i32 * 8);
                     lcd.draw_str_4x6(2, y, label, false);
                     let (state_str, fill) = match pos {
                         SwitchPos::Up => ("UP (HIGH)", 0),
@@ -102,6 +102,25 @@ pub fn update_diag_anas(
                     };
                     widgets::draw_bar_gauge(lcd, 32, y, 30, 6, fill);
                     lcd.draw_str_4x6(66, y, state_str, false);
+                }
+                if ActiveBoard::HAS_FUNC_SWITCHES || ActiveBoard::HAS_ADC_6POS_BUTTONS {
+                    lcd.draw_str_4x6(2, 47, "FS1-6:", false);
+                    for i in 0..6u8 {
+                        let active = (switches.func_sw_mask & (1 << i)) != 0;
+                        let bx = 32 + (i as i32 * 14);
+                        if active {
+                            lcd.fill_rect(bx, 46, 11, 8, true);
+                        } else {
+                            lcd.draw_rect(bx, 46, 11, 8, true);
+                        }
+                        let ch = [b'1' + i];
+                        lcd.draw_str_4x6(
+                            bx + 4,
+                            47,
+                            core::str::from_utf8(&ch).unwrap_or("1"),
+                            active,
+                        );
+                    }
                 }
             }
 
@@ -219,11 +238,20 @@ pub fn update_diag_anas(
             if route.external_bay {
                 lcd.draw_str_4x6(2, 13, "TARGET: EXT", false);
                 lcd.draw_str_4x6(50, 13, bay, false);
-            } else {
+            } else if ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
                 lcd.draw_str_4x6(2, 13, "TARGET: INTERNAL (U1)", false);
+            } else {
+                lcd.draw_str_4x6(2, 13, "TARGET: INT", false);
+                lcd.draw_str_4x6(50, 13, bay, false);
             }
 
-            let bus_str = if !route.external_bay {
+            let bus_str = if !ActiveBoard::HAS_EXTERNAL_MODULE_BAY {
+                match route.duplex {
+                    crate::hal::SerialDuplex::HalfDuplexSport => "BUS: AUX UART 1W HD",
+                    _ if route.tx_inverted => "BUS: AUX UART INV",
+                    _ => "BUS: AUX UART FULL-DUP",
+                }
+            } else if !route.external_bay {
                 "BUS: USART1 FULL-DUP"
             } else {
                 match route.duplex {
@@ -247,11 +275,14 @@ pub fn update_diag_anas(
                 3 => "921.6k",
                 4 => "1.87M",
                 5 => "100k",
+                7 => "125k",
                 _ => "400k",
             };
             let fmt_str = match route.framing {
                 crate::hal::SerialFraming::Format8N1 => "8N1",
                 crate::hal::SerialFraming::Format8E2 => "8E2",
+                crate::hal::SerialFraming::Format8E1 => "8E1",
+                crate::hal::SerialFraming::Format8O1 => "8O1",
             };
             let pol_str = if route.tx_inverted { "INV" } else { "NRM" };
             lcd.draw_str_4x6(2, 31, "FRAME:", false);

@@ -6,3 +6,4 @@ pub mod model;
 #[cfg(feature = "multiswitch")]
 pub mod multiswitch;
 pub mod telemetry;
+pub mod touch_trim;

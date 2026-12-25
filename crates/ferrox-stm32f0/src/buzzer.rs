@@ -7,11 +7,13 @@
 use ferrox_core::hal::ToneOutput;
 use stm32f0xx_hal::pac;
 
-pub struct Tim1Buzzer;
+pub struct Tim1Buzzer {
+    volume_pct: u8,
+}
 
 impl Tim1Buzzer {
     pub const fn new() -> Self {
-        Self
+        Self { volume_pct: 50 }
     }
 }
 
@@ -55,26 +57,33 @@ impl ToneOutput for Tim1Buzzer {
                 w.bits((val & !0x7F) | (6 << 4) | (1 << 3))
             });
 
-            // Enable Channel 1 output with active low polarity in CCER (CC1E | CC1P)
+            // Enable Channel 1 output with active-high polarity (CC1E=1, CC1P=0) so idle state is LOW
             tim1.ccer.modify(|r, w| {
                 let val = r.bits();
-                w.bits(val | (1 << 1) | (1 << 0))
+                w.bits((val & !(1 << 1)) | (1 << 0))
             });
 
-            // Main Output Enable (MOE) in BDTR (bit 15: MOE)
-            tim1.bdtr.modify(|r, w| w.bits(r.bits() | (1 << 15)));
+            // Keep Main Output Enable (MOE) cleared until on()
+            tim1.bdtr.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
         }
     }
 
-    /// Turn on the hardware PWM generator at the specified frequency (50% duty cycle).
+    /// Turn on the hardware PWM generator at the specified frequency with volume-scaled duty cycle.
     fn on(&mut self, freq_hz: u16) {
+        if self.volume_pct == 0 {
+            self.off();
+            return;
+        }
         if freq_hz >= 100 {
             let tim1 = unsafe { &*pac::TIM1::ptr() };
 
             unsafe {
                 let period = (1_000_000u32 / (freq_hz as u32)).clamp(10, 65535);
                 let arr = period.saturating_sub(1);
-                let ccr = period / 2; // 50% duty cycle
+                // Quadratic piezo duty-cycle taper: 10% -> ~1% duty, 50% -> ~12.5% duty, 100% -> 50% duty.
+                let v = self.volume_pct.min(100) as u32;
+                let duty_scale = ((v * v) / 100).max(2);
+                let ccr = ((period / 2) * duty_scale / 100).clamp(1, (period / 2).max(1));
 
                 tim1.arr.write(|w| w.bits(arr));
                 tim1.ccr1.write(|w| w.bits(ccr));
@@ -82,10 +91,18 @@ impl ToneOutput for Tim1Buzzer {
                     tim1.cnt.write(|w| w.bits(0));
                 }
 
-                // Start counter: CEN (bit 0) | ARPE (bit 7)
+                // Enable MOE and start counter: CEN (bit 0) | ARPE (bit 7)
+                tim1.bdtr.modify(|r, w| w.bits(r.bits() | (1 << 15)));
                 tim1.cr1
                     .modify(|r, w| w.bits(r.bits() | (1 << 7) | (1 << 0)));
             }
+        }
+    }
+
+    fn set_volume(&mut self, volume_pct: u8) {
+        self.volume_pct = volume_pct.min(100);
+        if self.volume_pct == 0 {
+            self.off();
         }
     }
 
@@ -94,6 +111,7 @@ impl ToneOutput for Tim1Buzzer {
         let tim1 = unsafe { &*pac::TIM1::ptr() };
 
         unsafe {
+            tim1.bdtr.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
             tim1.cr1.write(|w| w.bits(0));
             tim1.cnt.write(|w| w.bits(0));
             tim1.sr.write(|w| w.bits(0));

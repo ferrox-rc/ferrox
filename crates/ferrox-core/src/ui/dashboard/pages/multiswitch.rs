@@ -1,7 +1,7 @@
 use crate::board::{ActiveBoard, BoardProfile, RfProtocol};
 use crate::display::St7567;
 use crate::multiswitch::{self, label_text};
-use crate::storage::{RadioStorage, MULTISWITCH_LABEL_LEN};
+use crate::storage::RadioStorage;
 use crate::ui::{format, widgets};
 
 pub fn render(
@@ -38,12 +38,7 @@ pub fn render(
             if model.multiswitch_momentary[slot] & (1 << index) != 0 {
                 lcd.draw_rect(x + 2, y + 2, w - 4, h - 4, !on);
             }
-            let mut buf = [0u8; MULTISWITCH_LABEL_LEN];
-            let label = label_text(
-                &model.multiswitch_labels[slot][index as usize],
-                index,
-                &mut buf,
-            );
+            let label = label_text(model.multiswitch_labels[slot][index as usize], index);
             lcd.draw_str_4x6(
                 x + (w as i32 - label.len() as i32 * 4) / 2,
                 y + 5,

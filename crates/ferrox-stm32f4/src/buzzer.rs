@@ -11,23 +11,53 @@ use ferrox_core::hal::ToneOutput;
 use stm32f4::stm32f407 as pac;
 
 const SINE_SAMPLES: usize = 32;
+const DAC_MIDPOINT: i32 = 2048;
 
-/// 32-point 12-bit sinusoidal wave centered at 2048 with peak amplitude ~1500 (range 548..3548).
+/// Normalized 32-point signed sine wave (peak amplitude ±1500 out of 2048).
+const BASE_SINE_OFFSETS: [i16; SINE_SAMPLES] = [
+    0, 293, 574, 833, 1061, 1247, 1386, 1471, 1500, 1471, 1386, 1247, 1061, 833, 574, 293,
+    0, -293, -574, -833, -1061, -1247, -1386, -1471, -1500, -1471, -1386, -1247, -1061, -833,
+    -574, -293,
+];
+
+/// Perceptual peak-amplitude table for 0%, 10%, ..., 100% (~3–4 dB/step, 50% default ≈ −12.6 dB).
+const VOLUME_PEAK_AMP: [i32; 11] = [0, 45, 85, 145, 230, 350, 510, 710, 950, 1220, 1500];
+
+/// Active DMA sine table centered at 2048, initialized to the 50% default amplitude (±350).
 #[repr(align(4))]
 struct SineLut([u16; SINE_SAMPLES]);
 
-static SINE_LUT: SineLut = SineLut([
-    2048, 2341, 2622, 2881, 3109, 3295, 3434, 3519, 3548, 3519, 3434, 3295, 3109, 2881, 2622, 2341,
-    2048, 1755, 1474, 1215, 987, 801, 662, 577, 548, 577, 662, 801, 987, 1215, 1474, 1755,
+static mut SCALED_SINE_LUT: SineLut = SineLut([
+    2048, 2116, 2182, 2242, 2296, 2339, 2371, 2391, 2398, 2391, 2371, 2339, 2296, 2242, 2182,
+    2116, 2048, 1980, 1914, 1854, 1800, 1757, 1725, 1705, 1698, 1705, 1725, 1757, 1800, 1854,
+    1914, 1980,
 ]);
 
 pub struct DacToneBuzzer {
     is_playing: bool,
+    volume_pct: u8,
 }
 
 impl DacToneBuzzer {
     pub const fn new() -> Self {
-        Self { is_playing: false }
+        Self {
+            is_playing: false,
+            volume_pct: 50,
+        }
+    }
+
+    fn apply_volume_lut(volume_pct: u8) {
+        let pct = volume_pct.min(100);
+        let step = ((pct as usize) + 5) / 10;
+        let peak = VOLUME_PEAK_AMP[step.min(10)];
+        for (i, &base) in BASE_SINE_OFFSETS.iter().enumerate() {
+            let scaled = (base as i32 * peak) / 1500;
+            let sample = (DAC_MIDPOINT + scaled).clamp(0, 4095) as u16;
+            unsafe {
+                // Volatile 16-bit half-word store (STRH) is safe while DMA1_Stream5 reads the LUT.
+                core::ptr::write_volatile(&mut SCALED_SINE_LUT.0[i], sample);
+            }
+        }
     }
 }
 
@@ -49,7 +79,7 @@ impl ToneOutput for DacToneBuzzer {
             self.is_playing = false;
             return;
         }
-        if freq_hz < 100 {
+        if freq_hz < 100 || self.volume_pct == 0 {
             self.off();
             return;
         }
@@ -71,7 +101,7 @@ impl ToneOutput for DacToneBuzzer {
             }
 
             tim5.cr1.write(|w| w.bits(0));
-            let lut_ptr = core::ptr::addr_of!(SINE_LUT.0) as u32;
+            let lut_ptr = core::ptr::addr_of!(SCALED_SINE_LUT.0) as u32;
             crate::audio::start_dac1_circular_dma(lut_ptr, SINE_SAMPLES as u32, 0b011); // TSEL1 = 011 (TIM5_TRGO)
 
             // Configure TIM5: PSC = 0, ARR = arr, MMS = 0b010 (Update -> TRGO), CEN = 1
@@ -101,6 +131,14 @@ impl ToneOutput for DacToneBuzzer {
         }
 
         self.is_playing = false;
+    }
+
+    fn set_volume(&mut self, volume_pct: u8) {
+        self.volume_pct = volume_pct.min(100);
+        Self::apply_volume_lut(self.volume_pct);
+        if self.volume_pct == 0 && self.is_playing {
+            self.off();
+        }
     }
 
     fn tick(&mut self, elapsed_ms: u16) {

@@ -22,11 +22,19 @@ static LATEST_ADC_SNAPSHOT: AdcDmaBuffer = AdcDmaBuffer(UnsafeCell::new([2048; N
 
 pub struct Stm32f0AdcDriver {
     is_i6s: bool,
+    is_evolution: bool,
 }
 
 impl Stm32f0AdcDriver {
     pub const fn new(is_i6s: bool) -> Self {
-        Self { is_i6s }
+        Self {
+            is_i6s,
+            is_evolution: false,
+        }
+    }
+
+    pub fn set_evolution(&mut self, is_evolution: bool) {
+        self.is_evolution = is_evolution;
     }
 }
 
@@ -100,10 +108,39 @@ impl AdcDriver for Stm32f0AdcDriver {
                 gpioc.pupdr.modify(|r, w| w.bits(r.bits() & !0x0000_0FF3));
             }
 
-            // 4. ADC Clock Selection: Synchronous PCLK/4 (CKMODE = 10 in CFGR2)
+            // 4. Stop any in-progress conversion and disable ADC + DMA before reconfiguring
+            //    CHSELR / NDTR (RM0091 §13.12.8: writes to CHSELR are ignored while ADSTART=1).
+            if adc.cr.read().adstart().bit_is_set() {
+                adc.cr.modify(|_, w| w.adstp().set_bit());
+                let mut t = 100_000u32;
+                while adc.cr.read().adstart().bit_is_set() && t > 0 {
+                    t -= 1;
+                }
+            }
+            if adc.cr.read().aden().bit_is_set() {
+                adc.cr.modify(|_, w| w.addis().set_bit());
+                let mut t = 100_000u32;
+                while adc.cr.read().aden().bit_is_set() && t > 0 {
+                    t -= 1;
+                }
+            }
+
+            let ch1 = &dma.ch1;
+            ch1.cr.write(|w| w.bits(0));
+            dma.ifcr.write(|w| w.cgif1().set_bit());
+
+            // 5. ADC Clock Selection: Synchronous PCLK/4 (CKMODE = 10 in CFGR2)
             adc.cfgr2.write(|w| w.ckmode().bits(0b10));
 
-            // 5. Enable ADC1 with timeout protection
+            // 6. Calibrate ADC while ADEN=0 (RM0091 §13.4.1)
+            adc.cfgr1.modify(|_, w| w.dmaen().clear_bit());
+            adc.cr.modify(|_, w| w.adcal().set_bit());
+            let mut cal_t = 100_000u32;
+            while adc.cr.read().adcal().bit_is_set() && cal_t > 0 {
+                cal_t -= 1;
+            }
+
+            // 7. Enable ADC1 with timeout protection
             adc.isr.write(|w| w.adrdy().set_bit());
             adc.cr.modify(|_, w| w.aden().set_bit());
             let mut timeout = 100_000u32;
@@ -111,18 +148,16 @@ impl AdcDriver for Stm32f0AdcDriver {
                 timeout -= 1;
             }
 
-            // 6. Configure Channels
+            // 8. Configure Channels
             adc.chselr.write(|w| w.bits(chselr));
 
-            // 7. Sampling Time: 239.5 ADC cycles (SMPR = 0b111)
+            // 9. Sampling Time: 239.5 ADC cycles (SMPR = 0b111)
             adc.smpr.write(|w| w.smp().bits(0b111));
 
-            // 8. Configure ADC CFGR1
+            // 10. Configure ADC CFGR1
             adc.cfgr1.write(|w| w.dmaen().set_bit());
 
-            // 9. Configure DMA1 Channel 1:
-            let ch1 = &dma.ch1;
-            ch1.cr.write(|w| w.bits(0));
+            // 11. Configure DMA1 Channel 1:
             ch1.par
                 .write(|w| w.bits(core::ptr::addr_of!((*pac::ADC::ptr()).dr) as u32));
             ch1.mar.write(|w| w.bits(ADC_RAW_BUFFER.0.get() as u32));
@@ -138,6 +173,29 @@ impl AdcDriver for Stm32f0AdcDriver {
         let snapshot = self.read_raw();
         let copy_len = dest.len().min(snapshot.len());
         dest[..copy_len].copy_from_slice(&snapshot[..copy_len]);
+
+        if self.is_evolution && copy_len >= 10 {
+            // Turnigy Evolution gimbals are reversed in channel order vs FS-i6S:
+            // PA3 (ch3) -> RH (dest[0]), PA2 (ch2) -> RV (dest[1]),
+            // PA1 (ch1) -> LV (dest[2]), PA0 (ch0) -> LH (dest[3]).
+            // RadioConfig::default_factory sets stick_invert_mask = 0x03 (RH & RV inverted)
+            // for FS-i6X pot polarity; Evolution's RH/RV match raw polarity after that mask,
+            // while LV/LH are inverted relative to FS-i6S/FS-i6X.
+            // Switches/pots already align: PA4=SA (2-pos), PA5=SB (3-pos), PA6=VRA (center trim),
+            // PB0=SC (3-pos), PC0=VBAT. PA7 (VRB) and PB1 (SD) are unpopulated on Evolution.
+            dest[0] = snapshot[3].min(4095);
+            dest[1] = snapshot[2].min(4095);
+            dest[2] = 4095 - snapshot[1].min(4095);
+            dest[3] = 4095 - snapshot[0].min(4095);
+            dest[7] = 2048;
+            dest[9] = 0;
+        } else if self.is_i6s && copy_len >= 4 {
+            // FS-i6S / Turnigy i6S right-gimbal pots (PA0=RH, PA1=RV) have opposite polarity
+            // to FS-i6X; pre-invert RH & RV here so default stick_invert_mask = 0x03 yields
+            // standard AETR stick and touch-trim directions out of the box.
+            dest[0] = 4095 - snapshot[0].min(4095);
+            dest[1] = 4095 - snapshot[1].min(4095);
+        }
     }
 
     fn wait_first_conversion(&mut self) {

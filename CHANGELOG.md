@@ -5,6 +5,56 @@ All notable changes to the `ferrox` project (unifying `flysky-i6s-rs` and `flysk
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-25
+
+First stable production release of Ferrox across STM32F072 / APM32F072 (FlySky FS-i6X, FS-i6S, Turnigy i6S, Turnigy Evolution) and STM32F407 / STM32F405 (RadioMaster, Jumper, FrSky, RadioLink) transmitters. Consolidates all work from `v1.0.0-rc1` through `v1.0.0-rc16` plus final pre-release fixes below.
+
+### Fixed
+- **FrSky Q X7 ACCESS Mirrored Display (#68)**: Enabled `LCD_HORIZ_INVERT = true` (`ST7567` `MX=1` + 4-column offset) on `Qx7Hal` to match EdgeTX `x7` / `x7access` display orientation.
+- **APM32F072 System Memory DFU Jump (#69)**: Jump to `0x1FFFC800` on APM32F072 clones so software DFU reboot works reliably on FlySky FS-i6X and FS-i6S clone MCUs.
+
+### Changed
+- **Documentation Sync**: Updated `README.md`, `CHANGELOG.md`, `TODO.md`, `CONTRIBUTING.md`, and `docs/` to match `SCHEMA_VERSION = 3`, 85-protocol MPM / 16-protocol CC2500 tables, `USART3` internal RF routing on T-Pro V2 and T12, and USB-UART passthrough. Removed stray scratch files.
+
+## [1.0.0-rc16] - 2026-12-18
+
+### Added
+- **Hardware Support Matrix & Board Parity (#63, #64)**: Added `docs/HARDWARE_SUPPORT.md` (Verified vs. Experimental targets), wired 6-button function arrays (`SW1..SW6` / Boxer `6P`) with `6-POS` / `MOMENT` / `LATCH` modes, expanded `Radio Setup -> INPUT MODES` to list every physical switch and pot on `ActiveBoard` with `NORM`/`REV` direction reverse, and drove the RadioMaster GX12 8-LED WS2812 switch strip on `PA8` (`TIM1_CH1` + `DMA2_Stream5`).
+- **Expanded MPM/CC2500 Catalog & DSM Forward Prog over MPM (#65)**: Expanded the MPM catalog to 85 protocols (16 on CC2500) matching upstream v1.3.4+, added `ProtoValid` status reporting, extended MPM bind timeouts, and enabled Spektrum Forward Programming over 4-in-1 MPM in `DSMX`/`DSM2` modes.
+- **Beep Volume Control & Touch Trim Page**: Added independent `Beep Vol` control in Radio Setup and a blind-tappable 3x2 Touch Trim dashboard page on FS-i6S and Turnigy Evolution.
+- **AFHDS 2A 1-Way Mode & F0 UART Hardware Inversion**: Added 1-way AFHDS 2A mode (`FS-A3`), hardware UART TX/RX inversion on STM32F0 for external MPM/DSM bays, and a status-bar PPM indicator.
+
+### Fixed
+- **Jumper T-Pro V2 & T12 Internal RF Routing (#63)**: Routed internal RF on T-Pro V2 and T12 to `USART3` (`PB10`/`PB11`, `PC6` power) and fixed custom STM32F4 feature-gate builds.
+- **Telemetry, Units & Alarms (#61, #62)**: Decoded signed ELRS `1RSS`/`2RSS`/`TRSS` dBm values, exposed Multi/FrSky `TRSS dB` and `TQLY %` in Telem Dash Setup, filtered selectable sensors by active RF protocol, added auto-zeroed GPS altitude (`GAlt`) and Metric/Imperial units, reduced low-RSSI alarm debounce to 500 ms, added status-bar RX link bars, and gated the CRSF MultiSwitch dashboard page to CRSF models.
+- **ELRS GemX Menu & FlySky Fixes (#67)**: Fixed ELRS GemX configurator menu reload and `RX Num` Model Match, fixed i-BUS sensor parsing and FS-iA10B RSSI stability, and fixed FS-i6S/Evolution Ail/Ele polarity, USB charging standby, and Evolution USB HID reliability.
+
+## [1.0.0-rc15] - 2026-12-09
+
+### Added
+- **USB-UART Serial Passthrough & On-Radio SD MPM Flasher (#58)**: Implemented direct PAC STM32F4 OTG_FS USB driver, USB CDC-ACM to RF UART passthrough (`usb-passthrough` feature), and on-radio microSD STK500 Multi-Module flashing.
+- **Storage Schema v3 & Turnigy Evolution Support**: Added `SCHEMA_VERSION = 3` with 1-byte MultiSwitch preset labels (+101 B reserved tail) and automatic `v2 -> v3` migration; added unified Turnigy i6S and auto-detected Turnigy Evolution support in `ferrox-i6s`.
+- **Full RF Protocol Completion**: Added CRSF `0x3A` dynamic sync, `0x32` Model Match, `crsf-full`/`crsf-lite` profiles (`FLOAT`/`STRING` editing), native 125k 8N1 DSM serial TX mode with full Spektrum telemetry, AFHDS 2A configurable failsafe / i-BUS current & GPS telemetry / Range Test, and MPM/CC2500 sub-protocol selectors with motor-mask failsafe.
+- **Universal Logical Switch Pickers (#46)**: Enabled `L1..L8` across mixer, timer, arm, and telemetry triggers, and added `STKY` and `EDGE` logical switch functions.
+
+### Fixed
+- **STM32F0 & STM32F4 Hardware Audit**: Applied USB `EP2 OUT` NAK flow control, `ADC` `CHSELR`/`SMPR2` fixes, 1-wire CRSF half-duplex routing on F0, `A7105` `GIO2` sleep masking, `TIM1` buzzer idle polarity, Q X7 polarity fixes, 64-bit division removal, `ModelConfig::sanitize()` hardening, and RF silencing during SD MPM flashing.
+- **F072 128 KB Flash Headroom**: Gated CRSF, MPM/CC2500, and `usb-passthrough` code paths and moved `CONFIG_ENGINE` to `.bss` so FS-i6S/FS-i6X builds fit cleanly inside 128 KB Flash.
+
+## [1.0.0-rc14] - 2026-12-01
+
+### Added
+- **Outputs Screen, EdgeTX WAV & Configurable Link Alerts (#51, #53, #54)**: Added the Outputs screen (subtrim, endpoints, reverse), expanded EdgeTX WAV callouts, added configurable low/critical RSSI/LQ thresholds, switch-selectable telemetry reset and altitude zeroing, MPM DSM telemetry decoding, and FS-i6S touch-to-toggle MultiSwitch support.
+
+## [1.0.0-rc13] - 2026-11-24
+
+### Added
+- **MPM Failsafe & Telemetry Reconnect**: Added Failsafe and `FS Thr` settings to MPM/CC2500 Protocol Setup, Multi v1.3+ byte-26 flags, FrSky D16 bind options, `ThC` source naming, telemetry reconnect chime, and `internal-*` feature implications on STM32F4.
+
+### Fixed
+- **STM32F4 External Bay & Audio Stability (#45, #47, #48)**: Added inverted `TIM8_CH1` soft-serial TX for external MPM/DSM bays, `USART2` `ONEBIT` + `RXNEIE` ring buffer, `PE12` amp mute warm-up lead-in, and eliminated RC dropouts during voice and menu I/O.
+- **Mixer, Timer & F5J Polish**: Renamed menu labels to `Mixer` / `Channels`, fixed timer latch and arm gating, unified horizontal roller edit polarity, and updated F5J timer steps to 10 s with the `ZOOM` phase label.
+
 ## [1.0.0-rc12] - 2026-11-21
 
 ### Added

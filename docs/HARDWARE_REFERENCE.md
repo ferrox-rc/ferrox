@@ -1,419 +1,117 @@
-# HARDWARE REFERENCE & BRING-UP NOTES
+# Hardware Reference and Bring-Up Notes
 
-Technical hardware reference across Ferrox-supported transmitters (STM32F407/429 and STM32F072/APM32F072).
+Technical hardware reference for Ferrox transmitters on STM32F407 / STM32F405 and STM32F072 / APM32F072 microcontrollers.
 
 ---
 
-## 0. STM32F4 RF Module & External Bay UART Matrix
+## 1. RF Module and External Bay UART Matrix
 
-All 11 STM32F4 boards declare their physical connector (`BayConnectorKind`) and OEM internal module (`InternalModuleKind`) in [`crates/ferrox-core/src/board/qx7_family.rs`](../crates/ferrox-core/src/board/qx7_family.rs). UART routing is resolved deterministically by `ferrox_core::uart::resolve_serial_route` and inspected live on-radio via **`System -> Diagnostics -> RF / UART`**:
+Every STM32F4 target declares its physical bay (`BayConnectorKind`) and default internal module (`InternalModuleKind`) in [`crates/ferrox-core/src/board/qx7_family.rs`](../crates/ferrox-core/src/board/qx7_family.rs) and hardware pins in [`crates/ferrox-stm32f4/src/descriptor.rs`](../crates/ferrox-stm32f4/src/descriptor.rs). Inspect active routing live on the radio in `Diagnostics -> RF / UART`.
 
-| Board(s) | External Bay Connector | Internal RF (`USART1` `PB6`/`PB7`) | External CRSF Half-Duplex | External CRSF Full-Duplex | External MPM / CC2500 / DSM |
+| Board(s) | External Bay | Internal RF UART | External CRSF Half-Duplex | External CRSF Full-Duplex | External MPM / CC2500 / DSM |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Pocket, Zorro, GX12, T-Pro V2** | **8-pin Nano** | ELRS / CC2500 / MPM (`internal-*`) | `USART2` (`PD5`/`PD6` + `PD4` dir) on S.Port | `USART6` (`PC6`/`PC7`) | Split `USART6` TX (`PC6`, 100k 8E2) + `USART2` RX (`PD6`) |
-| **TX12, Boxer, QX7, T12, X9D+, X9E, AT9S Pro** | **5-pin JR** | ELRS / CC2500 / MPM (`internal-*`) | `USART2` (`PD5`/`PD6` + `PD4` dir) on JR Pin 5 | `USART6` (`PC6`/`PC7`) on JR Pins 1/2 | Split `USART6` TX (`PC6`, JR Pin 1) + `USART2` RX (`PD6`, JR Pin 5) |
-| **FlySky FS-i6X / FS-i6S** | **Aux Header** | Internal A7105 (AFHDS 2A SPI) | `USART2` (i6X) / `USART1` (i6S) half-duplex | Full-duplex on same USART | 100k 8E2 / 115.2k 8N1 on same USART |
+| **Pocket, Zorro, GX12** | 8-pin Nano | `USART1` (`PB6`/`PB7`) | `USART2` (`PD5`/`PD6` + `PD4` dir) | `USART6` (`PC6`/`PC7`) | Split `USART6` TX (`PC6`) + `USART2` RX (`PD6`) |
+| **Jumper T-Pro V2** | 8-pin Nano | `USART3` (`PB10`/`PB11`, `PC6` PWR, `PF11` BOOT) | `USART2` (`PD5`/`PD6` + `PD4` dir) | `USART6` / `PA7` | Inverted `TIM8_CH1N` TX (`PA7`) + `USART2` RX (`PD6`) |
+| **TX12 MKII, Boxer, QX7, X9D+ 2019, X9E, AT9S Pro** | 5-pin JR | `USART1` (`PB6`/`PB7`) | `USART2` (`PD5`/`PD6` + `PD4` dir) on Pin 5 | `USART6` (`PC6`/`PC7`) on Pins 1/2 | Split `USART6` TX (`PC6`, Pin 1) + `USART2` RX (`PD6`, Pin 5) |
+| **Jumper T12 / T12 Pro** | 5-pin JR | `USART3` (`PB10`/`PB11`, `PC6` PWR) | `USART2` (`PD5`/`PD6` + `PD4` dir) on Pin 5 | `USART6` / `PA7` | Inverted `TIM8_CH1N` TX (`PA7`, Pin 1) + `USART2` RX (`PD6`, Pin 5) |
+| **FlySky FS-i6X / FS-i6S / Evolution** | Aux Header | Internal A7105 (`SPI1`) | `USART2` (i6X) / `USART1` (i6S) `HDSEL` | Full-duplex on same USART | Hardware UART inversion (`TXINV`/`RXINV`) on same USART |
 
-> **OEM Internal-Module Build Flags (`ferrox-f4`)**: For radios sold in multiple OEM RF variants (e.g. Pocket/TX12/Boxer/Zorro CC2500 or 4-in-1), pass `--features "pocket,internal-cc2500"` or `--features "zorro,internal-mpm"` to override the default `InternalModuleKind`.
+> **OEM Internal-Module Build Flags (`ferrox-f4`):** Override the default internal RF module at compile time with `internal-elrs`, `internal-cc2500`, or `internal-mpm` (for example `--features "pocket,internal-cc2500"`).
 
 ---
 
-## 1. FlySky FS-i6S / FS-i6X Microcontroller & Memory
+## 2. FlySky STM32F072 / APM32F072 Hardware
 
-- **Primary MCU:** STMicroelectronics **STM32F072VB** (Cortex-M0 @ 48 MHz).
-- **Secondary Clone Variant:** Geehy **APM32F072VB** (pin- and register-compatible clone).
-- **Memory Map:**
-  - **Flash:** 128 KB (`0x0800_0000 .. 0x0801_FFFF`, 64 pages × 2048 bytes)
-    - **Application Firmware:** 120 KB (`0x0800_0000 .. 0x0801_DFFF`, Pages 0–59)
-    - **Non-Volatile Storage:** 8 KB (`0x0801_E000 .. 0x0801_FFFF`, Pages 60–63, 4-page append-only log)
-  - **SRAM:** 16 KB (`0x2000_0000 .. 0x2000_3FFF`)
+### Silicon Variants and Memory Map
 
-### Dual-MCU Silicon Details
+- **Flash:** 128 KB (`0x0800_0000..0x0801_FFFF`, 64 pages of 2048 bytes).
+- **SRAM:** 16 KB (`0x2000_0000..0x2000_3FFF`).
+- **External Non-Volatile Storage:** 16 KB I2C EEPROM on `I2C2` (`PB10`/`PB11`, auto-probed `0x50..=0x57`).
 
 | Parameter | STM32F072VB | APM32F072VB |
 | :--- | :--- | :--- |
 | **96-bit Silicon UID** | `0x1FFFF7AC` | `0x1FFFF7E8` |
-| **System Memory ROM (DFU)** | `0x1FFFC800` | `0x1FFFF000` / `0x1FFFC400` |
+| **System Memory ROM (DFU)** | `0x1FFFC800` | `0x1FFFC800` |
 | **USB DFU VID:PID** | `0483:df11` | `314b:0106` |
-| **Flash Page Size** | 2048 bytes (64 pages) | 2048 bytes |
 
----
+### FS-i6S Power Latch, Touchscreen, and Front Buttons
 
-## 2. Power Management, Touchscreen, & Front Buttons
-
-The FlySky FS-i6S eliminates the mechanical 3×4 key matrix of older transmitters, introducing an electronic power management latch, a FocalTech FT6236 capacitive multi-touchscreen, and dual front tactile push-buttons.
-
-### Power Management & Soft Shutdown Circuitry
-
-- **Electronic Power Latch (`PB15`):**
-  - Configured as GPIO Output Push-Pull (`GPIO_Mode_OUT`).
-  - **Critical Initialization:** Must be driven HIGH (`PB15 = 1`) as the absolute first instruction in `main()` (`power::init()`). If `PB15` is not driven HIGH immediately after the user releases the physical power button, the hardware power rail collapses and the radio shuts down instantly.
-  - **DFU Bootloader Persistence:** When transitioning to the factory ROM DFU bootloader, `rcc_deinit()` preserves the `GPIOB` clock gate (`RCC_AHBENR = 0x0004_0014`), and `power::latch_on()` is called before branching to System ROM so the unit remains powered over USB.
-- **Power Button Sense (`PB14`):**
-  - Configured as GPIO Input with internal pull-up (`GPIO_PuPd_UP`). Active LOW when the front power buttons are pressed.
-  - **Debounced Boot Guard:** The `PowerManager` requires the pilot to release the power button after initial power-on before arming the shutdown counter, preventing accidental immediate shutdown.
-  - **Hold-to-Shutdown (>= 1.5s):** Holding the power buttons for >= 1.5 seconds triggers an on-screen animated shutdown modal, safely flushes any unwritten Flash configuration to non-volatile storage, and de-asserts `PB15` (`PB15 = 0`) to cleanly cut battery power.
-- **Dual Blue Power LEDs (`PD10`, `PD11`):**
-  - Configured as GPIO Output Push-Pull (`GPIO_Mode_OUT`).
-  - Driven HIGH to illuminate the dual blue LED rings integrated into the front power buttons.
-
-### Touchscreen Subsystem (FocalTech FT6236)
-
-- **Controller:** FocalTech **FT6236** Capacitive Touch Screen Controller.
-- **Bus Interface:** Hardware **I2C1** operating in Fast Mode at **400 kHz**:
-  - **`PB8`**: `I2C1_SCL` (Alternate Function 1, Open-Drain with external pull-up).
-  - **`PB9`**: `I2C1_SDA` (Alternate Function 1, Open-Drain with external pull-up).
-  - **`PA15`**: Hardware Reset Line (`TOUCH_RST`, Active LOW, 5 ms low pulse on startup).
-  - **`PC12`**: Touch Interrupt Line (`TOUCH_INT`, Active LOW). Signals when fresh touch coordinates or gestures are available.
-- **Protocol & Coordinates:**
-  - I2C Device Address: `0x38` (7-bit address).
-  - A 7-byte burst read from register `0x00` extracts:
-    - Byte 1: Gesture ID (`0x10` Swipe Up, `0x14` Swipe Right, `0x18` Swipe Down, `0x1C` Swipe Left).
-    - Byte 2: Touch point count (`TD_STATUS`, 0..2).
-    - Bytes 3..4: X coordinate (12-bit, MSB + LSB) and Event Flag (0 = Press Down, 1 = Lift Up, 2 = Contact, 3 = No Event).
-    - Bytes 5..6: Y coordinate (12-bit, MSB + LSB).
-- **Coordinate Transformation & 90° Axis Swap:**
-  - The physical touch sensor has a native resolution of 320×320 and is mounted rotated relative to the ST7567 128×64 LCD:
-    ```text
-    x_lcd = (raw_y * 128) / 320
-    y_lcd = 63 - (raw_x * 64) / 320
-    ```
-  - Both coordinates are clamped to `x ∈ [0, 127]` and `y ∈ [0, 63]`.
-
-### Front Tactile Buttons & Digital Trims
-
-The front dual tactile buttons (integrated into the power button assemblies with blue LEDs) provide hardware navigation and in-flight trimming:
-- **`PA9`**: Left Front Tactile Button (Active LOW, internal pull-up).
-  - In Menus / Flight: Functions as **Cancel / Back / Exit**.
-  - Digital Trim Mode: Left Stick Trim Modifier.
-- **`PA10`**: Right Front Tactile Button (Active LOW, internal pull-up).
-  - In Menus / Flight: Functions as **OK / Select / Confirm**.
-  - Digital Trim Mode: Right Stick Trim Modifier.
-- **Zero-Disassembly DFU Bootloader Combo:**
-  - Holding **`PA9` + `PA10`** simultaneously while pressing the power button triggers the zero-disassembly hardware cold-boot jump into the factory ROM DFU bootloader (`0x1FFF_C800`).
-- **Digital Trim Architecture (Replacing Mechanical Rockers):**
-  1. **Stick Modifier Mode:**
-     - Holding **Left Front (`PA9`)** + Left Stick deflection: Vertical adjusts Throttle Trim; Horizontal adjusts Yaw Trim.
-     - Holding **Right Front (`PA10`)** + Right Stick deflection: Vertical adjusts Pitch Trim; Horizontal adjusts Roll Trim.
-     - Stick deflection threshold: > 350 counts from center.
-  2. **Virtual Touch Hitboxes:**
-     - Left border (x < 16): Throttle Trim Up / Down.
-     - Right border (x > 112): Pitch Trim Up / Down.
-     - Bottom border (y > 52): Yaw Trim Left/Right and Roll Trim Left/Right.
-
----
-
-## 3. ST7567 128×64 Parallel LCD Display
-
-The transmitter uses a Sitronix **ST7567** (or compatible) monochrome LCD controller connected via an 8-bit parallel bus operating in 6800-series mode.
-
-### Pinout & Signals
-
-| Signal | MCU Pin | Function & Idle State |
-| :--- | :--- | :--- |
-| **D0 .. D7** | `PE0 .. PE7` | Full-byte parallel data bus written via `GPIOE->ODR[7:0]` |
-| **RS** | `PB3` | Command / Data select: Low = Command, High = Graphic data |
-| **RST** | `PB4` | Active Low hardware reset (pulse Low for >= 20 µs) |
-| **RW** | `PB5` | Read / Write select: Kept **LOW** for write mode |
-| **CS** | `PD2` | Chip Select: Kept **LOW** to permanently enable the display |
-| **RD / E** | `PD7` | 6800-series latch strobe: Data is latched on **High -> Low** transition |
-
-### Controller Dimensions & Column Offset
-
-The ST7567 controller contains 132 column segment drivers, while the FS-i6S physical LCD panel is 128 pixels wide.
-- Active display starts at **Column 4** (`col_start = 0x04`).
-- Pages: 8 vertical pages (8 * 8 = 64 rows), each byte containing 8 vertical pixels (LSB at top).
-- Total SRAM framebuffer size: 128 * 8 = 1024 bytes.
-
-### Initialization Sequence
-
-```
-0xE2 -> Software Reset
-0xAE -> Display OFF
-0xA4 -> Normal RAM display mode
-0xA3 -> Bias Select 1/7
-0xC0 -> COM Scan Normal (COM0 -> COM63)
-0xA1 -> SEG Scan Inverse (SEG131 -> SEG0) [Corrects 180° inversion]
-0x2F -> Power Control: Booster, Regulator & Follower all ON
-0x23 -> V0 Internal Resistor Ratio (011)
-0x81 -> Electronic Volume Mode Set (Contrast)
-0x25 -> Contrast Level (0x00 .. 0x3F)
-0x40 -> Display Start Line 0
-0xB0 -> Page Address 0
-0x04 -> Column Address Low Nibble = 4 (Centers display)
-0x10 -> Column Address High Nibble = 0
-0xAF -> Display ON
-```
-
----
-
-## 4. Backlight Circuitry
-
-### Stock Configuration (Unmodded)
-- **Control Pin:** **`GPIOF` Pin 3 (`PF3`)**
-- **Polarity:** **Active HIGH** (`PF3 = 3.3V` turns the backlight ON).
-- **Circuit:** `PF3` drives the base of an NPN switching transistor through a series resistor. The transistor's collector pulls the LED cathode string to ground.
-- **Dimming:** Digital ON/OFF only. `PF3` does not support hardware timer PWM.
-
-### Optional Hardware PWM Mod (Dimming)
-- **Control Pin:** **`GPIOC` Pin 9 (`PC9`)**
-- **Circuit:** Solder jumper added from the unpopulated `PC9` pad to the backlight transistor base pad (`BL`).
-- **Dimming:** Driven via `TIM3_CH4` (AF0) with hardware PWM for variable brightness levels (0..100%).
-- **Credit:** This universal solution was designed and documented by the OpenI6X project contributors (notably Kuba / qba667 and Janek / ajjjjjjjj), providing hardware PWM control without conflicting with any other radio peripherals.
-- **Software Strategy:** The firmware simultaneously drives `PF3` and `PC9` HIGH, supporting both stock and modded hardware transparently.
-
-> [!NOTE]
-> **Pin Verification:** Ensure connections are made to `PC9` rather than `PB1`. `PB1` is physically routed to Switch SD (ADC Channel 9).
-
----
-
-## 5. Piezo Buzzer Audio Driver
-
-The audible beeper is a passive piezoelectric transducer driven by hardware PWM:
-- **Control Pin:** **`GPIOA` Pin 8 (`PA8`)**
-- **Timer / Channel:** **`TIM1_CH1`** configured in Alternate Function 2 (`AF2`, push-pull).
-- **Clock Configuration:** `TIM1` clocked at 48 MHz with prescaler `PSC = 47` yielding an exact 1.000 µs tick count.
-- **Tone Generation:** Variable period register (`ARR = 1,000,000 / freq_hz`) and 50% duty cycle (`CCR1 = ARR / 2`).
-- **Advanced Timer Output:** Requires Main Output Enable bit set in Break and Dead-Time Register (`TIM1->BDTR |= TIM_BDTR_MOE`).
-- **Non-Blocking Sequencing:** The audio state machine tracks duration via `buzzer.tick(dt_ms)` in the main loop, automatically disabling timer output on tone completion without blocking RF interrupts.
-
-| Audio Event | Frequency (Hz) | Duration (ms) | Description |
-| :--- | :--- | :--- | :--- |
-| **Boot Click** | 2250 Hz | 15 ms | Friendly power-on acoustic confirmation |
-| **Nav Click** | 2400 Hz | 12 ms | Light feedback when pressing menu buttons |
-| **Trim Step** | 1500 .. 2500 Hz | 25 ms | Dynamic pitch shifting with trim step offset |
-| **Trim Center** | 2800 Hz | 60 ms | High-pitch confirmation when reaching 0 neutral |
-| **Trim Limit** | 1100 Hz | 45 ms | Low warning buzz when hitting ±25 limits |
-| **Bind Success** | 2200 / 2800 Hz | 80 ms each | Two-tone rising fanfare upon binding receiver |
-| **Calib Success** | 2000 / 2800 Hz | 100 ms each | Confirmation chime when saving gimbals |
-
----
-
-## 6. Safe DFU Bootloader Jump & Power Latch Retention
-
-The STM32F072 contains a factory-programmed DFU bootloader in System ROM (`0x1FFFC800`). The FS-i6S firmware supports jumping into this bootloader with **zero disassembly**, while maintaining the electronic power latch on `PB15`.
-
-### Jump Requirements & Power Latch Preservation
-
-1. **Retain Power Latch:** On the FS-i6S, power is electronically held by `PB15`. If RCC de-initialization disables `GPIOB`, `PB15` will float and power will be cut instantly. In `chip::rcc_deinit()`, the `GPIOB` peripheral clock is explicitly preserved:
-   ```rust
-   // Reset AHB peripheral clocks but KEEP GPIOB enabled (bit 18) for PB15 power latch
-   rcc.ahbenr.write(|w| unsafe { w.bits(0x0004_0014) });
-   ```
-   Furthermore, `hw::power::latch_on()` is called immediately before and after RCC de-initialization.
-2. **Clear SysTick & NVIC:** Disable SysTick timer and clear all pending interrupt requests in NVIC.
-3. **SYSCFG Remap:** Remap System Memory to `0x00000000` via `SYSCFG->CFGR1` (`MEM_MODE = 0b01`).
-4. **Re-Enable Global Interrupts:** **CRITICAL.** The ST factory DFU bootloader requires USB interrupts to enumerate on the host PC. Global interrupts must be enabled (`cortex_m::interrupt::enable()`) before executing the jump.
-5. **Bootstrap:** Load Main Stack Pointer (`MSP`) from `0x1FFFC800` and branch to reset handler at `0x1FFFC804` via `cortex_m::asm::bootstrap`.
-
-### Entry Methods (Zero-Disassembly)
-
-1. **Cold-Boot Combo:** Holding both **Front/Rear Buttons (`PA9` + `PA10`)** simultaneously during power-on triggers `hw::keys::check_dfu_entry()`, immediately transferring control to the factory ROM DFU bootloader.
-2. **Software Menu:** Navigating to **`Settings -> 13. System Info -> [OK] Reboot DFU`** sets a magic flag (`0xDEADBEEF`) at SRAM address `0x2000_3FF0` and performs a system reset. On reboot, `hw::keys::check_dfu_entry()` detects the flag, clears it, and jumps directly into DFU.
-3. **USB CDC Serial CLI:** Sending `dfu` or `reboot bootloader` over the virtual serial console calls `hw::keys::reboot_to_dfu()`.
-
----
-
-## 7. Analog Inputs & ADC1 Channel Map (`src/hw/adc.rs`)
-
-The FlySky FS-i6S uses a single 12-bit ADC peripheral (**ADC1**) paired with **DMA1 Channel 1** operating in circular mode to continuously scan 11 standard analog channels (`0x07FF`, or 16 channels `0xFFFF` when `Ext ADC (PC)` is enabled) into SRAM without CPU intervention.
-
-### Verified 11-Channel Standard Mapping + 5 Extended Channels (`PC1..PC5`)
-
-| ADC Ch | MCU Pin | Function / Axis | Physical Input | Normal Expected Range | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **CH0** | `PA0` | **Roll / Aileron** | Right Stick Horizontal | ~1100 .. 2048 .. ~2900 | Spring return |
-| **CH1** | `PA1` | **Pitch / Elevator** | Right Stick Vertical | ~1100 .. 2048 .. ~2900 | Spring return |
-| **CH2** | `PA2` | **Throttle** | Left Stick Vertical | ~1100 .. ~2900 | Centered or ratchet |
-| **CH3** | `PA3` | **Yaw / Rudder** | Left Stick Horizontal | ~1100 .. 2048 .. ~2900 | Spring return |
-| **CH4** | `PA4` | **Switch SA** | 2-Position Toggle (Stock) | Down < 2000, Up > 2000 | Configurable via `AdcInputMode` |
-| **CH5** | `PA5` | **Switch SB** | 3-Position Toggle (Stock) | Up > 2500, Mid 1000..2500, Dwn < 1000 | Configurable via `AdcInputMode` |
-| **CH6** | `PA6` | **Potentiometer VRA** | Left Jog Wheel (VR1) | 0 .. 4095 | Configurable via `AdcInputMode` |
-| **CH7** | `PA7` | **Potentiometer VRB** | Right Jog Wheel (VR2) | 0 .. 4095 | Configurable via `AdcInputMode` |
-| **CH8** | `PB0` | **Switch SC** | 3-Position Toggle (Stock) | Up > 2500, Mid 1000..2500, Dwn < 1000 | Configurable via `AdcInputMode` |
-| **CH9** | `PB1` | **Switch SD** | 2-Position Toggle (Stock) | Down < 2000, Up > 2000 | Configurable via `AdcInputMode` |
-| **CH10**| `PC0` | **Battery Sense** | 4×AA Battery Pack | ~1400 .. 2100 (4.0V .. 6.0V) | 10 kΩ / 5.1 kΩ divider |
-| **CH11**| `PC1` | **Ext Analog VRC / SWI**| `ADC_IN11` Expansion | 0 .. 4095 | Enabled via `Ext ADC (PC)` |
-| **CH12**| `PC2` | **Ext Analog VRD / SWJ**| `ADC_IN12` Expansion | 0 .. 4095 | Enabled via `Ext ADC (PC)` |
-| **CH13**| `PC3` | **Ext Analog VRE / SWK**| `ADC_IN13` Expansion | 0 .. 4095 | Enabled via `Ext ADC (PC)` |
-| **CH14**| `PC4` | **Ext Analog VRF / SWL**| `ADC_IN14` Expansion | 0 .. 4095 | Enabled via `Ext ADC (PC)` |
-| **CH15**| `PC5` | **Ext Analog VRG / SWM**| `ADC_IN15` Expansion | 0 .. 4095 | Enabled via `Ext ADC (PC)` |
-
-### Battery Voltage Sensing (FS-i6S Scaling)
-
-The FlySky FS-i6S uses a precision 10 kΩ (upper) and 5.1 kΩ (lower) resistive divider on `PC0` (ADC Channel 10):
-- **Divider Ratio:** `(R1 + R2) / R2 = (10 + 5.1) / 5.1 = 2.960784...`
-- **Voltage Formula (in mV):**
+- **Power Latch (`PB15`):** Must be driven HIGH first in `main()` (`power::init()`). If `PB15` floats or goes LOW, battery power drops immediately. `rcc_deinit()` preserves the `GPIOB` clock gate before jumping to ROM DFU so the radio stays powered over USB.
+- **Power Sense (`PB14`):** Active LOW with internal pull-up. Holding for >= 1.5 s flushes pending storage and clears `PB15` to power off.
+- **Blue Power LEDs:** `PD10` and `PD11` (active HIGH).
+- **FT6236 Capacitive Touch (`I2C1` @ 400 kHz):** `PB8` (`SCL`), `PB9` (`SDA`), `PA15` (`TOUCH_RST` active LOW), `PC12` (`TOUCH_INT` active LOW), 7-bit address `0x38`. Native 320x320 touch coordinates map to the 128x64 LCD with a 90-degree swap:
   ```text
-  V_bat = (raw * 3300 * 2.960784) / 4095 = (raw * 977064) / 409500
+  x_lcd = (raw_y * 128) / 320
+  y_lcd = 63 - (raw_x * 64) / 320
   ```
-- Implemented with integer arithmetic in [`crates/ferrox-core/src/hw/mod.rs`](../crates/ferrox-core/src/hw/mod.rs):
-  ```rust
-  ((raw as u32 * 977064) / 409500) as u16
-  ```
-- Validated across operating battery levels:
-  - 4× NiMH Rechargeable (~4.8V): ~2011 counts -> `4800 mV`
-  - 4× Alkaline Fresh (~6.0V): ~2514 counts -> `6000 mV`
+- **Front / Rear Buttons:** `PA9` (Left = Cancel / Trim Mod / `SE`), `PA10` (Right = OK / Instant Trim / Trim Mod / `SF`). Holding `PA9` + `PA10` during power-on jumps directly to ROM DFU (`0x1FFFC800`).
+
+### ST7567 128x64 Parallel LCD (FS-i6S / FS-i6X)
+
+| Signal | MCU Pin | Function |
+| :--- | :--- | :--- |
+| `D0..D7` | `PE0..PE7` | 8-bit 6800-mode parallel bus (`GPIOE->ODR[7:0]`) |
+| `RS` | `PB3` | Low = Command, High = Graphic data |
+| `RST` | `PB4` | Active LOW reset pulse (>= 20 us) |
+| `RW` | `PB5` | Held LOW for write mode |
+| `CS` | `PD2` | Held LOW |
+| `E` | `PD7` | Data latched on High -> Low transition |
+
+The ST7567 driver has 132 segment columns; the 128-pixel panel starts at Column 4 (`0x04`), organized as 8 vertical pages (1024-byte framebuffer).
+
+### Backlight and Piezo Buzzer
+
+- **Backlight:** Stock digital ON/OFF on `PF3` (active HIGH). Optional hardware PWM dimming mod wires `PC9` (`TIM3_CH4`, AF0) to the backlight base pad. Firmware drives both `PF3` and `PC9` so stock and modded radios both work. Do not wire to `PB1` (`PB1` is Switch `SD` / `ADC_IN9`).
+- **Piezo Buzzer (`PA8`, `TIM1_CH1`, AF2):** `PSC = 47` (1.0 us tick), `ARR = 1_000_000 / freq_hz`, 50% duty cycle, `TIM1.BDTR.MOE = 1`.
+
+### Safe DFU Jump Procedure (STM32F0)
+
+1. Keep `GPIOB` enabled in `RCC_AHBENR` and keep `PB15` latched HIGH.
+2. Disable `SysTick` and clear pending NVIC interrupts.
+3. Remap System Memory to `0x0000_0000` (`SYSCFG_CFGR1.MEM_MODE = 0b01`).
+4. Re-enable global interrupts (`cortex_m::interrupt::enable()`) so the ROM USB stack can enumerate.
+5. Load `MSP` from `0x1FFFC800` and branch to `0x1FFFC804`.
+
+### FS-i6S Analog Input Map (`crates/ferrox-stm32f0/src/adc.rs`)
+
+| ADC Ch | Pin | Default Function | Notes |
+| :--- | :--- | :--- | :--- |
+| `CH0..CH3` | `PA0..PA3` | `RH`, `RV`, `LV`, `LH` gimbals | 12-bit circular DMA1 CH1 |
+| `CH4..CH5` | `PA4`, `PA5` | `SA` (2-pos), `SB` (3-pos) | Configurable via `INPUT MODES` |
+| `CH6..CH7` | `PA6`, `PA7` | `VRA`, `VRB` pots | Configurable via `INPUT MODES` |
+| `CH8..CH9` | `PB0`, `PB1` | `SC` (3-pos), `SD` (2-pos) | Configurable via `INPUT MODES` |
+| `CH10` | `PC0` | Battery voltage sense | 10 kOhm / 5.1 kOhm divider: `(raw * 977064) / 409500` mV |
+| `CH11..CH15` | `PC1..PC5` | Extended `VRC..VRG` / `SWI..SWM` | Enabled when `Ext ADC (PC)` is on |
+
+### Unified `ferrox-i6s` Image: Turnigy i6S and Turnigy Evolution
+
+A single `ferrox-i6s` binary runs on FlySky FS-i6S, Turnigy i6S, and Turnigy Evolution:
+- **Turnigy i6S:** Identical hardware to FS-i6S. Stock units often ship with STM32 Readout Protection (RDP) enabled; unlock once via STM32CubeProgrammer (*Read Unprotect*) or `dfu-util` before WebUSB DFU flashing.
+- **Turnigy Evolution:** Auto-detected at boot after latching `PB15` via `PE10` pulldown or open-pin pull-up/pull-down probing on unpopulated `PA7` + `PB1`. Remaps and inverts gimbals (`PA3..PA0` -> `RH/RV/LV/LH`), clamps unpopulated `PA7`/`PB1`, and sets 1S LiPo battery warning defaults (`3.5 V`, gauge `4.2 V` max). Enter DFU by pulling `BOOT0` (`R59`) high while connecting USB.
+
+### FS-i6S Expansion Headers (`J15`, `H1`, `J4`)
+
+- **`J15`:** `PB6` (`USART1_TX` / 1-wire CRSF), `PB7` (`USART1_RX`), `PF10` (`TIM15_CH2` CPPM Out), `PF9` (`TIM15_CH1` Trainer In).
+- **`H1`:** Right pin `PF6` (external module power, configurable `HIGH (N)` or `LOW (P)` in `Radio Setup -> H1 PF6 Pwr`), left pin `GND`.
+- **`J4`:** 4-pin SWD header (`GND`, `PA14`/SH, `PA13`/SG, `3.3V`). Switch between `SWD (DBG)` and `SG/SH BTN` in `Radio Setup -> J4 Mode`.
 
 ---
 
-## 8. USB Interface & Rear Expansion Bay
+## 3. STM32F4 Hardware Reference (Cortex-M4F @ 168 MHz)
 
-### Hardware USB Interface (Micro-USB Port)
-The FlySky FS-i6S mainboard routes the Micro-USB port directly to the STM32F072 hardware USB controller:
+`crates/ferrox-stm32f4/` implements all 11 Cortex-M4F transmitters through compile-time `Qx7HalDescriptor` descriptors (`descriptor.rs`).
 
-| Pin | Function | Mode | Description |
-| :--- | :--- | :--- | :--- |
-| **`PA11`** | `USB_DM` | Alternate Function 0 (`AF0`) | USB Full-Speed Data - line |
-| **`PA12`** | `USB_DP` | Alternate Function 0 (`AF0`) | USB Full-Speed Data + line |
-| **Silicon Internal** | 1.5 kΩ Pull-up | Software-Controlled | Engaged by setting bit 15 (`DPPU`) in `USB_BCDR` (`0x4000_5C58`) |
+### Common STM32F4 Subsystems
+- **USB OTG_FS:** Top USB-C / data port (`PA11`/`PA12`). Powering off and plugging in USB enters ST System ROM DFU (`0483:df11`).
+- **Audio and Tone Output:** `DAC1_OUT` (`PA4`) + `TIM6_TRGO` (WAV) / `TIM5_TRGO` (tones) + `DMA1_Stream5` + `PE12` (`AUDIO_MUTE` with amp warm-up lead-in).
+- **microSD (SPI2):** `PB12` (`CS`), `PB13` (`SCK`), `PB14` (`MISO`), `PB15` (`MOSI`), `PD9` (`SD_DETECT`). Raw 512-byte sector driver (`sdcard.rs`) backs storage fallback, WAV playback, CSV logs, and SD MPM flashing.
+- **DFU Entry:** `enter_dfu_bootloader()` resets USB OTG_FS and PLL while preserving the power-latch GPIO bank before jumping to `0x1FFF_0000`.
 
-- **Packet Memory Area (PMA)**: 1024 bytes located at `0x4000_6000` (`MemoryAccess::Word16x2`).
-- **Clock Tree**: Clocked directly from 48.000 MHz PLLCLK via `RCC_CFGR3` bit 7 (`USBSW = 1`).
-- **Modes Supported**:
-  - **HID Gamepad (`0x1209:0x4F54`)**: 100 Hz 8-axis 16-button gamepad for flight simulators.
-  - **CDC-ACM Serial (`0x0483:0x5740`)**: Interactive CLI and 10 Hz / 20 Hz telemetry streaming.
-  - **Composite (`0x1209:0x4968`)**: Simultaneous HID Gamepad and CDC-ACM Virtual COM Port via USB Interface Association Descriptors (IAD).
-  - **Off**: D+ pull-up disconnected, peripheral clock gated to eliminate battery consumption during charging.
+### Board-Specific Highlights
 
-### Rear Expansion Bay & Internal Headers (CRSF / ELRS / PPM / Switches Ready)
-
-The FS-i6S mainboard provides dedicated extension headers for external modules, trainer I/O, and additional switches:
-
-#### Expansion Header `J15`, Hardware `USART1`, & `TIM15` Trainer Port
-
-Internal header `J15` and trainer pins route MCU peripherals directly for CRSF/ELRS serial communication and hardware CPPM I/O:
-
-| Signal | MCU Pin | Peripheral | Description |
-| :--- | :--- | :--- | :--- |
-| **CRSF TX / Single-Wire** | `PB6` | `USART1_TX` (AF0) | Full-duplex serial TX or single-wire half-duplex bidirectional pin (`HDSEL`) |
-| **CRSF RX** | `PB7` | `USART1_RX` (AF0) | Full-duplex serial RX (telemetry downlink) |
-| **PPM Out** | `PF10` | `TIM15_CH2` (AF0) | Deterministic 22.5 ms 8-channel CPPM pulse train (300 µs negative sync) |
-| **Trainer In** | `PF9` | `TIM15_CH1` (AF0) | 0.5 µs input capture for wired buddy-box student connection (`SD` Down handover) |
-
-- **Baud Rates (Ascending)**: `115,200 bps` (Low), `416,666 bps` (TBS), `420,000 bps` (ELRS default), `921,600 bps` (Fast), and `1,875,000 bps` (Max).
-- **Duplex Mode**: Configurable per-model via `Protocol Setup` -> `Duplex:`: `Full (2W)` (`PB6`/`PB7`) or `Half (1W)` (`PB6`). In half-duplex mode, `PB6` functions as an open-drain bidirectional line with internal pull-up and hardware self-echo suppression.
-
-#### External Power Switch Header `H1`
-
-Header `H1` provides external module power switching:
-- **Right pin**: `PF6` (GPIO Output)
-- **Left pin**: GND
-
-Configurable polarity via `Radio Setup` -> `H1 PF6 Pwr`:
-- **`HIGH (N)`**: Active HIGH logic level (powers N-channel MOSFET or active-high switch).
-- **`LOW (P)`**: Active LOW logic level (powers P-channel MOSFET or PNP power stage).
-
-#### Tactile Button Extension Header `J4` (SWD / SG & SH Buttons)
-
-Header `J4` is the 4-pin SWD programming header:
-- Pin 1: GND
-- Pin 2: `PA14` (SWCLK / Switch SH)
-- Pin 3: `PA13` (SWDIO / Switch SG)
-- Pin 4: 3.3V
-
-Configurable via `Radio Setup` -> `J4 Mode`:
-- **`SWD (DBG)`**: Standard ARM SWD debugging and programming mode.
-- **`SG/SH BTN`**: Configures `PA13` and `PA14` as GPIO inputs with internal pull-ups, functioning as momentary push-buttons / 2-position switches for **SG** and **SH**. When enabled, SG and SH are displayed on the main-page dashboard and available in mixer sources / conditions.
-
-See [CRSF / ExpressLRS Subsystem Guide](CRSF_ELRS_GUIDE.md) for complete details.
-
-#### Electrical Reset Dynamics & Baud Rate Sensitivity Analysis
-
-The potential for touchscreen reset stems from the electrical characteristics of the FocalTech FT6236 controller and UART framing physics:
-
-- **Active-LOW Reset Physics:** The FT6236 `RST` pin is active-LOW (0V / GND triggers reset, 3.3V is normal operating mode). An internal pull-up resistor keeps the line HIGH when idle.
-- **UART Framing & Contiguous LOW Duration:** In asynchronous serial (8N1), the line idles HIGH. Data is framed with 1 Start Bit (LOW), 8 Data Bits, and 1 Stop Bit (HIGH). The longest possible contiguous LOW duration in a single frame occurs when sending byte `0x00` (Start Bit + 8 zero bits = 9 bit times), after which the Stop Bit forces the line back HIGH to 3.3V.
-- **Reset Trigger Threshold:** The FT6236 hardware reset comparator requires a sustained LOW pulse of **>= 1.0 ms (1000 µs)** to trigger a reset.
-
-The following table compares each supported firmware baud rate against the 1.0 ms reset threshold:
-
-| Baud Rate | Protocol / Profile | Single Bit Time (bit) | Max Continuous Low Pulse (9 bits) | Safety Margin to 1.0 ms Reset | Likelihood of Normal Data Triggering Reset |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **921,600 baud** | Fast CRSF / Ultra-low latency | **1.09 µs** | **9.8 µs** | **102× safety margin** | **Effectively 0%** |
-| **420,000 baud** | Standard ExpressLRS | **2.38 µs** | **21.4 µs** | **47× safety margin** | **Effectively 0%** |
-| **416,666 baud** | Standard TBS Crossfire | **2.40 µs** | **21.6 µs** | **46× safety margin** | **Effectively 0%** |
-| **115,200 baud** | Legacy / Debug Serial | **8.68 µs** | **78.1 µs** | **13× safety margin** | **Very Low (higher noise susceptibility)** |
-
-##### Key Insights:
-1. **Faster Baud Rates Are Inherently Safer During Active Data Streaming:** At 420k and 921.6k baud, individual zero-bit pulses (1..2 us) are dozens of times too short to overcome the FT6236's internal RC filter and trip the reset comparator.
-2. **True Cause of Accidental Resets:** Active serial packet transmission does not cause touchscreen resets. Accidental resets are triggered by **static / non-data LOW states**:
-   - **Unpowered or Booting External Module:** A module whose TX pin floats to 0V or pulls LOW while powered off holds `PA15` LOW continuously, keeping the touch controller pinned in reset.
-   - **Baud Rate Mismatches & Serial Breaks:** If the radio and module baud rates do not match, framing errors can trigger prolonged serial break conditions (> 1.0 ms LOW).
-   - **Cable Disconnects / Floating High-Z Lines:** Disconnecting an external module without a pull-up resistor can allow `PA15` to float into the CMOS undefined/low region.
-
----
-
-## 7. High-Speed STM32F4 Hardware Reference (Cortex-M4F @ 168 MHz)
-
-The `ferrox-stm32f4` crate provides a unified hardware abstraction layer for Cortex-M4F transmitters, implemented via declarative descriptor structs (`Qx7HalDescriptor`).
-
-### 7.1 RadioMaster Pocket Architecture
-
-- **Primary MCU:** STMicroelectronics **STM32F407VET6** (Cortex-M4F @ 168 MHz, 512 KB Flash, 192 KB SRAM).
-- **USB Architecture:** Top USB-C port (`PA11` USB_DM, `PA12` USB_DP) connected to the Full-Speed OTG peripheral. Booting into factory ROM DFU occurs automatically when powered via USB while the radio power switch is OFF (`0483:df11`).
-- **Display Subsystem:** ST7567 128x64 monochrome LCD with hardware SPI:
-  - `PD14`: Display SPI SCK
-  - `PD15`: Display SPI MOSI
-  - `PD13`: Display CS (Chip Select, Active LOW)
-  - `PD8`: Display A0 / RS (Command/Data select)
-  - `PD12`: Display Reset (Active LOW)
-- **microSD Storage Subsystem (SPI2):**
-  - `PB12`: MicroSD SPI2 CS (Chip Select, Active LOW)
-  - `PB13`: MicroSD SPI2 SCK (Clock)
-  - `PB14`: MicroSD SPI2 MISO (Master In, Slave Out)
-  - `PB15`: MicroSD SPI2 MOSI (Master Out, Slave In)
-  - `PD9`: Card Detect (`SD_DETECT`, Active LOW when card inserted)
-  - Supports standard SDSC and SDHC/SDXC cards via raw 512-byte block transfers (`sdcard.rs`).
-- **Internal RF Module:** ExpressLRS (CRSF) or CC2500 internal module wired to `USART1` / `USART6` with DMA buffering.
-- **External Nano Module Bay:** Standard CRSF / multi-protocol pinout supporting high-speed telemetry up to 1.875M baud.
-- **Rotary Navigation:** Rotary encoder on `PE0`/`PE1` (`TIM4_ETR`) with push-to-click enter button on `PE2`.
-
-### 7.2 Jumper T12 / T12 Pro Architecture
-
-- **Primary MCU:** STM32F407VET6 (Cortex-M4F @ 168 MHz).
-- **Display:** ST7567 128x64 monochrome LCD.
-- **Inputs:** 4-axis gimbals, 2 detented rotary potentiometers, 6 two/three-position switches.
-- **Navigation:** Optical rotary encoder dial and 4 tactile navigation buttons (`PAGE`, `EXIT`, `SYS`, `MDL`).
-- **RF:** Internal Multi-Protocol module + standard external JR module bay.
-
-### 7.3 FrSky Taranis X9D / X9D+ / X9E (Wide 212x64 Display)
-
-- **Primary MCU:** STM32F407VET6 (Cortex-M4F @ 168 MHz).
-- **Wide Display:** 212x64 monochrome LCD driven by `ST7567` / `NT7538` controller.
-  - Framebuffer layout: `212 * 8 = 1696` bytes in SRAM.
-  - Responsive UI engine: `ferrox-core::ui` dynamically expands header lines, status bars, and gimbal dashboards to take full advantage of the wide aspect ratio.
-- **Switches & Sliders:** Full 8-switch complement (`SA..SH`), dual analog rotary pots (`S1`, `S2`), and dual lateral side sliders (`LS`, `RS`).
-
-### 7.4 RadioLink AT9S Pro (320x240 Color TFT)
-
-- **Primary MCU:** STM32F405 / STM32F407 (Cortex-M4F @ 168 MHz).
-- **Color Display:** 2.8-inch 320x240 color TFT LCD driven via SPI with hardware DMA.
-  - **Zero-Heap 4-bit Indexed Canvas:** 16-color indexed buffer consuming only `38,400` bytes (37.5 KB) in RAM, leaving ample stack and buffer space.
-  - **RGB565 Palette Expansion:** Expanded on-the-fly during DMA flushes using `DARK_PALETTE` or `DAYLIGHT_PALETTE` look-up tables.
-  - **Backward-Compatible UI:** `BinaryColorAdapter` maps standard monochrome UI elements to `ColorIndex::Fg` and `ColorIndex::Bg`, with color accents for warnings, alarms, and telemetry.
-- **Inputs:** 4-axis Hall/pot gimbals, 4 auxiliary analog axes (2 pots + 2 side sliders), 8 switches, and center rotary scroll wheel.
-
-### 7.5 RadioMaster GX12 Architecture
-
-- **Primary MCU:** STMicroelectronics **STM32F407xG** (Cortex-M4F @ 168 MHz, 1024 KB Flash, 192 KB SRAM).
-- **Display Subsystem:** 128x64 monochrome OLED (SSD1309 / ST7567 compatible):
-  - Standard 1024-byte framebuffer in SRAM (`128 * 64 / 8`).
-  - Standard monochrome UI rendering with high-contrast OLED black levels and responsive layout.
-- **Internal RF Subsystem:** ExpressLRS Gemini dual-band transmitter:
-  - High-speed full-duplex CRSF interface wired to `USART1` (`PB6` TX / `PB7` RX).
-  - Internal RF module power control on `PC4` (`HIGH` = enabled).
-  - Internal RF bootloader recovery / update trigger pin on `PB1`.
-  - Supports bidirectional telemetry up to 1.875M baud without software packet drop.
-- **External Module Bay:** Standard JR-compatible module bay:
-  - External module power control on `PE0`.
-  - Modular RF protocol routing supporting external ExpressLRS, TBS Crossfire, and multi-protocol transmitters.
-- **Power Management & Soft Latch:**
-  - Soft-power latch circuit wired to `PD0` (Power Switch Sense) and `PD1` (Power Latch Hold).
-  - Debounced boot release guard and animated 1.5s hold-to-shutdown timer.
-- **Navigation & Switch Expander Subsystem:**
-  - Optical rotary scroll encoder paired with 5-button tactile cluster (`SYS`, `MDL`, `RTN`, `PAGE<`, `PAGE>`).
-  - Dual PCA9555 I2C GPIO expanders on `I2C2` (device addresses `0x74` and `0x75`) providing transparent scanning for switches `SA..SH`.
-  - Deterministic single-loop scan avoids RTOS task contention and I2C bus lockups.
-
-
+- **RadioMaster TX12 MKII and Pocket:** `STM32F407VET6` (512 KB Flash), 128x64 ST7567 SPI LCD, rotary encoder, internal ELRS/CC2500 on `USART1`, 5-pin JR bay (TX12) or 8-pin Nano bay (Pocket).
+- **RadioMaster Boxer and Zorro:** `STM32F407VET6`, 128x64 ST7567 LCD, internal ELRS/CC2500/MPM on `USART1`. Boxer adds the 6-position button block on `PA5` (`ADC1_IN5`).
+- **Jumper T-Pro V2 and T12 / T12 Pro:** `STM32F407VET6`, internal RF on `USART3` (`PB10`/`PB11`, `PC6` power), external bay TX on `PA7` (`TIM8_CH1N`). T-Pro V2 adds 128x64 OLED and 6 push-buttons with `PF5..PF0` LEDs.
+- **RadioMaster GX12:** `STM32F407xG` (1024 KB Flash), 128x64 SSD1309 OLED (`PD11` VCC), FlySky serial Hall gimbals on `UART4`, dual PCA9555 I2C2 expanders (`0x74`/`0x75`, `PE15` reset) for `SA..SH` + `SW1..SW6`, 8-LED WS2812 strip on `PA8` (`TIM1_CH1` + `DMA2_Stream5`), internal ELRS Gemini on `USART1` (`PC4` PWR, `PB1` BOOT), and 8-pin Nano bay (`PE0` PWR).
+- **FrSky Taranis Q X7 / X7S ACCESS, X9D+ 2019, and X9E:** `STM32F407VET6`, 128x64 LCD (Q X7) or 212x64 wide LCD (X9D+/X9E, 1696-byte framebuffer), inverted `PD4` S.Port direction on ACCESS/2019 hardware. External JR bay works in `v1.0.0`; internal ISRM `PXX2` is scheduled for `v1.1.0` (#68).
+- **RadioLink AT9S Pro / AT10II:** `STM32F405/407`, 320x240 4bpp indexed color TFT canvas (`38,400` bytes in CCM RAM) expanded on the fly to RGB565 (`DARK_PALETTE` / `DAYLIGHT_PALETTE`).

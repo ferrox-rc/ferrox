@@ -15,20 +15,23 @@ pub struct MultiProtoSpec {
     pub name: &'static str,
 }
 
-// Genuine TI CC2500 MULTI wire protocol IDs
+// Genuine TI CC2500 MULTI wire protocol IDs (per DIY-Multiprotocol-TX-Module Multiprotocol.h)
 pub const WIRE_FRSKY_D: u8 = 3;
 pub const WIRE_FRSKY_X: u8 = 15;
 pub const WIRE_SFHSS: u8 = 21;
 pub const WIRE_FRSKY_V: u8 = 25;
-pub const WIRE_CORONA: u8 = 36;
+pub const WIRE_CORONA: u8 = 37;
 pub const WIRE_HITEC: u8 = 39;
 pub const WIRE_REDPINE: u8 = 50;
 pub const WIRE_HOTT: u8 = 57;
 pub const WIRE_FRSKY_X2: u8 = 64;
-pub const WIRE_RLINK: u8 = 67;
-pub const WIRE_SKYARTEC: u8 = 70;
+pub const WIRE_FRSKY_L: u8 = 67;
+pub const WIRE_SKYARTEC: u8 = 68;
+pub const WIRE_RLINK: u8 = 74;
+pub const WIRE_FRSKY_A: u8 = 112;
 
-/// Authoritative TI CC2500 protocol table (13 entries, indexed by [`Cc2500Protocol`]).
+/// Authoritative TI CC2500 protocol table (16 entries, indexed by [`Cc2500Protocol`]).
+/// Indices `0..13` are preserved in exact order for backward compatibility with saved models.
 pub const CC2500_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: WIRE_FRSKY_X, default_sub: 0, name: "FrSkyX" },
     MultiProtoSpec { wire_id: WIRE_FRSKY_D, default_sub: 0, name: "FrSkyD" },
@@ -43,6 +46,9 @@ pub const CC2500_PROTOCOLS: &[MultiProtoSpec] = &[
     MultiProtoSpec { wire_id: WIRE_REDPINE, default_sub: 0, name: "Redpine" },
     MultiProtoSpec { wire_id: WIRE_SKYARTEC, default_sub: 0, name: "Skyartec" },
     MultiProtoSpec { wire_id: WIRE_RLINK, default_sub: 0, name: "RLINK" },
+    MultiProtoSpec { wire_id: WIRE_FRSKY_L, default_sub: 0, name: "FrSkyL" },
+    MultiProtoSpec { wire_id: WIRE_FRSKY_A, default_sub: 0, name: "FrSkyA" },
+    MultiProtoSpec { wire_id: WIRE_FRSKY_A, default_sub: 2, name: "FrSkyA LBT" },
 ];
 
 /// Genuine TI CC2500 protocol selector (stored in `ModelConfig::rx_serial_proto` when `RfProtocol::Cc2500`).
@@ -62,6 +68,9 @@ pub enum Cc2500Protocol {
     Redpine = 10,
     Skyartec = 11,
     Rlink = 12,
+    FrSkyL = 13,
+    FrSkyA = 14,
+    FrSkyALbt = 15,
 }
 
 impl Cc2500Protocol {
@@ -83,6 +92,9 @@ impl Cc2500Protocol {
             10 => Self::Redpine,
             11 => Self::Skyartec,
             12 => Self::Rlink,
+            13 => Self::FrSkyL,
+            14 => Self::FrSkyA,
+            15 => Self::FrSkyALbt,
             _ => Self::FrSkyX,
         }
     }
@@ -124,7 +136,7 @@ mod tests {
 
     #[test]
     fn test_cc2500_table_bounds_and_cycle() {
-        assert_eq!(Cc2500Protocol::COUNT, 13);
+        assert_eq!(Cc2500Protocol::COUNT, 16);
         let mut p = Cc2500Protocol::FrSkyX;
         for _ in 0..Cc2500Protocol::COUNT {
             assert!(!p.name().is_empty());
@@ -132,7 +144,13 @@ mod tests {
             p = p.next();
         }
         assert_eq!(p, Cc2500Protocol::FrSkyX);
-        assert_eq!(p.prev(), Cc2500Protocol::Rlink);
+        assert_eq!(p.prev(), Cc2500Protocol::FrSkyALbt);
+        assert_eq!(Cc2500Protocol::Corona.mpm_proto_id(), 37);
+        assert_eq!(Cc2500Protocol::Skyartec.mpm_proto_id(), 68);
+        assert_eq!(Cc2500Protocol::Rlink.mpm_proto_id(), 74);
+        assert_eq!(Cc2500Protocol::FrSkyL.mpm_proto_id(), 67);
+        assert_eq!(Cc2500Protocol::FrSkyA.mpm_proto_id(), 112);
+        assert_eq!(Cc2500Protocol::FrSkyALbt.default_sub_proto(), 2);
         // Clamping out-of-range stored byte safely falls back to FrSkyX
         assert_eq!(Cc2500Protocol::from_u8(99), Cc2500Protocol::FrSkyX);
     }

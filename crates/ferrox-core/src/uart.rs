@@ -18,6 +18,29 @@ static LAST_ROUTE_TX_INV: AtomicBool = AtomicBool::new(false);
 pub const BAUD_IDX_MULTI_100K_8E2: u8 = 5;
 /// Baud rate index for Spektrum Satellite / DSM (115,200 baud 8N1).
 pub const BAUD_IDX_DSM_SAT_115K_8N1: u8 = 6;
+/// Baud rate index for Native Spektrum DSM serial TX modules (125,000 baud 8N1, LemonRX/OrangeRX/DX4e).
+pub const BAUD_IDX_DSM_NATIVE_125K_8N1: u8 = 7;
+
+/// Resolve UART route for Spektrum DSM (`native_serial == false` -> 100k 8E2 MPM,
+/// `native_serial == true` -> 125k 8N1 native DSM serial TX module).
+pub const fn resolve_dsm_route(external_bay: bool, native_serial: bool) -> SerialRouteConfig {
+    let (baud_idx, framing) = if native_serial {
+        (BAUD_IDX_DSM_NATIVE_125K_8N1, SerialFraming::Format8N1)
+    } else {
+        (BAUD_IDX_MULTI_100K_8E2, SerialFraming::Format8E2)
+    };
+    SerialRouteConfig {
+        external_bay,
+        baud_idx,
+        framing,
+        duplex: if external_bay {
+            SerialDuplex::SplitTxPin1RxPin5
+        } else {
+            SerialDuplex::FullDuplex
+        },
+        tx_inverted: external_bay,
+    }
+}
 
 /// Pure, host-tested RF UART route resolver (`CRAP <= 5`).
 ///
@@ -42,22 +65,15 @@ pub const fn resolve_serial_route(
             },
             tx_inverted: external_bay,
         },
-        RfProtocol::Dsm => SerialRouteConfig {
-            external_bay,
-            baud_idx: BAUD_IDX_DSM_SAT_115K_8N1,
-            framing: SerialFraming::Format8N1,
-            duplex: if external_bay {
-                SerialDuplex::SplitTxPin1RxPin5
-            } else {
-                SerialDuplex::FullDuplex
-            },
-            tx_inverted: external_bay,
-        },
+        RfProtocol::Dsm => resolve_dsm_route(external_bay, false),
         RfProtocol::Crsf | RfProtocol::Afhds2a => SerialRouteConfig {
             external_bay,
             baud_idx: if crsf_baud_idx <= 4 { crsf_baud_idx } else { 2 },
             framing: SerialFraming::Format8N1,
-            duplex: if external_bay && crsf_half_duplex {
+            duplex: if (external_bay
+                || !<crate::board::ActiveBoard as crate::board::BoardProfile>::HAS_EXTERNAL_MODULE_BAY)
+                && crsf_half_duplex
+            {
                 SerialDuplex::HalfDuplexSport
             } else {
                 SerialDuplex::FullDuplex
@@ -113,6 +129,8 @@ pub fn configure_route(enabled: bool, cfg: SerialRouteConfig) {
     let framing_code = match cfg.framing {
         SerialFraming::Format8N1 => 0u8,
         SerialFraming::Format8E2 => 1u8,
+        SerialFraming::Format8E1 => 2u8,
+        SerialFraming::Format8O1 => 3u8,
     };
     let duplex_code = match cfg.duplex {
         SerialDuplex::FullDuplex => 0u8,
@@ -145,10 +163,48 @@ pub fn configure_route(enabled: bool, cfg: SerialRouteConfig) {
     }
 }
 
+/// Invalidate cached RF route state so the next `configure_route` always re-applies hardware settings.
+pub fn invalidate_route_cache() {
+    ROUTE_CONFIGURED.store(false, Ordering::Relaxed);
+}
+
+/// Configure target UART directly for USB-UART serial passthrough (arbitrary baud + framing).
+pub fn configure_passthrough(
+    enabled: bool,
+    external_bay: bool,
+    half_duplex_sport: bool,
+    baud_rate: u32,
+    framing: SerialFraming,
+) {
+    ROUTE_CONFIGURED.store(false, Ordering::Relaxed);
+    HALF_DUPLEX_ACTIVE.store(half_duplex_sport, Ordering::Relaxed);
+    if let Some(ref mut p) = unsafe { SERIAL_PORT.as_mut() } {
+        p.configure_passthrough(enabled, external_bay, half_duplex_sport, baud_rate, framing);
+    }
+}
+
+/// Drive the internal RF bootloader pin (`INT_RF_BOOTCMD`), if wired on this board.
+pub fn set_internal_boot_pin(high: bool) {
+    if let Some(ref mut p) = unsafe { SERIAL_PORT.as_mut() } {
+        p.set_internal_boot_pin(high);
+    }
+}
+
+/// Returns `true` if this board has a wired internal RF bootloader pin (`INT_RF_BOOTCMD`).
+pub fn has_internal_boot_pin() -> bool {
+    if let Some(p) = unsafe { SERIAL_PORT.as_ref() } {
+        p.has_internal_boot_pin()
+    } else {
+        false
+    }
+}
+
 /// Return the currently configured [`SerialRouteConfig`] for diagnostics display.
 pub fn active_route() -> SerialRouteConfig {
     let framing = match LAST_ROUTE_FRAMING.load(Ordering::Relaxed) {
         1 => SerialFraming::Format8E2,
+        2 => SerialFraming::Format8E1,
+        3 => SerialFraming::Format8O1,
         _ => SerialFraming::Format8N1,
     };
     let duplex = match LAST_ROUTE_DUPLEX.load(Ordering::Relaxed) {
@@ -194,6 +250,7 @@ pub fn get_brr_for_baud(baud_idx: u8) -> u16 {
         4 => 26,  // 1,843,200 baud
         5 => 480, // 100,000 baud (MULTI-Module / CC2500 8E2)
         6 => 417, // 115,200 baud (Spektrum Satellite / DSM 8N1)
+        7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
         _ => 115,
     }
 }
@@ -289,7 +346,7 @@ pub fn encode_softserial_pulses(bytes: &[u8], framing: SerialFraming, out: &mut 
         // so DMA TC -> TIM8 update ISR always has >= 17 us of clean idle margin.
         let stop_ticks = match framing {
             SerialFraming::Format8E2 => 2 * SOFT_SERIAL_BITLEN,
-            SerialFraming::Format8N1 => {
+            SerialFraming::Format8N1 | SerialFraming::Format8E1 | SerialFraming::Format8O1 => {
                 if bi == last_i {
                     2 * SOFT_SERIAL_BITLEN
                 } else {
@@ -376,15 +433,21 @@ mod tests {
 
     #[test]
     fn test_resolve_serial_route_exhaustive_matrix() {
-        // Internal CRSF -> FullDuplex 8N1 normal polarity at selected baud
+        // Internal CRSF -> FullDuplex on dual-bay boards, HalfDuplexSport on single-UART boards (i6X/i6S)
         let int_crsf = resolve_serial_route(RfProtocol::Crsf, false, true, 3);
+        let expected_int_duplex =
+            if <crate::board::ActiveBoard as crate::board::BoardProfile>::HAS_EXTERNAL_MODULE_BAY {
+                SerialDuplex::FullDuplex
+            } else {
+                SerialDuplex::HalfDuplexSport
+            };
         assert_eq!(
             int_crsf,
             SerialRouteConfig {
                 external_bay: false,
                 baud_idx: 3,
                 framing: SerialFraming::Format8N1,
-                duplex: SerialDuplex::FullDuplex,
+                duplex: expected_int_duplex,
                 tx_inverted: false,
             }
         );
@@ -443,18 +506,26 @@ mod tests {
             );
         }
 
-        // Internal & External DSM -> 115.2k 8N1 (inverted TX on external bay Pin 1)
+        // Internal & External DSM -> 100k 8E2 MULTI-Module framing (inverted TX on external bay Pin 1)
         let int_dsm = resolve_serial_route(RfProtocol::Dsm, false, false, 2);
         assert_eq!(int_dsm.duplex, SerialDuplex::FullDuplex);
-        assert_eq!(int_dsm.baud_idx, BAUD_IDX_DSM_SAT_115K_8N1);
-        assert_eq!(int_dsm.framing, SerialFraming::Format8N1);
+        assert_eq!(int_dsm.baud_idx, BAUD_IDX_MULTI_100K_8E2);
+        assert_eq!(int_dsm.framing, SerialFraming::Format8E2);
         assert!(!int_dsm.tx_inverted);
 
         let ext_dsm = resolve_serial_route(RfProtocol::Dsm, true, false, 2);
         assert_eq!(ext_dsm.duplex, SerialDuplex::SplitTxPin1RxPin5);
-        assert_eq!(ext_dsm.baud_idx, BAUD_IDX_DSM_SAT_115K_8N1);
-        assert_eq!(ext_dsm.framing, SerialFraming::Format8N1);
+        assert_eq!(ext_dsm.baud_idx, BAUD_IDX_MULTI_100K_8E2);
+        assert_eq!(ext_dsm.framing, SerialFraming::Format8E2);
         assert!(ext_dsm.tx_inverted);
+
+        // Native DSM serial TX module (LemonRX / OrangeRX / DX4e) -> exact 125,000 baud 8N1
+        let native_dsm_ext = resolve_dsm_route(true, true);
+        assert_eq!(native_dsm_ext.baud_idx, BAUD_IDX_DSM_NATIVE_125K_8N1);
+        assert_eq!(native_dsm_ext.framing, SerialFraming::Format8N1);
+        assert_eq!(native_dsm_ext.duplex, SerialDuplex::SplitTxPin1RxPin5);
+        assert!(native_dsm_ext.tx_inverted);
+        assert_eq!(get_brr_for_baud(BAUD_IDX_DSM_NATIVE_125K_8N1), 384);
     }
 
     #[test]
@@ -502,7 +573,9 @@ mod tests {
                         assert_eq!(parity_one, (byte.count_ones() % 2) == 1);
                         assert!(!bits[10] && !bits[11], "two stop bits must be LOW");
                     }
-                    SerialFraming::Format8N1 => {
+                    SerialFraming::Format8N1
+                    | SerialFraming::Format8E1
+                    | SerialFraming::Format8O1 => {
                         assert_eq!(nbits, 11); // 1 start + 8 data + 2 trailing stop bits
                         assert!(!bits[9] && !bits[10], "stop bits must be LOW");
                     }

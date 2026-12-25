@@ -21,9 +21,8 @@ const UID_BASE_ADDR: usize = 0x1FFF_F7E8;
 #[cfg(not(feature = "apm32"))]
 const UID_BASE_ADDR: usize = 0x1FFF_F7AC;
 
-#[cfg(feature = "apm32")]
-const DFU_BOOTLOADER_ADDR: usize = 0x1FFF_F000;
-#[cfg(not(feature = "apm32"))]
+/// System Memory (factory DFU bootloader) base address for both STM32F072 and APM32F072
+/// (12 KB System Memory: 0x1FFF_C800 .. 0x1FFF_F7FF; RM0091 Table 3 / Geehy APM32F072x8xB).
 const DFU_BOOTLOADER_ADDR: usize = 0x1FFF_C800;
 
 impl SystemDriver for Stm32f0SystemDriver {
@@ -106,7 +105,32 @@ pub fn init_system_clock() {
                     timeout -= 1;
                 }
 
-                // 9. Select PLL (48 MHz) as USB clock source (USBSW = 1 in RCC_CFGR3 bit 7)
+                #[cfg(feature = "apm32")]
+                {
+                    // 9. Select PLL (48 MHz) as USB clock source (USBSW = 1 in RCC_CFGR3 bit 7)
+                    rcc.cfgr3.modify(|_, w| w.usbsw().pllclk());
+                }
+            }
+        }
+
+        // 9. On STM32F072, enable dedicated HSI48 + Clock Recovery System (CRS) locked to USB
+        // SOF frames (matching STM32 ROM DFU) so USB Full-Speed timing is immune to HSE crystal
+        // tolerance or startup variations. Fall back to PLLCLK only if HSI48 fails to lock.
+        #[cfg(not(feature = "apm32"))]
+        {
+            rcc.cr2.modify(|_, w| w.hsi48on().set_bit());
+            let mut hsi48_timeout = 100_000u32;
+            while rcc.cr2.read().hsi48rdy().bit_is_clear() && hsi48_timeout > 0 {
+                hsi48_timeout -= 1;
+            }
+            if hsi48_timeout > 0 {
+                rcc.apb1enr.modify(|_, w| w.crsen().set_bit());
+                let _ = rcc.apb1enr.read().bits(); // ES0260 clock read-back
+                let crs = &*pac::CRS::ptr();
+                crs.cr
+                    .modify(|_, w| w.autotrimen().set_bit().cen().set_bit());
+                rcc.cfgr3.modify(|_, w| w.usbsw().hsi48());
+            } else {
                 rcc.cfgr3.modify(|_, w| w.usbsw().pllclk());
             }
         }
@@ -144,6 +168,7 @@ unsafe fn rcc_deinit() {
     // and ensure PF3 (stock backlight) stays HIGH before TIM3 is reset on APB1.
     rcc.ahbenr
         .modify(|r, w| w.bits(r.bits() | (1 << 19) | (1 << 22)));
+    let _ = rcc.ahbenr.read().bits(); // ES0260 clock-enable read-back
     gpioc
         .moder
         .modify(|r, w| w.bits((r.bits() & !(3 << 18)) | (1 << 18)));
@@ -157,10 +182,18 @@ unsafe fn rcc_deinit() {
         timeout -= 1;
     }
 
-    // Reset CFGR
+    // Reset CFGR (switch SYSCLK back to HSI) and wait for SWS == 0b00 before stopping PLL/HSE
     rcc.cfgr.write(|w| w.bits(0x0000_0000));
+    timeout = 100_000;
+    while (rcc.cfgr.read().bits() & 0x0C) != 0 && timeout > 0 {
+        timeout -= 1;
+    }
 
-    // Reset HSEON, CSSON, PLLON
+    // Reset CFGR2 and CFGR3 (restores USBSW = 0 default instead of stale PLLCLK)
+    rcc.cfgr2.write(|w| w.bits(0x0000_0000));
+    rcc.cfgr3.write(|w| w.bits(0x0000_0000));
+
+    // Reset HSEON, CSSON, PLLON, and HSI48ON
     rcc.cr.modify(|_, w| {
         w.hseon()
             .clear_bit()
@@ -169,6 +202,8 @@ unsafe fn rcc_deinit() {
             .pllon()
             .clear_bit()
     });
+    #[cfg(not(feature = "apm32"))]
+    rcc.cr2.modify(|_, w| w.hsi48on().clear_bit());
 
     // Reset CIR interrupts
     rcc.cir.write(|w| w.bits(0x0000_0000));
@@ -184,6 +219,7 @@ unsafe fn rcc_deinit() {
     rcc.ahbenr
         .write(|w| w.bits(0x0000_0014 | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 21) | (1 << 22)));
     rcc.apb2enr.write(|w| w.bits(0x0000_0001)); // SYSCFGEN
+    let _ = rcc.apb2enr.read().bits(); // ES0260 clock-enable read-back
     rcc.apb1enr.write(|w| w.bits(0x0000_0000));
 }
 
