@@ -460,6 +460,93 @@ static mut BIND_CONFIRMED_BY_MODULE: bool = false;
 static mut RX_STATE: RxParseState = RxParseState::Idle;
 static mut RX_PAYLOAD: [u8; 40] = [0; 40];
 
+/// Bidirectional MPM v1.3+ frame extension trailer (1..8 bytes appended after Byte 26,
+/// gated on `fw_ver.minor >= 3` and `(status_flags & 0x80) == 0` per EdgeTX `pulses/multi.cpp:179`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MpmExtOutbox {
+    None,
+    /// Transmit `len` (`1..=8`) bytes once on the next eligible MPM frame, then clear.
+    OneShot([u8; 8], u8),
+    /// Transmit 1 byte on every eligible MPM frame until cleared (Graupner HoTT text mode).
+    ContinuousByte(u8),
+}
+
+static mut EXT_OUTBOX: MpmExtOutbox = MpmExtOutbox::None;
+
+/// Returns `true` when the connected MULTI-Module can accept an extended v1.3+ frame trailer.
+#[inline]
+pub fn can_send_ext_trailer() -> bool {
+    unsafe {
+        if MPM_TELEM.has_module_status {
+            let ver_ok = MPM_TELEM.fw_ver[0] > 1
+                || (MPM_TELEM.fw_ver[0] == 1 && MPM_TELEM.fw_ver[1] >= 3);
+            let buf_full = (MPM_TELEM.status_flags & 0x80) != 0;
+            ver_ok && !buf_full
+        } else {
+            // Allow transmission before first status packet arrives (or on simplex/test links)
+            true
+        }
+    }
+}
+
+/// Returns `true` if no `OneShot` MPM extension payload is still waiting to be transmitted.
+#[inline]
+pub fn is_ext_oneshot_idle() -> bool {
+    unsafe { !matches!(EXT_OUTBOX, MpmExtOutbox::OneShot(_, _)) }
+}
+
+/// Queue a 1..8 byte `OneShot` MPM v1.3+ extended payload (used by S.Port push & `LuaPipe`).
+pub fn queue_ext_oneshot(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 8 {
+        return false;
+    }
+    unsafe {
+        if matches!(EXT_OUTBOX, MpmExtOutbox::OneShot(_, _)) {
+            return false;
+        }
+        let mut buf = [0u8; 8];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        EXT_OUTBOX = MpmExtOutbox::OneShot(buf, bytes.len() as u8);
+        true
+    }
+}
+
+/// Set or update a continuous 1-byte MPM v1.3+ trailer (used by Graupner HoTT text-mode keys).
+pub fn set_ext_continuous_byte(byte: u8) {
+    unsafe {
+        EXT_OUTBOX = MpmExtOutbox::ContinuousByte(byte);
+    }
+}
+
+/// Clear any pending or continuous MPM v1.3+ extension trailer.
+pub fn clear_ext_outbox() {
+    unsafe {
+        EXT_OUTBOX = MpmExtOutbox::None;
+    }
+}
+
+/// Drain the next MPM v1.3+ trailer into `dst` (`0..=8` bytes).
+fn pop_ext_trailer_if_ready(binding: bool, dst: &mut [u8; 8]) -> usize {
+    if binding || !can_send_ext_trailer() {
+        return 0;
+    }
+    unsafe {
+        match EXT_OUTBOX {
+            MpmExtOutbox::None => 0,
+            MpmExtOutbox::OneShot(buf, len) => {
+                let n = (len as usize).min(8);
+                dst[..n].copy_from_slice(&buf[..n]);
+                EXT_OUTBOX = MpmExtOutbox::None;
+                n
+            }
+            MpmExtOutbox::ContinuousByte(b) => {
+                dst[0] = b;
+                1
+            }
+        }
+    }
+}
+
 /// Enable or disable MPM protocol state (UART routing and module power are owned by `uart::configure_route`).
 pub fn set_enabled(enabled: bool) {
     unsafe {
@@ -473,6 +560,7 @@ pub fn set_enabled(enabled: bool) {
                 PREV_BIND_REQ = false;
                 BIND_CONFIRMED_BY_MODULE = false;
                 RX_STATE = RxParseState::Idle;
+                EXT_OUTBOX = MpmExtOutbox::None;
             }
         }
     }
@@ -590,8 +678,9 @@ pub fn update_link(
                 && FS_COUNTER == 0;
             FS_COUNTER = (FS_COUNTER + 1) % 1000;
 
-            let mut frame = [0u8; 28];
-            let len = pack_mpm_frame(
+            let mut frame = [0u8; 36];
+            let mut base = [0u8; 28];
+            let mut len = pack_mpm_frame(
                 channels_us,
                 spec,
                 sub_proto,
@@ -606,8 +695,17 @@ pub fn update_link(
                 send_failsafe,
                 failsafe_mode,
                 failsafe_channels,
-                &mut frame,
+                &mut base,
             );
+            frame[..len].copy_from_slice(&base[..len]);
+            if len == 27 {
+                let mut ext = [0u8; 8];
+                let ext_len = pop_ext_trailer_if_ready(binding, &mut ext);
+                if ext_len > 0 {
+                    frame[27..27 + ext_len].copy_from_slice(&ext[..ext_len]);
+                    len += ext_len;
+                }
+            }
             crate::uart::write_bytes(&frame[..len]);
             #[cfg(feature = "dsm-fwd-prog")]
             if spec.wire_id == MPM_PROTO_DSM {
@@ -766,8 +864,16 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 }
             }
         }
-        // 0x02: FrSky S.Port telemetry frame (9 bytes: phys_id, prim=0x10, app_lo, app_hi, v0..v3, crc)
+        // 0x02: FrSky S.Port telemetry frame (9 bytes: phys_id, prim=0x10/0x32, app_lo, app_hi, v0..v3, crc)
         0x02 => {
+            if payload.len() >= 8 {
+                #[cfg(any(feature = "rx-cfg-frsky-gyro", test))]
+                if payload[1] == 0x32 {
+                    let app_id = u16::from_le_bytes([payload[2], payload[3]]);
+                    let val = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                    crate::rx_config::sport::record_rx_reply(payload[0], payload[1], app_id, val);
+                }
+            }
             if payload.len() >= 8 && payload[1] == 0x10 {
                 let app_id = u16::from_le_bytes([payload[2], payload[3]]);
                 let val_u32 = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
@@ -1042,7 +1148,52 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 }
             }
         }
-        // 0x07 / 0x0E: Graupner HoTT telemetry via MPM
+        // 0x0E: Graupner HoTT v1.3+ telemetry & 8x21 Text-Mode frames (14..15 bytes per EdgeTX `hott.cpp`)
+        0x0E if payload.len() >= 14 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            telem.tx_lqi = payload[1].min(100);
+            match payload[2] {
+                0x80 => {
+                    // Text Config Mode: [tx_rssi, tx_lqi, 0x80, page(0..18), detected_sensors, chars[9]]
+                    telem.last_rssi_ms = now_ms;
+                    #[cfg(any(feature = "rx-cfg-hott", test))]
+                    {
+                        let mut chars = [b' '; 9];
+                        chars.copy_from_slice(&payload[5..14]);
+                        crate::rx_config::on_hott_text_packet(payload[3], payload[4], &chars);
+                    }
+                }
+                0x00 if payload[3] == 0x00 => {
+                    // RX Binary Page 0: [5]=RX_Volt*10, [6]=Temp+20, [8]=Uplink LQI %
+                    let lqi = payload[8].min(100);
+                    telem.rssi = lqi;
+                    telem.lq = lqi;
+                    telem.last_rssi_ms = now_ms;
+                    if payload[5] > 0 {
+                        telem.rx_batt_mv = (payload[5] as u16) * 100;
+                        telem.last_rx_batt_ms = now_ms;
+                    }
+                    telem.temp_c_x10 = ((payload[6] as i16) - 20).saturating_mul(10);
+                    telem.last_temp_ms = now_ms;
+                }
+                0x09 if payload[3] == 0x01 => {
+                    // Vario Binary Page 1: [6..8]=Alt+500m, [12..14]=VSpeed+30000 cm/s
+                    let raw_alt = u16::from_le_bytes([payload[6], payload[7]]) as i32;
+                    let alt_m = (raw_alt - 500).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                    telem.alt_m = alt_m;
+                    telem.alt_dm = alt_m.saturating_mul(10);
+                    telem.last_alt_ms = now_ms;
+                    let raw_vspd = u16::from_le_bytes([payload[12], payload[13]]) as i32;
+                    telem.vspeed_cms =
+                        (raw_vspd - 30000).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                    telem.has_vspeed = true;
+                    telem.last_vspd_ms = now_ms;
+                }
+                _ => {}
+            }
+        }
+        // 0x07 / short 0x0E: Legacy compact HoTT telemetry fallback
         0x07 | 0x0E if payload.len() >= 6 => {
             telem.connected = true;
             telem.packets_received = telem.packets_received.wrapping_add(1);
@@ -1180,6 +1331,13 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
                 }
                 _ => {}
             }
+        }
+        // 0x12: Multi LuaPipe bidirectional payload (FrSky ACCESS RX settings over MPM)
+        0x12 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            #[cfg(any(feature = "rx-cfg-access", test))]
+            crate::rx_config::on_mpm_luapipe_packet(payload);
         }
         _ => {}
     }

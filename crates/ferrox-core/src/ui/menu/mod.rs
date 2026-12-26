@@ -50,6 +50,12 @@ pub enum MenuState {
     FailsafeSetup,
     CrsfSetup,
     DsmSetup,
+    #[cfg(any(
+        feature = "rx-cfg-access",
+        feature = "rx-cfg-frsky-gyro",
+        feature = "rx-cfg-hott"
+    ))]
+    RxConfig,
     ChannelMonitor,
     DiagAnas,
     SystemInfo,
@@ -165,6 +171,14 @@ impl MenuController {
         if crate::usb::passthrough::is_active() {
             crate::usb::passthrough::stop();
         }
+        #[cfg(any(
+            feature = "rx-cfg-access",
+            feature = "rx-cfg-frsky-gyro",
+            feature = "rx-cfg-hott"
+        ))]
+        if crate::rx_config::is_active() {
+            crate::rx_config::close_tool();
+        }
         if self.state != MenuState::Closed {
             self.state = MenuState::Closed;
             self.editing = false;
@@ -176,6 +190,23 @@ impl MenuController {
     /// Cycle between sibling EdgeTX Model or System menu screens when not editing.
     pub fn switch_edgetx_tab(&mut self, forward: bool, buzzer: &mut Buzzer) {
         if !self.is_active() || self.editing {
+            return;
+        }
+        #[cfg(any(
+            feature = "rx-cfg-access",
+            feature = "rx-cfg-frsky-gyro",
+            feature = "rx-cfg-hott"
+        ))]
+        if self.state == MenuState::RxConfig {
+            let key = if forward {
+                crate::rx_config::RxKey::PageNext
+            } else {
+                crate::rx_config::RxKey::PagePrev
+            };
+            let _ = crate::rx_config::with_active_backend(|b| {
+                b.handle_key(key, crate::time::millis())
+            });
+            buzzer.play_tone(2200, 25);
             return;
         }
         const MDL_TABS: &[MenuState] = &[
@@ -567,6 +598,20 @@ impl MenuController {
                 {
                     self.state = MenuState::RxSetup;
                 }
+            }
+            #[cfg(any(
+                feature = "rx-cfg-access",
+                feature = "rx-cfg-frsky-gyro",
+                feature = "rx-cfg-hott"
+            ))]
+            MenuState::RxConfig => {
+                screens::rx_config::update(
+                    self,
+                    lcd,
+                    &nav_keys,
+                    crate::time::millis(),
+                    buzzer,
+                );
             }
             MenuState::ChannelMonitor => {
                 screens::channels::update_channel_monitor(

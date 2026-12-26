@@ -58,6 +58,13 @@ pub mod mixer;
 pub mod multiswitch;
 pub mod power;
 pub mod rf;
+#[cfg(any(
+    feature = "rx-cfg-access",
+    feature = "rx-cfg-frsky-gyro",
+    feature = "rx-cfg-hott",
+    test
+))]
+pub mod rx_config;
 pub mod runtime;
 pub mod touch;
 pub use runtime::{BackgroundIdleManager, FlightPipeline, FlightSnapshot};

@@ -18,8 +18,8 @@ static mut USART2_RX_BUF: [u8; RX_BUF_SIZE] = [0; RX_BUF_SIZE];
 static USART2_RX_HEAD: AtomicUsize = AtomicUsize::new(0);
 static USART2_RX_TAIL: AtomicUsize = AtomicUsize::new(0);
 
-/// Max pulse transitions for a 28-byte MPM frame (`28 * 10 = 280`, padded to `320` for margin).
-const SOFT_PULSE_BUF_SIZE: usize = 320;
+/// Max pulse transitions for a 35-byte extended MPM frame (`27B + 8B trailer = 350`, padded to `384`).
+const SOFT_PULSE_BUF_SIZE: usize = 384;
 static mut TIM8_PULSE_BUF: [u16; SOFT_PULSE_BUF_SIZE] = [0; SOFT_PULSE_BUF_SIZE];
 static SOFT_TX_BUSY: AtomicBool = AtomicBool::new(false);
 
