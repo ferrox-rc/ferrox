@@ -31,6 +31,8 @@ pub struct DashboardController {
     pub multiswitch_states: [u8; crate::multiswitch::MAX_PAGES],
     #[cfg(feature = "multiswitch")]
     pub multiswitch_selected: u8,
+    #[cfg(any(feature = "soaring", test))]
+    pub f5j_graph_view: bool,
 }
 
 impl Default for DashboardController {
@@ -54,6 +56,8 @@ impl DashboardController {
             multiswitch_states: [0; crate::multiswitch::MAX_PAGES],
             #[cfg(feature = "multiswitch")]
             multiswitch_selected: 0,
+            #[cfg(any(feature = "soaring", test))]
+            f5j_graph_view: false,
         }
     }
 
@@ -103,6 +107,41 @@ impl DashboardController {
         self.max_pages = pages;
         if self.page >= self.max_pages {
             self.page = 0;
+        }
+    }
+
+    /// Return the dashboard page index of the F5J/F3K soaring display if active on the current model.
+    #[cfg(any(feature = "soaring", test))]
+    #[allow(unused_mut)]
+    pub fn f5j_page_index(&self, storage: &RadioStorage) -> Option<usize> {
+        if !storage.active_model().soaring.is_active() {
+            return None;
+        }
+        let mut idx = Self::base_page_count();
+        #[cfg(feature = "multiswitch")]
+        {
+            let is_crsf = crate::board::ActiveBoard::resolve_protocol(
+                storage.active_model().rf_protocol,
+            ) == crate::board::RfProtocol::Crsf;
+            if is_crsf {
+                idx += crate::multiswitch::enabled_count(
+                    &storage.active_model().multiswitch_addresses,
+                );
+            }
+        }
+        Some(idx)
+    }
+
+    #[cfg(any(feature = "soaring", test))]
+    pub fn is_f5j_page(&self, storage: &RadioStorage) -> bool {
+        self.f5j_page_index(storage) == Some(self.page)
+    }
+
+    #[cfg(any(feature = "soaring", test))]
+    pub fn jump_to_f5j_page(&mut self, storage: &RadioStorage) {
+        self.configure_pages(storage);
+        if let Some(idx) = self.f5j_page_index(storage) {
+            self.page = idx;
         }
     }
 
@@ -300,7 +339,7 @@ impl DashboardController {
                 pages::touch_trim::render(lcd, trims);
             }
             #[cfg(any(feature = "soaring", test))]
-            _ => pages::f5j::render(lcd, storage, telem, f5j, now_ms),
+            _ => pages::f5j::render(lcd, storage, telem, f5j, now_ms, self.f5j_graph_view),
             #[cfg(not(any(feature = "soaring", test)))]
             _ => {}
         }

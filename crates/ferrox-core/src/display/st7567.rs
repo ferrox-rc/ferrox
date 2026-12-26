@@ -360,6 +360,32 @@ impl St7567 {
         }
     }
 
+    /// Render a 2x integer-scaled 12x20 bold ASCII string (reuses `FONT_6X10_DATA` with zero extra ROM).
+    #[cfg(any(feature = "soaring", test))]
+    #[inline(never)]
+    pub fn draw_str_12x20(&mut self, mut x: i32, y: i32, text: &str, invert: bool) {
+        for &byte in text.as_bytes() {
+            if (0x20..=0x7E).contains(&byte) {
+                let glyph = &crate::display::fonts::FONT_6X10_DATA[(byte - 0x20) as usize];
+                for (col, &bits) in glyph.iter().enumerate() {
+                    let bx = x + (col as i32) * 2;
+                    for row in 0..10 {
+                        let on = ((bits >> row) & 1) != 0;
+                        let px = if invert { !on } else { on };
+                        if px {
+                            let by = y + row * 2;
+                            self.set_pixel(bx, by, true);
+                            self.set_pixel(bx + 1, by, true);
+                            self.set_pixel(bx, by + 1, true);
+                            self.set_pixel(bx + 1, by + 1, true);
+                        }
+                    }
+                }
+            }
+            x += 12;
+        }
+    }
+
     #[cfg(test)]
     pub fn framebuffer(&self) -> &[u8; BUFFER_SIZE] {
         &self.framebuffer

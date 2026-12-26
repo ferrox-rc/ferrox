@@ -874,8 +874,22 @@ impl BackgroundIdleManager {
             self.bind_hold_ms = 0;
             self.bind_was_held = false;
         } else {
-            // Dashboard page cycling via UP/DOWN keys
-            if up_pressed {
+            // Dashboard page cycling via UP/DOWN keys (intercepted by F5J touchdown landing-bonus prompt)
+            #[cfg(any(feature = "soaring", test))]
+            let f5j_prompt = dashboard.is_f5j_page(storage) && self.f5j.landing_prompt_active;
+            #[cfg(not(any(feature = "soaring", test)))]
+            let f5j_prompt = false;
+
+            if f5j_prompt {
+                #[cfg(any(feature = "soaring", test))]
+                if up_pressed {
+                    self.f5j.adjust_landing_bonus(5);
+                    buzzer.play_tone(2200, 25);
+                } else if down_pressed {
+                    self.f5j.adjust_landing_bonus(-5);
+                    buzzer.play_tone(2000, 25);
+                }
+            } else if up_pressed {
                 dashboard.navigate(false, storage, buzzer);
             } else if down_pressed {
                 dashboard.navigate(true, storage, buzzer);
@@ -1099,11 +1113,15 @@ impl BackgroundIdleManager {
                 #[cfg(any(feature = "soaring", test))]
                 if self.ok_hold_ms > 0
                     && self.ok_hold_ms < 500
-                    && dashboard.page == 5
-                    && self.f5j.landed
+                    && dashboard.is_f5j_page(storage)
                 {
-                    self.f5j.cycle_landing_bonus();
-                    buzzer.click();
+                    if self.f5j.landing_prompt_active {
+                        self.f5j.confirm_landing_bonus();
+                        buzzer.play_tone_pattern(2400, 50, 30, 2);
+                    } else {
+                        dashboard.f5j_graph_view = !dashboard.f5j_graph_view;
+                        buzzer.click();
+                    }
                 }
                 self.ok_hold_ms = 0;
                 self.board_idle.clear_menu_open_state();
@@ -1203,6 +1221,11 @@ impl BackgroundIdleManager {
         #[cfg(any(feature = "soaring", test))]
         self.f5j
             .update(now, &flight.rf_chs, &flight.telem, &model.soaring, buzzer);
+        #[cfg(any(feature = "soaring", test))]
+        if !_was_landed && self.f5j.landed {
+            // Auto-switch to the F5J display to present the touchdown landing-bonus prompt
+            dashboard.jump_to_f5j_page(storage);
+        }
 
         // 8d. Periodic 512-byte sector CSV telemetry logging to SD card
         #[cfg(any(feature = "sd-logging", test))]

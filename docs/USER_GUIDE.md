@@ -153,6 +153,8 @@ To flash an internal or external RF module without reinstalling EdgeTX:
 
 ## 10. Soaring and F5J Tools
 
-Enable F5J tools in `Model Setup -> Soaring`:
+Enable F5J/F3K tools in `Model Setup -> Soaring`:
+- **Dedicated F5J Flight Display:** Large `12x20` working-time countdown (`MM:SS`, inverted overtime indicator), live 30 s motor burn timer, 10 s post-motor FAI zoom countdown, frozen start height, flight elapsed timer, and live altitude/vario. Short-press `OK`/`ENT` on the F5J page to toggle between the **Competition HUD** and the **15-Minute Altitude Graph**.
+- **Automatic Touchdown Landing-Bonus Prompt:** On confirmed touchdown, Ferrox automatically switches to the F5J page and displays a landing-bonus selector (`0..50` pts in 5-pt steps via `UP`/`DOWN`, `OK` to save) with live FAI net score calculation. Hold `CANCEL`/`RTN` for 1.0 s to reset to `RDY` for the next round.
 - **Lifecycle Phases:** `Ready` -> `Motor Run` (30 s auto-cutoff) -> `Zoom` (10 s max-altitude window) -> `Glide` (working window adjustable in 10 s steps) -> `Landed`.
 - **Scoring:** Applies FAI launch height penalty (`0.5 pts/m` up to `200 m`, `3.0 pts/m` above `200 m`), invalidates score on motor restart, and plots the altitude profile on the F5J dashboard page.

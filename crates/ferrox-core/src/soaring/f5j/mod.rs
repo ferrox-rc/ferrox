@@ -72,8 +72,12 @@ pub struct F5jEngine {
 
     /// Frozen flight duration in whole seconds once landing is confirmed.
     pub final_flight_sec: u32,
+    /// Frozen motor burn duration in whole seconds (`0..=30`) once motor stops.
+    pub motor_run_sec: u8,
     /// Pilot-selected landing bonus points (`0..=50` in 5-pt steps).
     pub landing_bonus_pts: u8,
+    /// True while the automatic post-touchdown landing bonus prompt is active.
+    pub landing_prompt_active: bool,
 
     /// True once glider climbs past `min_climb_m`.
     pub has_climbed: bool,
@@ -113,7 +117,9 @@ impl F5jEngine {
             f5j_peak_alt_dm: 0,
             f5j_start_height_m: 0,
             final_flight_sec: 0,
+            motor_run_sec: 0,
             landing_bonus_pts: 50,
+            landing_prompt_active: false,
             has_climbed: false,
             landed: false,
             last_land_check_ms: 0,
@@ -165,11 +171,60 @@ impl F5jEngine {
     /// Cycle landing bonus points (`0, 5, 10, ..., 50, 0`).
     #[inline]
     pub fn cycle_landing_bonus(&mut self) {
-        self.landing_bonus_pts = if self.landing_bonus_pts >= 50 {
-            0
+        self.adjust_landing_bonus(5);
+    }
+
+    /// Step landing bonus points up or down in 5-point increments (`0..=50` with wraparound).
+    #[inline]
+    pub fn adjust_landing_bonus(&mut self, delta: i8) {
+        if delta > 0 {
+            self.landing_bonus_pts = if self.landing_bonus_pts >= 50 {
+                0
+            } else {
+                (self.landing_bonus_pts + 5).min(50)
+            };
+        } else if delta < 0 {
+            self.landing_bonus_pts = if self.landing_bonus_pts < 5 {
+                50
+            } else {
+                self.landing_bonus_pts - 5
+            };
+        }
+    }
+
+    /// Dismiss the automatic post-touchdown landing bonus prompt after pilot confirmation.
+    #[inline]
+    pub fn confirm_landing_bonus(&mut self) {
+        self.landing_prompt_active = false;
+    }
+
+    /// Working-time countdown remaining in seconds (`> 0` remaining, `<= 0` overtime).
+    #[inline]
+    pub fn working_remaining_sec(&self, now_ms: u32, target_mins: u8) -> i32 {
+        let target = (target_mins.max(1) as i32) * 60;
+        let elapsed = self.flight_elapsed_sec(now_ms) as i32;
+        target - elapsed
+    }
+
+    /// Elapsed motor burn time in whole seconds (`0..=30`, live during `Motor`, frozen afterward).
+    #[inline]
+    pub fn motor_elapsed_sec(&self, now_ms: u32) -> u8 {
+        match self.phase {
+            F5jPhase::Idle => 0,
+            F5jPhase::Motor => (now_ms.wrapping_sub(self.motor_start_ms) / 1000).min(30) as u8,
+            F5jPhase::Zoom | F5jPhase::Glide | F5jPhase::Landed => self.motor_run_sec,
+        }
+    }
+
+    /// Remaining seconds in the 10-second post-motor FAI zoom height measurement window (`0..=10`).
+    #[inline]
+    pub fn zoom_remaining_sec(&self, now_ms: u32) -> u8 {
+        if self.phase == F5jPhase::Zoom {
+            let elapsed = (now_ms.wrapping_sub(self.window_start_ms) / 1000).min(10) as u8;
+            10u8.saturating_sub(elapsed)
         } else {
-            (self.landing_bonus_pts + 5).min(50)
-        };
+            0
+        }
     }
 
     /// Update the F5J/F3K state machine, altitude graph, landing detector, and audio alerts.
@@ -224,8 +279,10 @@ impl F5jEngine {
             self.f5j_peak_alt_dm = self.rel_alt_dm;
             self.f5j_start_height_m = 0;
             self.final_flight_sec = 0;
+            self.motor_run_sec = 0;
             self.has_climbed = false;
             self.landed = false;
+            self.landing_prompt_active = false;
             self.ground_counter = 0;
             self.last_land_check_ms = now_ms;
             self.last_land_alt_dm = self.rel_alt_dm;
@@ -305,6 +362,7 @@ impl F5jEngine {
                     }
                     let motor_elapsed_ms = now_ms.wrapping_sub(self.motor_start_ms);
                     let motor_sec = motor_elapsed_ms / 1000;
+                    self.motor_run_sec = motor_sec.min(30) as u8;
                     if motor_sec != self.last_motor_sec {
                         self.last_motor_sec = motor_sec;
                         if audio_en {
@@ -377,6 +435,7 @@ impl F5jEngine {
 
                             if self.ground_counter >= cfg.confirm_secs.max(1) {
                                 self.landed = true;
+                                self.landing_prompt_active = true;
                                 self.phase = F5jPhase::Landed;
                                 let raw_dur_sec =
                                     self.potential_land_ms.wrapping_sub(self.launch_time_ms) / 1000;
