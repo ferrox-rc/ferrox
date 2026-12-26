@@ -834,7 +834,7 @@ pub const fn sensor_label_for_protocol(sensor_id: u8, proto: RfProtocol) -> &'st
         match proto {
             RfProtocol::Crsf => "LINK Q %",
             RfProtocol::Mpm | RfProtocol::Cc2500 => "RSSI dB",
-            RfProtocol::Afhds2a | RfProtocol::Dsm => "RSSI %",
+            RfProtocol::Afhds2a | RfProtocol::Dsm | RfProtocol::Afhds => "RSSI %",
         }
     } else if sensor_id == 26 {
         match proto {
@@ -1153,6 +1153,8 @@ pub fn update_rx_setup(
     let item_count = match current_proto {
         #[cfg(any(feature = "rf-afhds2a", test))]
         RfProtocol::Afhds2a => 9,
+        #[cfg(any(feature = "rf-afhds2a", test))]
+        RfProtocol::Afhds => 4,
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf => 7 + ext_off,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
@@ -1268,7 +1270,7 @@ pub fn update_rx_setup(
                     open_failsafe_setup(ctrl, storage, buzzer);
                     return;
                 }
-                (RfProtocol::Afhds2a, 8) => {
+                (RfProtocol::Afhds2a, 8) | (RfProtocol::Afhds, 3) => {
                     buzzer.click();
                     let next_rc = !storage.active_model.mpm_range_check();
                     storage.active_model.set_mpm_range_check(next_rc);
@@ -1277,6 +1279,17 @@ pub fn update_rx_setup(
                     } else {
                         storage.active_model.rf_power
                     });
+                }
+                (RfProtocol::Afhds, 1) => {
+                    ctrl.request_bind = true;
+                    ctrl.state = MenuState::Closed;
+                    buzzer.click();
+                    return;
+                }
+                (RfProtocol::Afhds, 2) => {
+                    buzzer.click();
+                    storage.active_model.rf_power = (storage.active_model.rf_power + 1) % 4;
+                    storage::save_active_model(storage);
                 }
                 (RfProtocol::Crsf, item) => {
                     if has_ext_bay {
@@ -1629,6 +1642,32 @@ pub fn update_rx_setup(
                 "[OK] Start Bind   [ESC] Exit"
             } else if ctrl.selected_item == 7 {
                 "[OK] Open Config  [ESC] Exit"
+            } else if ctrl.selected_item >= 2 {
+                "[OK] Toggle/Cycle [ESC] Exit"
+            } else {
+                "[OK] Edit   [ESC] Exit"
+            };
+            widgets::draw_footer(lcd, footer);
+        }
+        RfProtocol::Afhds => {
+            for slot in 0..4 {
+                let idx = ctrl.scroll_offset + slot;
+                if idx >= item_count {
+                    break;
+                }
+                render_afhds_v1_row(
+                    lcd,
+                    slot,
+                    idx,
+                    idx == ctrl.selected_item,
+                    ctrl.editing,
+                    storage,
+                );
+            }
+            let footer = if ctrl.editing {
+                "[OK] Save   [UP/DN] Change"
+            } else if ctrl.selected_item == 1 {
+                "[OK] Start Bind   [ESC] Exit"
             } else if ctrl.selected_item >= 2 {
                 "[OK] Toggle/Cycle [ESC] Exit"
             } else {
@@ -2163,6 +2202,48 @@ const CRSF_BAUD_NAMES: [&str; 5] = [
     "1.875M (Max)",
 ];
 
+fn render_afhds_v1_row(
+    lcd: &mut St7567,
+    slot: usize,
+    idx: usize,
+    is_sel: bool,
+    editing: bool,
+    storage: &RadioStorage,
+) {
+    match idx {
+        0 => {
+            let val_str = if editing && is_sel {
+                "[AFHDS v1]"
+            } else {
+                "AFHDS v1"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Proto:", Some(val_str));
+        }
+        1 => {
+            widgets::draw_list_row_right(lcd, slot, is_sel, "[Bind: 1-Way v1]", None);
+        }
+        2 => {
+            let pwr_str = match storage.active_model.rf_power {
+                0 => "100mW (HI)",
+                1 => "10mW (MID)",
+                2 => "1mW (LOW)",
+                3 => "100uW (TST)",
+                _ => "100mW (HI)",
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Power:", Some(pwr_str));
+        }
+        3 => {
+            let rc_str = if storage.active_model.mpm_range_check() {
+                "ACTIVE"
+            } else {
+                "OFF"
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Range Chk:", Some(rc_str));
+        }
+        _ => {}
+    }
+}
+
 #[inline(never)]
 fn render_afhds_row(
     lcd: &mut St7567,
@@ -2508,6 +2589,7 @@ pub fn update_failsafe_setup(
     let current_proto = ActiveBoard::resolve_protocol(storage.active_model.rf_protocol);
     let kind = match current_proto {
         RfProtocol::Afhds2a => FailsafeKind::Afhds2a,
+        RfProtocol::Afhds => FailsafeKind::MultiRxOnly,
         RfProtocol::Crsf => FailsafeKind::Crsf,
         RfProtocol::Dsm => FailsafeKind::Dsm,
         RfProtocol::Cc2500 | RfProtocol::Mpm => {

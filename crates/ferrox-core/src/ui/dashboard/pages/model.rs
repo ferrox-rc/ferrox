@@ -109,6 +109,7 @@ pub fn render(
             crate::board::RfProtocol::Mpm => "MPM: NO TELEM",
             crate::board::RfProtocol::Dsm => "DSM: NO TELEM",
             crate::board::RfProtocol::Afhds2a => "AFHDS2A: DISCONNECTED",
+            crate::board::RfProtocol::Afhds => "AFHDS v1: 1-WAY 8CH",
         };
         lcd.draw_str_6x10(2, 44, disc_str, false);
     }

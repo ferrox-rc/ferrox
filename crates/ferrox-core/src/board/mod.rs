@@ -39,10 +39,12 @@ pub enum RfProtocol {
     Dsm = 3,
     /// 4-in-1 Multi-Protocol Module (100k 8E2 MPM serial, internal or external bay).
     Mpm = 4,
+    /// Legacy FlySky AFHDS v1 1-way (internal A7105 SPI transceiver).
+    Afhds = 5,
 }
 
 impl RfProtocol {
-    pub const MAX_VALUE: u8 = Self::Mpm as u8;
+    pub const MAX_VALUE: u8 = Self::Afhds as u8;
 
     #[inline]
     pub const fn from_u8(val: u8) -> Self {
@@ -52,6 +54,7 @@ impl RfProtocol {
             2 => Self::Cc2500,
             3 => Self::Dsm,
             4 => Self::Mpm,
+            5 => Self::Afhds,
             _ => Self::Afhds2a,
         }
     }
@@ -64,6 +67,7 @@ impl RfProtocol {
             Self::Cc2500 => "CC2500",
             Self::Dsm => "SPEKTRUM DSM",
             Self::Mpm => "MPM 4-in-1",
+            Self::Afhds => "AFHDS v1",
         }
     }
 
@@ -75,6 +79,7 @@ impl RfProtocol {
             Self::Cc2500 => "[CC2500]",
             Self::Dsm => "[SPEKTRUM DSM]",
             Self::Mpm => "[MPM 4-in-1]",
+            Self::Afhds => "[AFHDS v1]",
         }
     }
 }

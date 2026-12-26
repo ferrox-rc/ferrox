@@ -43,6 +43,7 @@ pub const REG_RX_GAIN_IV: u8 = 0x1C;
 pub const REG_RSSI_THOLD: u8 = 0x1D;
 pub const REG_CODE_I: u8 = 0x1F;
 pub const REG_CODE_II: u8 = 0x20;
+pub const REG_CODE_III: u8 = 0x21;
 pub const REG_VCO_CURCAL: u8 = 0x24;
 pub const REG_VCO_SBCAL_I: u8 = 0x25;
 pub const REG_VCO_SBCAL_II: u8 = 0x26;
@@ -205,14 +206,31 @@ pub fn write_id(id: u32) {
 
 /// Initialize the A7105 with AFHDS 2A register values and perform internal calibrations.
 pub fn init() {
+    init_for_mode(false);
+}
+
+/// Initialize the A7105 for either AFHDS 2A (`afhds_v1 = false`) or legacy AFHDS v1 (`afhds_v1 = true`).
+/// Keeps `GPIO1 = 0x19` (4-wire SPI SDO) and `GPIO2 = 0x01` (WTR) intact for FS-i6X/i6S boards.
+pub fn init_for_mode(afhds_v1: bool) {
     // 1. Write FlySky standard sync ID (0x5475C52A)
     write_id(0x5475_C52A);
 
-    // 2. Load register table
+    // 2. Load base register table
     for (addr, &val) in AFHDS2A_A7105_REGS.iter().enumerate() {
         if val != 0xFF {
             write_reg(addr as u8, val);
         }
+    }
+
+    // Apply legacy AFHDS v1 register overrides (21-byte FIFO, CRC without whitening)
+    if afhds_v1 {
+        write_reg(REG_MODE_CONTROL, 0x42);
+        write_reg(REG_FIFO_I, 0x14);
+        write_reg(REG_DELAY_II, 0x00);
+        write_reg(REG_RX_GAIN_IV, 0x0A);
+        write_reg(REG_CODE_I, 0x0F);
+        write_reg(REG_CODE_II, 0x13);
+        write_reg(REG_CODE_III, 0xC3);
     }
 
     strobe(STROBE_STANDBY);
@@ -247,8 +265,8 @@ pub fn init() {
         timeout -= 1;
     }
 
-    // Reset VCO Band Calibration to default center
-    write_reg(REG_VCO_SBCAL_I, 0x0A);
+    // Reset VCO Band Calibration to mode center
+    write_reg(REG_VCO_SBCAL_I, if afhds_v1 { 0x08 } else { 0x0A });
 
     // 4. Default to high power and standby
     spi::set_tx_rx_mode(spi::RF_MODE_TX_EN);

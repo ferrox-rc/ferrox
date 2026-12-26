@@ -150,6 +150,8 @@ impl BoardProfile for I6sSpec {
     const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[
         #[cfg(feature = "rf-afhds2a")]
         RfProtocol::Afhds2a,
+        #[cfg(feature = "rf-afhds2a")]
+        RfProtocol::Afhds,
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf,
         #[cfg(feature = "rf-cc2500")]

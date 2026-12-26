@@ -69,3 +69,13 @@ sequenceDiagram
 After each stick frame in 2-way mode, the A7105 listens for ~1.2 ms to decode incoming i-BUS telemetry packets:
 - Receiver RSSI (0..100%) and link-loss timeout (> 52 missed frames, ~200 ms).
 - Internal receiver battery voltage (`RxBat`) and external i-BUS voltage, current, consumed capacity, and GPS sensors.
+
+---
+
+## 6. Legacy FlySky AFHDS v1 (`crates/ferrox-core/src/rf/afhds.rs`)
+
+Internal A7105 targets (`FS-i6X`, `FS-i6S`, `Turnigy Evolution`) also support 1st-generation 1-way **AFHDS v1** (`Protocol Setup -> Proto: AFHDS v1`) for legacy receivers (`FS-R6B`, `FS-R9B`, `FS-GR3E`, `FS-GR3C`, `HK-TR6A V2`):
+- **A7105 Configuration:** Reconfigures the A7105 dynamically (`21`-byte FIFO, CRC enabled without whitening, `0x5475_C52A` sync ID) and switches `TIM16` framing to `1.510 ms` (`~662 Hz` across 16 hop channels).
+- **Packet Format (`21` bytes):** Header (`0xAA` bind on RF channel `0x01`, `0x55` flight data on 16-ch hop sequence), 4-byte LE normalized TX ID (`chanoffset <= 9`), and 8 little-endian microsecond channels (`CH1..CH8`, `988..=2012 us`).
+- **Binding:** Select `[Bind: 1-Way v1]` in `Protocol Setup` with the receiver's bind plug installed; Ferrox transmits `2500` low-power bind packets (~3.8 s) on channel `0x01` and automatically returns to normal hopping.
+- **RF Power & Range Test:** Supports all 4 A7105 power levels (`100 mW`, `10 mW`, `1 mW`, `100 uW`) and Range Check mode.

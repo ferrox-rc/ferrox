@@ -66,7 +66,7 @@ pub const fn resolve_serial_route(
             tx_inverted: external_bay,
         },
         RfProtocol::Dsm => resolve_dsm_route(external_bay, false),
-        RfProtocol::Crsf | RfProtocol::Afhds2a => SerialRouteConfig {
+        RfProtocol::Crsf | RfProtocol::Afhds2a | RfProtocol::Afhds => SerialRouteConfig {
             external_bay,
             baud_idx: if crsf_baud_idx <= 4 { crsf_baud_idx } else { 2 },
             framing: SerialFraming::Format8N1,
