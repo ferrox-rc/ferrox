@@ -9,6 +9,8 @@ pub mod cc2500;
 pub mod mpm;
 #[cfg(any(feature = "sd-logging", test))]
 pub mod mpm_flash;
+#[cfg(any(feature = "rf-pxx2", test))]
+pub mod pxx2;
 pub mod spi;
 
 use crate::mixer::SAFE_IDLE_CHANNELS;

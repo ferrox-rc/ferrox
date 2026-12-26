@@ -50,6 +50,8 @@ pub enum MenuState {
     FailsafeSetup,
     CrsfSetup,
     DsmSetup,
+    #[cfg(feature = "rf-pxx2")]
+    Pxx2Setup,
     ChannelMonitor,
     DiagAnas,
     SystemInfo,
@@ -567,6 +569,10 @@ impl MenuController {
                 {
                     self.state = MenuState::RxSetup;
                 }
+            }
+            #[cfg(feature = "rf-pxx2")]
+            MenuState::Pxx2Setup => {
+                screens::pxx2::update(self, lcd, &nav_keys, storage, buzzer);
             }
             MenuState::ChannelMonitor => {
                 screens::channels::update_channel_monitor(

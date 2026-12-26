@@ -128,6 +128,8 @@ impl FlightPipeline {
             crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                 rf::mpm::reset_telemetry()
             }
+            #[cfg(feature = "rf-pxx2")]
+            crate::board::RfProtocol::Pxx2 => rf::pxx2::reset_telemetry(),
             _ => {}
         }
         self.vario.reset();
@@ -298,6 +300,8 @@ impl FlightPipeline {
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm
             ) && rf_active,
         );
+        #[cfg(feature = "rf-pxx2")]
+        rf::pxx2::set_enabled(proto == crate::board::RfProtocol::Pxx2 && rf_active);
         rf::set_silenced(should_silence_afhds2a(proto, rf_active));
 
         if rf_active {
@@ -371,6 +375,26 @@ impl FlightPipeline {
                 }
                 #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {}
+                #[cfg(feature = "rf-pxx2")]
+                crate::board::RfProtocol::Pxx2 => {
+                    let sub = rf::pxx2::IsrmSubProtocol::from_u8(active_model.rx_serial_proto);
+                    let fs_chs = active_model.effective_failsafe_channels();
+                    rf::pxx2::update_link(
+                        now,
+                        &rf_chs,
+                        sub,
+                        active_model.crsf_rx_num(),
+                        active_model.mpm_d16_bind_opt(),
+                        rf::pxx2::radio_tx_id(),
+                        active_model.mpm_range_check(),
+                        active_model.failsafe_mode,
+                        &fs_chs,
+                    );
+                    rf::pxx2::poll_telemetry(now);
+                    rf::set_channels(&rf_chs);
+                }
+                #[cfg(not(feature = "rf-pxx2"))]
+                crate::board::RfProtocol::Pxx2 => {}
                 crate::board::RfProtocol::Afhds2a => {
                     let fs_chs = active_model.effective_failsafe_channels();
                     rf::set_failsafe_config(active_model.failsafe_mode, &fs_chs);
@@ -399,6 +423,10 @@ impl FlightPipeline {
                 #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                     TelemetryData::from_mpm(&rf::mpm::get_telemetry())
+                }
+                #[cfg(feature = "rf-pxx2")]
+                crate::board::RfProtocol::Pxx2 => {
+                    TelemetryData::from_mpm(&rf::pxx2::get_telemetry())
                 }
                 _ => rf::get_telemetry_local(&mut self.telem_reading_idx),
             }

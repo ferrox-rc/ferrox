@@ -742,6 +742,133 @@ fn feed_telemetry_byte(
     }
 }
 
+/// Decode an 8-byte FrSky S.Port telemetry payload (`[phys_id, prim=0x10, app_lo, app_hi, v0..v3]`),
+/// shared by Multi-Protocol (`0x02`) and native FrSky ISRM `PXX2` (`0x01/0xFE`) telemetry streams.
+pub(crate) fn parse_sport_frame(
+    payload: &[u8],
+    telem: &mut MpmTelemetry,
+    now_ms: u32,
+    mpm_packed_rssi: bool,
+) {
+    if payload.len() < 8 || payload[1] != 0x10 {
+        return;
+    }
+    let app_id = u16::from_le_bytes([payload[2], payload[3]]);
+    let val_u32 = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    let val_i32 = val_u32 as i32;
+    telem.connected = true;
+    telem.packets_received = telem.packets_received.wrapping_add(1);
+
+    match app_id {
+        // FrSky ACCESS Valid Frame Rate (VFR, 0..100%)
+        0xF010 => {
+            let vfr = (val_u32 & 0xFF).min(100) as u8;
+            telem.lq = vfr;
+            telem.tx_lqi = vfr;
+            telem.last_rssi_ms = now_ms;
+        }
+        // RSSI (+ MPM TX_RSSI (2x dB -> >> 1) & TX_LQI (%) when packed by Multi-Module)
+        0xF101 => {
+            let rssi = (val_u32 & 0xFF).min(100) as u8;
+            telem.rssi = rssi;
+            if mpm_packed_rssi {
+                telem.lq = rssi;
+                telem.tx_rssi = (((val_u32 >> 8) & 0xFF) >> 1).min(100) as u8;
+                telem.tx_lqi = ((val_u32 >> 24) & 0xFF).min(100) as u8;
+            } else if telem.tx_lqi == 0 {
+                telem.lq = rssi;
+            }
+            telem.last_rssi_ms = now_ms;
+        }
+        // RxBatt / A1 (0.05176V per count -> ~52 mV per count)
+        0xF104 | 0xF102 => {
+            let raw = val_u32 & 0xFF;
+            telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
+            telem.last_rx_batt_ms = now_ms;
+        }
+        // A2 voltage (fallback if RxBatt not yet populated)
+        0xF103 => {
+            if telem.rx_batt_mv == 0 {
+                let raw = val_u32 & 0xFF;
+                telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
+                telem.last_rx_batt_ms = now_ms;
+            }
+        }
+        // FCS Current (0.1 A units -> mA)
+        0x0200..=0x020F => {
+            telem.current_ma = (val_u32.saturating_mul(100)).min(u16::MAX as u32) as u16;
+            telem.last_current_ms = now_ms;
+        }
+        // VFAS (0.01V)
+        0x0210..=0x021F => {
+            telem.rx_batt_mv = (val_u32.saturating_mul(10)).min(65535) as u16;
+            telem.last_rx_batt_ms = now_ms;
+        }
+        // FLVSS Cell Voltages (packed 12-bit pairs in 2 mV units)
+        0x0300..=0x030F => {
+            let c1_mv = (((val_u32 >> 8) & 0x0FFF) * 2) as u16;
+            let c2_mv = (((val_u32 >> 20) & 0x0FFF) * 2) as u16;
+            let mut min_c = telem.cell_min_mv;
+            for c_mv in [c1_mv, c2_mv] {
+                if (1000..=5000).contains(&c_mv) && (min_c == 0 || c_mv < min_c) {
+                    min_c = c_mv;
+                }
+            }
+            telem.cell_min_mv = min_c;
+        }
+        // Baro Altitude (cm)
+        0x0100..=0x010F => {
+            telem.alt_dm = (val_i32 / 10).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            telem.alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            telem.last_alt_ms = now_ms;
+        }
+        // Vario Vertical Speed (cm/s)
+        0x0110..=0x011F => {
+            telem.vspeed_cms = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            telem.has_vspeed = true;
+            telem.last_vspd_ms = now_ms;
+        }
+        // Temperature T1 (°C)
+        0x0400..=0x040F => {
+            telem.temp_c_x10 = (val_i32.saturating_mul(10))
+                .clamp(i16::MIN as i32, i16::MAX as i32)
+                as i16;
+            telem.last_temp_ms = now_ms;
+        }
+        // RPM
+        0x0500..=0x050F => {
+            telem.rpm = val_u32.min(65535) as u16;
+            telem.last_rpm_ms = now_ms;
+        }
+        // Fuel / Capacity (mAh or %)
+        0x0600..=0x060F => {
+            telem.capacity_mah = val_u32;
+        }
+        // GPS Altitude (cm MSL) with auto-offset latching
+        0x0820..=0x082F => {
+            let alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            telem.gps_alt_m = alt_m;
+            if !telem.gps_alt_offset_set && val_i32 != 0 {
+                telem.gps_alt_offset_m = alt_m;
+                telem.gps_alt_offset_set = true;
+            }
+            telem.last_gps_ms = now_ms;
+        }
+        // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000 ~= * 1214 >> 16)
+        0x0830..=0x083F => {
+            telem.gps_speed_kmh_x10 =
+                ((val_u32.min(3_500_000) * 1214) >> 16).min(u16::MAX as u32) as u16;
+            telem.last_gps_ms = now_ms;
+        }
+        // GPS Course / Heading (0.01 deg)
+        0x0840..=0x084F => {
+            telem.gps_heading_cdeg = (val_u32 % 36000) as u16;
+            telem.last_gps_ms = now_ms;
+        }
+        _ => {}
+    }
+}
+
 /// Decode a complete `MULTI_TELEMETRY` payload by type.
 pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut MpmTelemetry) {
     match pkt_type {
@@ -768,113 +895,7 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
         }
         // 0x02: FrSky S.Port telemetry frame (9 bytes: phys_id, prim=0x10, app_lo, app_hi, v0..v3, crc)
         0x02 => {
-            if payload.len() >= 8 && payload[1] == 0x10 {
-                let app_id = u16::from_le_bytes([payload[2], payload[3]]);
-                let val_u32 = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                let val_i32 = val_u32 as i32;
-                telem.connected = true;
-                telem.packets_received = telem.packets_received.wrapping_add(1);
-
-                match app_id {
-                    // RSSI + MPM TX_RSSI (2x dB -> >> 1) & TX_LQI (%)
-                    0xF101 => {
-                        let rssi = (val_u32 & 0xFF).min(100) as u8;
-                        let tx_rssi = (((val_u32 >> 8) & 0xFF) >> 1).min(100) as u8;
-                        let tx_lqi = ((val_u32 >> 24) & 0xFF).min(100) as u8;
-                        telem.rssi = rssi;
-                        telem.lq = rssi;
-                        telem.tx_rssi = tx_rssi;
-                        telem.tx_lqi = tx_lqi;
-                        telem.last_rssi_ms = now_ms;
-                    }
-                    // RxBatt / A1 (0.05176V per count -> ~52 mV per count)
-                    0xF104 | 0xF102 => {
-                        let raw = val_u32 & 0xFF;
-                        telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
-                        telem.last_rx_batt_ms = now_ms;
-                    }
-                    // A2 voltage (fallback if RxBatt not yet populated)
-                    0xF103 => {
-                        if telem.rx_batt_mv == 0 {
-                            let raw = val_u32 & 0xFF;
-                            telem.rx_batt_mv = ((raw * 13200) / 255) as u16;
-                            telem.last_rx_batt_ms = now_ms;
-                        }
-                    }
-                    // FCS Current (0.1 A units -> mA)
-                    0x0200..=0x020F => {
-                        telem.current_ma = (val_u32.saturating_mul(100)).min(u16::MAX as u32) as u16;
-                        telem.last_current_ms = now_ms;
-                    }
-                    // VFAS (0.01V)
-                    0x0210..=0x021F => {
-                        telem.rx_batt_mv = (val_u32.saturating_mul(10)).min(65535) as u16;
-                        telem.last_rx_batt_ms = now_ms;
-                    }
-                    // FLVSS Cell Voltages (packed 12-bit pairs in 2 mV units)
-                    0x0300..=0x030F => {
-                        let c1_mv = (((val_u32 >> 8) & 0x0FFF) * 2) as u16;
-                        let c2_mv = (((val_u32 >> 20) & 0x0FFF) * 2) as u16;
-                        let mut min_c = telem.cell_min_mv;
-                        for c_mv in [c1_mv, c2_mv] {
-                            if (1000..=5000).contains(&c_mv) && (min_c == 0 || c_mv < min_c) {
-                                min_c = c_mv;
-                            }
-                        }
-                        telem.cell_min_mv = min_c;
-                    }
-                    // Baro Altitude (cm)
-                    0x0100..=0x010F => {
-                        telem.alt_dm = (val_i32 / 10).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                        telem.alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                        telem.last_alt_ms = now_ms;
-                    }
-                    // Vario Vertical Speed (cm/s)
-                    0x0110..=0x011F => {
-                        telem.vspeed_cms = val_i32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                        telem.has_vspeed = true;
-                        telem.last_vspd_ms = now_ms;
-                    }
-                    // Temperature T1 (°C)
-                    0x0400..=0x040F => {
-                        telem.temp_c_x10 = (val_i32.saturating_mul(10))
-                            .clamp(i16::MIN as i32, i16::MAX as i32)
-                            as i16;
-                        telem.last_temp_ms = now_ms;
-                    }
-                    // RPM
-                    0x0500..=0x050F => {
-                        telem.rpm = val_u32.min(65535) as u16;
-                        telem.last_rpm_ms = now_ms;
-                    }
-                    // Fuel / Capacity (mAh or %)
-                    0x0600..=0x060F => {
-                        telem.capacity_mah = val_u32;
-                    }
-                    // GPS Altitude (cm MSL) with auto-offset latching
-                    0x0820..=0x082F => {
-                        let alt_m = (val_i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                        telem.gps_alt_m = alt_m;
-                        if !telem.gps_alt_offset_set && val_i32 != 0 {
-                            telem.gps_alt_offset_m = alt_m;
-                            telem.gps_alt_offset_set = true;
-                        }
-                        telem.last_gps_ms = now_ms;
-                    }
-                    // GPS Ground Speed (0.001 knots -> 0.1 km/h: * 1852 / 100_000 ~= * 1214 >> 16)
-                    0x0830..=0x083F => {
-                        telem.gps_speed_kmh_x10 =
-                            ((val_u32.min(3_500_000) * 1214) >> 16).min(u16::MAX as u32) as u16;
-                        telem.last_gps_ms = now_ms;
-                    }
-                    // GPS Course / Heading (0.01 deg)
-                    0x0840..=0x084F => {
-                        telem.gps_heading_cdeg = (val_u32 % 36000) as u16;
-                        telem.last_gps_ms = now_ms;
-                    }
-                    _ => {}
-                }
-            }
+            parse_sport_frame(payload, telem, now_ms, true);
         }
         // 0x03: FrSky Hub / D8 link telemetry (9 bytes: 0xFE, a1, a2, rx_rssi, tx_rssi*2, rx_lqi, tx_lqi, ...)
         0x03 => {

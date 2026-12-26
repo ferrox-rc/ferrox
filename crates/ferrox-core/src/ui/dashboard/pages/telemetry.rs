@@ -94,7 +94,9 @@ fn render_sensor_tile(
     let is_crsf = proto == crate::board::RfProtocol::Crsf;
     let is_db_rssi = matches!(
         proto,
-        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+        crate::board::RfProtocol::Mpm
+            | crate::board::RfProtocol::Cc2500
+            | crate::board::RfProtocol::Pxx2
     );
     let ct = crsf::get_telemetry();
     let mut buf = [0u8; 12];
@@ -773,12 +775,9 @@ fn render_sensor_tile(
                     render_tile(lcd, x, y, "TQLY", "---%", false);
                 }
             } else {
-                #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
-                if matches!(
-                    proto,
-                    crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
-                ) {
-                    let mt = crate::rf::mpm::get_telemetry();
+                #[cfg(feature = "rf-pxx2")]
+                if proto == crate::board::RfProtocol::Pxx2 {
+                    let mt = crate::rf::pxx2::get_telemetry();
                     let (has_data, is_stale) =
                         check_sensor_status(mt.last_rssi_ms, now_ms, mt.connected);
                     if has_data {
@@ -796,10 +795,64 @@ fn render_sensor_tile(
                         render_tile(lcd, x, y, "TQLY", "---%", false);
                     }
                 } else {
+                    #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+                    if matches!(
+                        proto,
+                        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+                    ) {
+                        let mt = crate::rf::mpm::get_telemetry();
+                        let (has_data, is_stale) =
+                            check_sensor_status(mt.last_rssi_ms, now_ms, mt.connected);
+                        if has_data {
+                            let s = format_fixed(
+                                mt.tx_lqi.min(100) as i32,
+                                0,
+                                0,
+                                false,
+                                SignMode::None,
+                                "%",
+                                &mut buf,
+                            );
+                            render_tile(lcd, x, y, "TQLY", s, is_stale);
+                        } else {
+                            render_tile(lcd, x, y, "TQLY", "---%", false);
+                        }
+                    } else {
+                        render_tile(lcd, x, y, "TQLY", "---%", false);
+                    }
+                    #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                     render_tile(lcd, x, y, "TQLY", "---%", false);
                 }
-                #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
-                render_tile(lcd, x, y, "TQLY", "---%", false);
+                #[cfg(not(feature = "rf-pxx2"))]
+                {
+                    #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
+                    if matches!(
+                        proto,
+                        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+                    ) {
+                        let mt = crate::rf::mpm::get_telemetry();
+                        let (has_data, is_stale) =
+                            check_sensor_status(mt.last_rssi_ms, now_ms, mt.connected);
+                        if has_data {
+                            let s = format_fixed(
+                                mt.tx_lqi.min(100) as i32,
+                                0,
+                                0,
+                                false,
+                                SignMode::None,
+                                "%",
+                                &mut buf,
+                            );
+                            render_tile(lcd, x, y, "TQLY", s, is_stale);
+                        } else {
+                            render_tile(lcd, x, y, "TQLY", "---%", false);
+                        }
+                    } else {
+                        render_tile(lcd, x, y, "TQLY", "---%", false);
+                    }
+                    #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
+                    render_tile(lcd, x, y, "TQLY", "---%", false);
+                }
             }
         }
         28 => {
@@ -1038,7 +1091,9 @@ pub fn render(
     } else {
         let is_db_rssi = matches!(
             proto,
-            crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+            crate::board::RfProtocol::Mpm
+                | crate::board::RfProtocol::Cc2500
+                | crate::board::RfProtocol::Pxx2
         );
         let (rxv_has, rxv_stale) =
             check_sensor_status(telem.last_rx_voltage_ms, now_ms, telem.connected);

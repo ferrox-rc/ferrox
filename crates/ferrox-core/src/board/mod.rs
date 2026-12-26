@@ -39,10 +39,12 @@ pub enum RfProtocol {
     Dsm = 3,
     /// 4-in-1 Multi-Protocol Module (100k 8E2 MPM serial, internal or external bay).
     Mpm = 4,
+    /// FrSky Internal ISRM / ACCESS PXX2 (450k 8N1 serial; discriminant 6 reserves 5 for AFHDS v1).
+    Pxx2 = 6,
 }
 
 impl RfProtocol {
-    pub const MAX_VALUE: u8 = Self::Mpm as u8;
+    pub const MAX_VALUE: u8 = Self::Pxx2 as u8;
 
     #[inline]
     pub const fn from_u8(val: u8) -> Self {
@@ -52,6 +54,7 @@ impl RfProtocol {
             2 => Self::Cc2500,
             3 => Self::Dsm,
             4 => Self::Mpm,
+            6 => Self::Pxx2,
             _ => Self::Afhds2a,
         }
     }
@@ -64,6 +67,7 @@ impl RfProtocol {
             Self::Cc2500 => "CC2500",
             Self::Dsm => "SPEKTRUM DSM",
             Self::Mpm => "MPM 4-in-1",
+            Self::Pxx2 => "ISRM PXX2",
         }
     }
 
@@ -75,6 +79,7 @@ impl RfProtocol {
             Self::Cc2500 => "[CC2500]",
             Self::Dsm => "[SPEKTRUM DSM]",
             Self::Mpm => "[MPM 4-in-1]",
+            Self::Pxx2 => "[ISRM PXX2]",
         }
     }
 }
@@ -260,6 +265,7 @@ pub enum InternalModuleKind {
     UartCrsf,
     UartCc2500,
     UartMpm4In1,
+    UartPxx2,
 }
 
 /// Diagnostic screen pages selectable per board via [`BoardProfile::DIAG_PAGES`].

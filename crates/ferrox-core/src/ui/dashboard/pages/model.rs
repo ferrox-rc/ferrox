@@ -108,6 +108,7 @@ pub fn render(
             crate::board::RfProtocol::Cc2500 => "CC2500: NO TELEM",
             crate::board::RfProtocol::Mpm => "MPM: NO TELEM",
             crate::board::RfProtocol::Dsm => "DSM: NO TELEM",
+            crate::board::RfProtocol::Pxx2 => "ISRM: NO TELEM",
             crate::board::RfProtocol::Afhds2a => "AFHDS2A: DISCONNECTED",
         };
         lcd.draw_str_6x10(2, 44, disc_str, false);

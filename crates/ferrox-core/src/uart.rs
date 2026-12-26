@@ -20,6 +20,8 @@ pub const BAUD_IDX_MULTI_100K_8E2: u8 = 5;
 pub const BAUD_IDX_DSM_SAT_115K_8N1: u8 = 6;
 /// Baud rate index for Native Spektrum DSM serial TX modules (125,000 baud 8N1, LemonRX/OrangeRX/DX4e).
 pub const BAUD_IDX_DSM_NATIVE_125K_8N1: u8 = 7;
+/// Baud rate index for FrSky ISRM / ACCESS PXX2 high-speed serial (450,000 baud 8N1).
+pub const BAUD_IDX_PXX2_450K_8N1: u8 = 8;
 
 /// Resolve UART route for Spektrum DSM (`native_serial == false` -> 100k 8E2 MPM,
 /// `native_serial == true` -> 125k 8N1 native DSM serial TX module).
@@ -66,6 +68,17 @@ pub const fn resolve_serial_route(
             tx_inverted: external_bay,
         },
         RfProtocol::Dsm => resolve_dsm_route(external_bay, false),
+        RfProtocol::Pxx2 => SerialRouteConfig {
+            external_bay,
+            baud_idx: BAUD_IDX_PXX2_450K_8N1,
+            framing: SerialFraming::Format8N1,
+            duplex: if external_bay {
+                SerialDuplex::HalfDuplexSport
+            } else {
+                SerialDuplex::FullDuplex
+            },
+            tx_inverted: false,
+        },
         RfProtocol::Crsf | RfProtocol::Afhds2a => SerialRouteConfig {
             external_bay,
             baud_idx: if crsf_baud_idx <= 4 { crsf_baud_idx } else { 2 },
@@ -251,6 +264,7 @@ pub fn get_brr_for_baud(baud_idx: u8) -> u16 {
         5 => 480, // 100,000 baud (MULTI-Module / CC2500 8E2)
         6 => 417, // 115,200 baud (Spektrum Satellite / DSM 8N1)
         7 => 384, // 125,000 baud (Native DSM serial TX 8N1, exact)
+        8 => 107, // 450,000 baud (FrSky PXX2 8N1 @ 48MHz APB)
         _ => 115,
     }
 }
@@ -526,6 +540,19 @@ mod tests {
         assert_eq!(native_dsm_ext.duplex, SerialDuplex::SplitTxPin1RxPin5);
         assert!(native_dsm_ext.tx_inverted);
         assert_eq!(get_brr_for_baud(BAUD_IDX_DSM_NATIVE_125K_8N1), 384);
+
+        // FrSky Internal ISRM PXX2 -> 450,000 baud 8N1 Full-Duplex (internal) / Half-Duplex S.Port (external)
+        let int_pxx2 = resolve_serial_route(RfProtocol::Pxx2, false, false, 2);
+        assert_eq!(int_pxx2.baud_idx, BAUD_IDX_PXX2_450K_8N1);
+        assert_eq!(int_pxx2.framing, SerialFraming::Format8N1);
+        assert_eq!(int_pxx2.duplex, SerialDuplex::FullDuplex);
+        assert!(!int_pxx2.tx_inverted);
+
+        let ext_pxx2 = resolve_serial_route(RfProtocol::Pxx2, true, false, 2);
+        assert_eq!(ext_pxx2.baud_idx, BAUD_IDX_PXX2_450K_8N1);
+        assert_eq!(ext_pxx2.framing, SerialFraming::Format8N1);
+        assert_eq!(ext_pxx2.duplex, SerialDuplex::HalfDuplexSport);
+        assert!(!ext_pxx2.tx_inverted);
     }
 
     #[test]

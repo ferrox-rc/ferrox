@@ -301,6 +301,8 @@ pub trait Qx7FamilyProfile: Copy + Clone + 'static {
     const DISPLAY_WIDTH: usize = 128;
     const DISPLAY_HEIGHT: usize = 64;
     const BAY_CONNECTOR: crate::board::BayConnectorKind = crate::board::BayConnectorKind::Jr5Pin;
+    /// True on FrSky ACCESS / 2019 STM32F4 radios fitted with an internal ISRM PXX2 module on USART1.
+    const DEFAULT_INTERNAL_ISRM: bool = false;
 }
 
 macro_rules! impl_qx7_board_profile {
@@ -424,6 +426,8 @@ macro_rules! impl_qx7_board_profile {
             const SUPPORTED_PROTOCOLS: &'static [RfProtocol] = &[
                 #[cfg(feature = "rf-crsf")]
                 RfProtocol::Crsf,
+                #[cfg(feature = "rf-pxx2")]
+                RfProtocol::Pxx2,
                 #[cfg(feature = "rf-cc2500")]
                 RfProtocol::Cc2500,
                 #[cfg(feature = "rf-mpm")]
@@ -442,9 +446,37 @@ macro_rules! impl_qx7_board_profile {
                 {
                     crate::board::InternalModuleKind::UartMpm4In1
                 }
-                #[cfg(all(not(feature = "internal-cc2500"), not(feature = "internal-mpm")))]
+                #[cfg(all(
+                    not(feature = "internal-cc2500"),
+                    not(feature = "internal-mpm"),
+                    feature = "internal-isrm"
+                ))]
+                {
+                    crate::board::InternalModuleKind::UartPxx2
+                }
+                #[cfg(all(
+                    not(feature = "internal-cc2500"),
+                    not(feature = "internal-mpm"),
+                    not(feature = "internal-isrm"),
+                    feature = "internal-elrs"
+                ))]
                 {
                     crate::board::InternalModuleKind::UartCrsf
+                }
+                #[cfg(all(
+                    not(feature = "internal-cc2500"),
+                    not(feature = "internal-mpm"),
+                    not(feature = "internal-isrm"),
+                    not(feature = "internal-elrs")
+                ))]
+                {
+                    if cfg!(feature = "rf-pxx2")
+                        && <$spec as Qx7FamilyProfile>::DEFAULT_INTERNAL_ISRM
+                    {
+                        crate::board::InternalModuleKind::UartPxx2
+                    } else {
+                        crate::board::InternalModuleKind::UartCrsf
+                    }
                 }
             };
             const DEFAULT_PROTOCOL: RfProtocol = {
@@ -460,15 +492,49 @@ macro_rules! impl_qx7_board_profile {
                 {
                     RfProtocol::Mpm
                 }
+                #[cfg(all(
+                    not(all(feature = "internal-cc2500", feature = "rf-cc2500")),
+                    not(all(feature = "internal-mpm", feature = "rf-mpm")),
+                    feature = "internal-isrm",
+                    feature = "rf-pxx2"
+                ))]
+                {
+                    RfProtocol::Pxx2
+                }
+                #[cfg(all(
+                    not(all(feature = "internal-cc2500", feature = "rf-cc2500")),
+                    not(all(feature = "internal-mpm", feature = "rf-mpm")),
+                    not(all(feature = "internal-isrm", feature = "rf-pxx2")),
+                    feature = "internal-elrs",
+                    feature = "rf-crsf"
+                ))]
+                {
+                    RfProtocol::Crsf
+                }
                 #[cfg(not(any(
                     all(feature = "internal-cc2500", feature = "rf-cc2500"),
-                    all(feature = "internal-mpm", feature = "rf-mpm")
+                    all(feature = "internal-mpm", feature = "rf-mpm"),
+                    all(feature = "internal-isrm", feature = "rf-pxx2"),
+                    all(feature = "internal-elrs", feature = "rf-crsf")
                 )))]
                 {
-                    if !Self::SUPPORTED_PROTOCOLS.is_empty() {
-                        Self::SUPPORTED_PROTOCOLS[0]
-                    } else {
-                        RfProtocol::Crsf
+                    #[cfg(feature = "rf-pxx2")]
+                    {
+                        if <$spec as Qx7FamilyProfile>::DEFAULT_INTERNAL_ISRM {
+                            RfProtocol::Pxx2
+                        } else if !Self::SUPPORTED_PROTOCOLS.is_empty() {
+                            Self::SUPPORTED_PROTOCOLS[0]
+                        } else {
+                            RfProtocol::Crsf
+                        }
+                    }
+                    #[cfg(not(feature = "rf-pxx2"))]
+                    {
+                        if !Self::SUPPORTED_PROTOCOLS.is_empty() {
+                            Self::SUPPORTED_PROTOCOLS[0]
+                        } else {
+                            RfProtocol::Crsf
+                        }
                     }
                 }
             };

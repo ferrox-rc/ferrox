@@ -810,15 +810,15 @@ pub const fn is_sensor_supported_for_protocol(sensor_id: u8, proto: RfProtocol) 
         0 | 1 | 2 | 11 | 12 | 13 | 15 | 16 | 22 => true,
         // Current, Capacity, Cells, GPS sensors (CRSF, MPM, CC2500, AFHDS2A)
         3 | 4 | 14 | 17 | 18 | 25 => !matches!(proto, RfProtocol::Dsm),
-        // Heading (CRSF, MPM, CC2500)
+        // Heading (CRSF, MPM, CC2500, PXX2)
         19 => matches!(
             proto,
-            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500 | RfProtocol::Pxx2
         ),
-        // Downlink RSSI & LQI (CRSF, MPM, CC2500)
+        // Downlink RSSI & LQI/VFR (CRSF, MPM, CC2500, PXX2)
         26 | 27 => matches!(
             proto,
-            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500
+            RfProtocol::Crsf | RfProtocol::Mpm | RfProtocol::Cc2500 | RfProtocol::Pxx2
         ),
         // CRSF / ELRS link & attitude sensors
         5 | 6 | 7 | 8 | 20 | 21 | 23 | 24 | 28 => matches!(proto, RfProtocol::Crsf),
@@ -833,13 +833,13 @@ pub const fn sensor_label_for_protocol(sensor_id: u8, proto: RfProtocol) -> &'st
     if sensor_id == 1 {
         match proto {
             RfProtocol::Crsf => "LINK Q %",
-            RfProtocol::Mpm | RfProtocol::Cc2500 => "RSSI dB",
+            RfProtocol::Mpm | RfProtocol::Cc2500 | RfProtocol::Pxx2 => "RSSI dB",
             RfProtocol::Afhds2a | RfProtocol::Dsm => "RSSI %",
         }
     } else if sensor_id == 26 {
         match proto {
             RfProtocol::Crsf => "TRSS dBm",
-            RfProtocol::Mpm | RfProtocol::Cc2500 => "TRSS dB",
+            RfProtocol::Mpm | RfProtocol::Cc2500 | RfProtocol::Pxx2 => "TRSS dB",
             _ => "TRSS",
         }
     } else if (sensor_id as usize) < TELEM_SENSOR_NAMES.len() {
@@ -1146,6 +1146,63 @@ pub fn update_rx_setup(
         }
     };
 
+    #[cfg(feature = "rf-pxx2")]
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Pxx2Row {
+        Proto,
+        Module,
+        Status,
+        Mode,
+        RegId,
+        BindOpt,
+        Bind,
+        RxNum,
+        RangeCheck,
+        Failsafe,
+        Tools,
+    }
+
+    #[cfg(feature = "rf-pxx2")]
+    let pxx2_is_access = crate::rf::pxx2::IsrmSubProtocol::from_u8(
+        storage.active_model.rx_serial_proto,
+    )
+    .is_access();
+    #[cfg(feature = "rf-pxx2")]
+    let mut pxx2_rows = [Pxx2Row::Proto; 11];
+    #[cfg(feature = "rf-pxx2")]
+    let mut pxx2_row_count = 0usize;
+    #[cfg(feature = "rf-pxx2")]
+    {
+        let mut push = |r: Pxx2Row| {
+            pxx2_rows[pxx2_row_count] = r;
+            pxx2_row_count += 1;
+        };
+        push(Pxx2Row::Proto);
+        if HAS_EXT_BAY {
+            push(Pxx2Row::Module);
+        }
+        push(Pxx2Row::Status);
+        push(Pxx2Row::Mode);
+        if pxx2_is_access {
+            push(Pxx2Row::RegId);
+        } else {
+            push(Pxx2Row::BindOpt);
+        }
+        push(Pxx2Row::Bind);
+        push(Pxx2Row::RxNum);
+        push(Pxx2Row::RangeCheck);
+        push(Pxx2Row::Failsafe);
+        push(Pxx2Row::Tools);
+    }
+    #[cfg(feature = "rf-pxx2")]
+    let pxx2_row_at = |idx: usize| -> Option<Pxx2Row> {
+        if idx < pxx2_row_count {
+            Some(pxx2_rows[idx])
+        } else {
+            None
+        }
+    };
+
     // DSM / MPM / CC2500 always expose Module: Internal vs External Bay (selecting
     // hardware UART inversion on modded FS-i6X/FS-i6S bays as well as physical bay
     // routing on STM32F4 targets).
@@ -1155,6 +1212,8 @@ pub fn update_rx_setup(
         RfProtocol::Afhds2a => 9,
         #[cfg(feature = "rf-crsf")]
         RfProtocol::Crsf => 7 + ext_off,
+        #[cfg(feature = "rf-pxx2")]
+        RfProtocol::Pxx2 => pxx2_row_count,
         #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
         RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
@@ -1190,6 +1249,8 @@ pub fn update_rx_setup(
             storage.active_model.set_mpm_range_check(false);
             crate::rf::set_rf_power(storage.active_model.rf_power);
             crate::rf::set_bind_mode(false);
+            #[cfg(feature = "rf-pxx2")]
+            crate::rf::pxx2::set_accst_bind(false);
             buzzer.click();
             return;
         }
@@ -1484,6 +1545,73 @@ pub fn update_rx_setup(
                     }
                     _ => {}
                 },
+                #[cfg(feature = "rf-pxx2")]
+                (RfProtocol::Pxx2, idx) => match pxx2_row_at(idx) {
+                    Some(Pxx2Row::Module) => {
+                        buzzer.click();
+                        let next_target = if storage.active_model.rf_module_target() == 0 {
+                            1
+                        } else {
+                            0
+                        };
+                        storage.active_model.set_rf_module_target(next_target);
+                        storage::save_active_model(storage);
+                    }
+                    Some(Pxx2Row::Status) => {
+                        buzzer.click();
+                        crate::rf::pxx2::request_hw_info();
+                    }
+                    Some(Pxx2Row::Mode | Pxx2Row::RxNum) => {
+                        ctrl.editing = true;
+                        buzzer.click();
+                    }
+                    Some(Pxx2Row::BindOpt) => {
+                        buzzer.click();
+                        let next_opt = (storage.active_model.mpm_d16_bind_opt() + 1) & 0x03;
+                        storage.active_model.set_mpm_d16_bind_opt(next_opt);
+                        storage::save_active_model(storage);
+                    }
+                    Some(Pxx2Row::Bind) => {
+                        buzzer.click();
+                        if pxx2_is_access {
+                            ctrl.sub_idx = ctrl.selected_item;
+                            ctrl.state = MenuState::Pxx2Setup;
+                            ctrl.return_state = MenuState::RxSetup;
+                            ctrl.page_idx = 0;
+                            ctrl.selected_item = 4;
+                            ctrl.scroll_offset = 1;
+                            ctrl.waiting_release = true;
+                            crate::ui::menu::screens::pxx2::reset_entry_state();
+                            return;
+                        } else {
+                            let active = crate::rf::pxx2::is_binding_or_registering();
+                            crate::rf::pxx2::set_accst_bind(!active);
+                        }
+                    }
+                    Some(Pxx2Row::RangeCheck) => {
+                        buzzer.click();
+                        let next_rc = !storage.active_model.mpm_range_check();
+                        storage.active_model.set_mpm_range_check(next_rc);
+                        storage::save_active_model(storage);
+                    }
+                    Some(Pxx2Row::Failsafe) => {
+                        open_failsafe_setup(ctrl, storage, buzzer);
+                        return;
+                    }
+                    Some(Pxx2Row::Tools) => {
+                        ctrl.sub_idx = ctrl.selected_item;
+                        ctrl.state = MenuState::Pxx2Setup;
+                        ctrl.return_state = MenuState::RxSetup;
+                        ctrl.page_idx = 0;
+                        ctrl.selected_item = 0;
+                        ctrl.scroll_offset = 0;
+                        ctrl.waiting_release = true;
+                        crate::ui::menu::screens::pxx2::reset_entry_state();
+                        buzzer.click();
+                        return;
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -1592,6 +1720,32 @@ pub fn update_rx_setup(
                     buzzer.play_tone(2200, 30);
                 } else if keys.down {
                     storage.active_model.set_mpm_freq_tune(cur.saturating_sub(1));
+                    buzzer.play_tone(2200, 30);
+                }
+            }
+            #[cfg(feature = "rf-pxx2")]
+            idx if current_proto == RfProtocol::Pxx2 && pxx2_row_at(idx) == Some(Pxx2Row::Mode) => {
+                let cur = crate::rf::pxx2::IsrmSubProtocol::from_u8(
+                    storage.active_model.rx_serial_proto,
+                );
+                if keys.up {
+                    storage.active_model.rx_serial_proto = cur.next() as u8;
+                    buzzer.play_tone(2200, 30);
+                } else if keys.down {
+                    storage.active_model.rx_serial_proto = cur.prev() as u8;
+                    buzzer.play_tone(2200, 30);
+                }
+            }
+            #[cfg(feature = "rf-pxx2")]
+            idx if current_proto == RfProtocol::Pxx2
+                && pxx2_row_at(idx) == Some(Pxx2Row::RxNum) =>
+            {
+                let cur = storage.active_model.crsf_rx_num();
+                if keys.up {
+                    storage.active_model.set_crsf_rx_num((cur + 1) & 0x3F);
+                    buzzer.play_tone(2200, 30);
+                } else if keys.down {
+                    storage.active_model.set_crsf_rx_num(cur.wrapping_sub(1) & 0x3F);
                     buzzer.play_tone(2200, 30);
                 }
             }
@@ -2150,6 +2304,175 @@ pub fn update_rx_setup(
             };
             widgets::draw_footer(lcd, footer);
         }
+        #[cfg(feature = "rf-pxx2")]
+        RfProtocol::Pxx2 => {
+            let snap = crate::rf::pxx2::snapshot();
+            for slot in 0..4 {
+                let idx = ctrl.scroll_offset + slot;
+                if idx >= item_count {
+                    break;
+                }
+                let Some(row) = pxx2_row_at(idx) else {
+                    continue;
+                };
+                let is_sel = idx == ctrl.selected_item;
+                match row {
+                    Pxx2Row::Proto => {
+                        let val = if ctrl.editing && is_sel {
+                            "[ISRM PXX2]"
+                        } else {
+                            "ISRM PXX2"
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Proto:", Some(val));
+                    }
+                    Pxx2Row::Module => {
+                        let tgt = if storage.active_model.rf_module_target() == 0 {
+                            "Internal"
+                        } else {
+                            "External Bay"
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Module:", Some(tgt));
+                    }
+                    Pxx2Row::Status => {
+                        if snap.hw_info.valid {
+                            let mut sbuf = [b' '; 18];
+                            let mname = snap.hw_info.module_name().as_bytes();
+                            let reg = snap.hw_info.variant.short_name().as_bytes();
+                            let mlen = mname.len().min(10);
+                            sbuf[..mlen].copy_from_slice(&mname[..mlen]);
+                            sbuf[mlen] = b' ';
+                            let rlen = reg.len().min(18 - (mlen + 1));
+                            sbuf[mlen + 1..mlen + 1 + rlen].copy_from_slice(&reg[..rlen]);
+                            let status = ascii_as_str(&sbuf[..mlen + 1 + rlen]);
+                            widgets::draw_list_row_right(lcd, slot, is_sel, "ISRM:", Some(status));
+                        } else {
+                            widgets::draw_list_row_right(
+                                lcd,
+                                slot,
+                                is_sel,
+                                "ISRM:",
+                                Some("WAIT/POLL"),
+                            );
+                        }
+                    }
+                    Pxx2Row::Mode => {
+                        let sub = crate::rf::pxx2::IsrmSubProtocol::from_u8(
+                            storage.active_model.rx_serial_proto,
+                        );
+                        let mut buf = [b' '; 16];
+                        let s = if ctrl.editing && is_sel {
+                            let b = sub.name().as_bytes();
+                            let n = b.len().min(14);
+                            buf[0] = b'[';
+                            buf[1..1 + n].copy_from_slice(&b[..n]);
+                            buf[1 + n] = b']';
+                            ascii_as_str(&buf[..n + 2])
+                        } else {
+                            sub.name()
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Mode:", Some(s));
+                    }
+                    Pxx2Row::RegId => {
+                        let reg_id = crate::rf::pxx2::format_reg_id(crate::rf::pxx2::radio_tx_id());
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            is_sel,
+                            "Reg ID:",
+                            Some(ascii_as_str(&reg_id)),
+                        );
+                    }
+                    Pxx2Row::BindOpt => {
+                        let opt = crate::rf::mpm::d16_bind_opt_name(
+                            storage.active_model.mpm_d16_bind_opt(),
+                        );
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Bind Opt:", Some(opt));
+                    }
+                    Pxx2Row::Bind => {
+                        if pxx2_is_access {
+                            widgets::draw_list_row_right(
+                                lcd,
+                                slot,
+                                is_sel,
+                                "[Reg / Bind]",
+                                Some(">"),
+                            );
+                        } else {
+                            let lbl = if crate::rf::pxx2::is_binding_or_registering() {
+                                "[BINDING...]"
+                            } else {
+                                "[Bind ACCST]"
+                            };
+                            widgets::draw_list_row_right(lcd, slot, is_sel, lbl, None);
+                        }
+                    }
+                    Pxx2Row::RxNum => {
+                        let mut buf = [0u8; 6];
+                        let n = storage.active_model.crsf_rx_num();
+                        let s = if ctrl.editing && is_sel {
+                            buf[0] = b'[';
+                            let len = if n >= 10 {
+                                crate::ui::format::write_dec2(n, &mut buf[1..3]);
+                                2
+                            } else {
+                                buf[1] = b'0' + n;
+                                1
+                            };
+                            buf[1 + len] = b']';
+                            ascii_as_str(&buf[..len + 2])
+                        } else if n >= 10 {
+                            crate::ui::format::write_dec2(n, &mut buf[0..2]);
+                            ascii_as_str(&buf[..2])
+                        } else {
+                            buf[0] = b'0' + n;
+                            ascii_as_str(&buf[..1])
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "RX Num:", Some(s));
+                    }
+                    Pxx2Row::RangeCheck => {
+                        let rc = if storage.active_model.mpm_range_check() {
+                            "ACTIVE"
+                        } else {
+                            "OFF"
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Range Chk:", Some(rc));
+                    }
+                    Pxx2Row::Failsafe => {
+                        let fs_lbl = match storage.active_model.failsafe_mode {
+                            storage::FAILSAFE_MODE_CUSTOM => "Custom >",
+                            storage::FAILSAFE_MODE_NOPULSE => "NoPulses >",
+                            storage::FAILSAFE_MODE_RECEIVER => "Receiver >",
+                            _ => "Hold >",
+                        };
+                        widgets::draw_list_row_right(lcd, slot, is_sel, "Failsafe:", Some(fs_lbl));
+                    }
+                    Pxx2Row::Tools => {
+                        widgets::draw_list_row_right(
+                            lcd,
+                            slot,
+                            is_sel,
+                            "[ISRM / RX Tools]",
+                            Some(">"),
+                        );
+                    }
+                }
+            }
+            let footer = if ctrl.editing {
+                "[OK] Save   [UP/DN] Change"
+            } else {
+                match pxx2_row_at(ctrl.selected_item) {
+                    Some(Pxx2Row::Module) => "[OK] Toggle Module [ESC] Exit",
+                    Some(Pxx2Row::Status) => "[OK] Poll ISRM    [ESC] Exit",
+                    Some(Pxx2Row::BindOpt | Pxx2Row::RangeCheck) => {
+                        "[OK] Toggle/Cycle [ESC] Exit"
+                    }
+                    Some(Pxx2Row::Bind) => "[OK] Bind/Reg     [ESC] Exit",
+                    Some(Pxx2Row::Failsafe | Pxx2Row::Tools) => "[OK] Open Config  [ESC] Exit",
+                    _ => "[OK] Edit   [ESC] Exit",
+                }
+            };
+            widgets::draw_footer(lcd, footer);
+        }
         #[allow(unreachable_patterns)]
         _ => {}
     }
@@ -2510,6 +2833,7 @@ pub fn update_failsafe_setup(
         RfProtocol::Afhds2a => FailsafeKind::Afhds2a,
         RfProtocol::Crsf => FailsafeKind::Crsf,
         RfProtocol::Dsm => FailsafeKind::Dsm,
+        RfProtocol::Pxx2 => FailsafeKind::Multi,
         RfProtocol::Cc2500 | RfProtocol::Mpm => {
             #[cfg(any(feature = "rf-cc2500", feature = "rf-mpm"))]
             {

@@ -33,7 +33,9 @@ pub fn render(
     let is_crsf = proto == crate::board::RfProtocol::Crsf;
     let is_db_rssi = matches!(
         proto,
-        crate::board::RfProtocol::Mpm | crate::board::RfProtocol::Cc2500
+        crate::board::RfProtocol::Mpm
+            | crate::board::RfProtocol::Cc2500
+            | crate::board::RfProtocol::Pxx2
     );
 
     // --- Model Name (x = 2..61, y = 2; up to 10 chars @ 6px = 60px) ---

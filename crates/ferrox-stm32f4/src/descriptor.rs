@@ -498,7 +498,7 @@ impl Qx7HalDescriptor for T12Hal {
     const EXT_RF_TX: ExternalRfTxPin = ExternalRfTxPin::Tim8Ch1nPa7;
 }
 
-/// FrSky Taranis X9D+ HAL Descriptor.
+/// FrSky Taranis X9D+ 2019 ACCESS HAL Descriptor.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct X9dHal;
 
@@ -519,6 +519,10 @@ impl Qx7HalDescriptor for X9dHal {
     };
     const SW_SH: SwitchDef = SwitchDef::TwoPos(PinDef::new(Port::D, 14));
     const LED_STATUS: Option<PinDef> = None;
+    // EdgeTX RADIO_X9DP2019 (taranis/hal.h:195,416): internal ISRM power on PA7, inverted S.Port dir
+    const INT_RF_PWR: PinDef = PinDef::new(Port::A, 7);
+    const INT_RF_BOOTCMD: Option<PinDef> = None;
+    const TELEMETRY_DIR_TX_HIGH: bool = false;
 }
 
 /// FrSky Taranis X9E Tray Radio HAL Descriptor.

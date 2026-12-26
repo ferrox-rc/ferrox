@@ -425,6 +425,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             5 => (840, 420), // 100000 baud (MPM / CC2500)
             6 => (729, 365), // 115200 baud (DSM Satellite)
             7 => (672, 336), // 125000 baud (Native DSM serial TX, exact 0.00% error)
+            8 => (187, 93),  // 450000 baud (FrSky ISRM PXX2 8N1: -0.18% APB2 / +0.36% APB1)
             _ => (210, 105), // fallback 400k
         };
         let (cr1_extra, cr2_extra) = Self::framing_cr_bits(cfg.framing);

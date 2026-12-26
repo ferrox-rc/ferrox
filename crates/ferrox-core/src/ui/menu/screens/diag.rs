@@ -276,6 +276,7 @@ pub fn update_diag_anas(
                 4 => "1.87M",
                 5 => "100k",
                 7 => "125k",
+                8 => "450k",
                 _ => "400k",
             };
             let fmt_str = match route.framing {

@@ -49,6 +49,7 @@ impl Qx7FamilyProfile for X9dSpec {
     const ADAPTIVE_CH_NAMES: &'static [&'static str] =
         &["A", "B", "C", "D", "1", "2", "E", "F", "G", "H"];
     const AUX_SOURCES: &'static [u8] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 5, 6, 31, 32, 33, 34, 58];
+    const DEFAULT_INTERNAL_ISRM: bool = true;
 }
 
 impl_qx7_board_profile!(X9dSpec);

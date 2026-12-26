@@ -69,3 +69,25 @@ sequenceDiagram
 After each stick frame in 2-way mode, the A7105 listens for ~1.2 ms to decode incoming i-BUS telemetry packets:
 - Receiver RSSI (0..100%) and link-loss timeout (> 52 missed frames, ~200 ms).
 - Internal receiver battery voltage (`RxBat`) and external i-BUS voltage, current, consumed capacity, and GPS sensors.
+
+---
+
+## 6. FrSky Internal ISRM (`PXX2`, STM32F4 ACCESS Targets)
+
+Technical reference for the native FrSky ISRM `PXX2` serial protocol driver ([`crates/ferrox-core/src/rf/pxx2.rs`](../crates/ferrox-core/src/rf/pxx2.rs), feature-gated behind `rf-pxx2` / `internal-isrm`, enabled by default in `full-f4`, zero bytes on STM32F0).
+
+### Hardware Interface (`Q X7 ACCESS` & `X9D+ 2019`)
+
+| Radio | Internal RF UART | Power Pin | External S.Port Dir (`PD4`) |
+| :--- | :--- | :--- | :--- |
+| FrSky Taranis Q X7 / X7S ACCESS | `USART1` (`PB6` TX / `PB7` RX), `450,000` baud 8N1 Full-Duplex (`BRR = 187`, `-0.18%` @ 84 MHz APB2) | `PC5` (`INT_RF_PWR`) | Active LOW TX / HIGH RX (`TELEMETRY_DIR_TX_HIGH = false`) |
+| FrSky Taranis X9D+ 2019 | `USART1` (`PB6` TX / `PB7` RX), `450,000` baud 8N1 Full-Duplex (`BRR = 187`) | `PA7` (`INT_RF_PWR`) | Active LOW TX / HIGH RX (`TELEMETRY_DIR_TX_HIGH = false`) |
+
+### Wire Format & Capabilities
+- **Framing:** `[0x7E, LEN, TYPE_C, TYPE_ID, PAYLOAD..., CRC_HI, CRC_LO]` (no byte stuffing; `LEN = 2 + PAYLOAD.len()`).
+- **Checksum:** 16-bit subtractive checksum (`0xFFFF - sum(TYPE_C..end_of_payload)`), big-endian.
+- **Modes (`ModelConfig::rx_serial_proto`):** `ACCESS 2.4G` (`0`), `ACCST D16` (`1`), `ACCST LR12` (`2`), `ACCST D8` (`3`).
+- **Channels & Failsafe (`0x01 / 0x03`):** 16 channels packed at 12-bit resolution (`1..=2046`, center `1024`) every `4 ms` (`250 Hz`), periodic failsafe frames every 2500 frames (~10 s, supporting `Hold`, `NoPulses`, `Custom`, and `Receiver` modes), and Range Check (`FLAG0` bit 7).
+- **Registration & Binding (`0x01 / 0x01`, `0x01 / 0x02`):** Deterministic 8-char ACCESS Registration ID (`FRX` + 5 hex digits derived from the MCU's 96-bit UID), interactive ACCESS Register and candidate-selection Bind (`RX1..RX3`), and ACCST D16 bind options (`CH1-8`/`CH9-16`, Telemetry `ON`/`OFF`).
+- **S.Port Telemetry (`0x01 / 0xFE`):** Decodes RSSI (`0xF101`), ACCESS VFR (`0xF010`), RxBatt/VFAS, Current, FLVSS cells, Baro Altitude, Vario, Temperature, RPM, Capacity, and GPS via the shared S.Port parser.
+- **Module Info, Region Readout & RX Settings (`0x01 / 0x06`, `0x01 / 0x04`, `0x01 / 0x05`, `0x01 / 0x08`):** `Protocol Setup -> [ISRM / RX Tools]` displays module model/firmware version and regional RF variant (`FCC`, `EU/LBT`, `FLEX`), toggles TX antenna (`INT`/`EXT`), edits ACCESS receiver settings (`Telemetry`, `PWM Rate 20ms/7ms`, `F.Port`, `F.Port2`, `25mW Tlm`, `SBUS-24`), and resets bound RX slots.
