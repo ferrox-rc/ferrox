@@ -37,6 +37,7 @@ Changing `USB Mode` in `Radio Setup` triggers a brief USB disconnect so the host
 | **Joystick (HID)** | `0x1209:0x4F54` | Standard OpenTX / EdgeTX HID joystick (driverless on Windows, macOS, Linux) |
 | **Serial (CDC-ACM)** | `0x0483:0x5740` | Standard Virtual COM Port (`/dev/ttyACM0`, `COMx`) |
 | **Composite** | `0x1209:0x4968` | HID + CDC-ACM via Interface Association Descriptor (IAD) |
+| **Storage (MSC, STM32F4/H7)** | `0x0483:0x5720` | Standard Bulk-Only Transport (`0x08/0x06/0x50`) removable microSD disk (driverless) |
 
 Product and serial strings come from `ActiveBoard` (or `Turnigy Evo *` when Evolution hardware is auto-detected).
 
@@ -87,3 +88,15 @@ Open `Diagnostics -> USB Passthrough` and pick a target:
 | `ExtSport` | `EXT S.PORT` | `400000 8N1` | External Pin 5 S.Port half-duplex (`USART2` + `PD4` dir on F4) |
 
 While passthrough is active, Ferrox silences normal RF polling so PC flashing tools have clean access to the module UART. Press `ESC`/`RTN` to exit passthrough and restore the prior USB mode.
+
+---
+
+## 6. USB Mass Storage (`usb-msc`, STM32F4 / H7)
+
+Enabled by default in `full-f4` builds (0 bytes on STM32F0), [`crates/ferrox-core/src/usb/msc.rs`](../crates/ferrox-core/src/usb/msc.rs) implements USB Mass Storage Class Bulk-Only Transport (`BOT 1.0`) with a minimal SCSI removable disk profile (`INQUIRY`, `TEST UNIT READY`, `REQUEST SENSE`, `READ CAPACITY (10)`, `READ FORMAT CAPACITIES`, `MODE SENSE (6)/(10)`, `READ (10)`, `WRITE (10)`, `START STOP UNIT`, `PREVENT ALLOW MEDIUM REMOVAL`, `VERIFY (10)`).
+
+Open **`Radio Setup -> USB Storage`** and press `OK` to mount the microSD card on Windows, macOS, Linux, or ChromeOS:
+- **Armed Lockout & Exclusive Access:** Refuses to mount while armed, silences RF (`0 mW`), pauses CPPM Trainer Out, and pauses voice playback and SD telemetry logging while mounted.
+- **Pre-Partition Raw EEPROM Protection:** Allows full host read/write inside the FAT16/FAT32 partition (`/MODELS/`, `/SOUNDS/`, `/FIRMWARE/`) while write-protecting LBA `0` (MBR) and the pre-partition raw virtual EEPROM gap on SD-backed radios.
+- **Clean Unmount:** Supports host SCSI eject (`EJECTED` indicator) and restores the previous `USB Mode` on `ESC`/`RTN`.
+- See [`docs/BACKUP_FORMAT.md`](BACKUP_FORMAT.md) for the portable `FXM3` / `FXR3` binary schema used by `/MODELS/*.FXM` and `/MODELS/RADIO.FXR`.

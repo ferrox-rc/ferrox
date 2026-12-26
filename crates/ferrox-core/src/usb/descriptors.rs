@@ -64,6 +64,14 @@ pub fn identity(mode: UsbMode) -> DeviceIdentity {
                 ActiveBoard::USB_SERIAL_COMPOSITE
             },
         },
+        #[cfg(any(feature = "usb-msc", test))]
+        UsbMode::Storage => DeviceIdentity {
+            vid: 0x0483,
+            pid: 0x5720,
+            product: "Ferrox-RC Storage",
+            // USB Mass Storage BOT 1.0 §4.1.1 requires >= 12 uppercase hex chars in iSerialNumber
+            serial: "464552524F58",
+        },
         UsbMode::Joystick | UsbMode::Off => DeviceIdentity {
             vid: 0x1209,
             pid: 0x4F54,
@@ -77,6 +85,13 @@ pub fn identity(mode: UsbMode) -> DeviceIdentity {
             } else {
                 ActiveBoard::USB_SERIAL_JOYSTICK
             },
+        },
+        #[cfg(not(any(feature = "usb-msc", test)))]
+        UsbMode::Storage => DeviceIdentity {
+            vid: 0x1209,
+            pid: 0x4F54,
+            product: ActiveBoard::USB_PRODUCT_JOYSTICK,
+            serial: ActiveBoard::USB_SERIAL_JOYSTICK,
         },
     }
 }
@@ -107,6 +122,12 @@ pub fn layout(mode: UsbMode) -> Layout {
             ctrl_if: 1,
             data_if: 2,
             count: 3,
+        },
+        UsbMode::Storage => Layout {
+            hid_if: 0,
+            ctrl_if: 0,
+            data_if: 0,
+            count: 1,
         },
         UsbMode::Off => Layout {
             hid_if: 0,
@@ -255,6 +276,20 @@ pub fn config_descriptor(mode: UsbMode) -> DescriptorBuf<128> {
         d.push(0);
     }
 
+    #[cfg(any(feature = "usb-msc", test))]
+    if mode == UsbMode::Storage {
+        // Interface Descriptor: Mass Storage Class (0x08), SCSI Transparent (0x06), Bulk-Only Transport (0x50)
+        d.push_slice(&[9, 0x04, 0, 0, 2, 0x08, 0x06, 0x50, 0]);
+        // Endpoint Descriptor: EP2 OUT (Bulk, 64 B)
+        d.push_slice(&[7, 0x05, EP_CDC_OUT, 0x02]);
+        d.push_u16(CDC_PACKET_SIZE as u16);
+        d.push(0);
+        // Endpoint Descriptor: EP2 IN (Bulk, 64 B)
+        d.push_slice(&[7, 0x05, EP_CDC_IN, 0x02]);
+        d.push_u16(CDC_PACKET_SIZE as u16);
+        d.push(0);
+    }
+
     // Patch wTotalLength at index 2..3
     let total = d.len as u16;
     d.buf[2] = (total & 0xFF) as u8;
@@ -272,7 +307,13 @@ pub fn string_descriptor(mode: UsbMode, index: u8) -> DescriptorBuf<64> {
 
     let id = identity(mode);
     let text = match index {
-        1 => "FlySky",
+        1 => {
+            if mode == UsbMode::Storage {
+                "Ferrox-RC"
+            } else {
+                "FlySky"
+            }
+        }
         2 => id.product,
         3 => id.serial,
         _ => return d,

@@ -4,6 +4,19 @@
 
 pub mod descriptors;
 pub mod hid;
+#[cfg(any(feature = "usb-msc", test))]
+pub mod msc;
+#[cfg(not(any(feature = "usb-msc", test)))]
+pub mod msc {
+    #[inline(always)]
+    pub fn is_active() -> bool {
+        false
+    }
+    #[inline(always)]
+    pub fn tick() {}
+    #[inline(always)]
+    pub fn stop() {}
+}
 #[cfg(any(feature = "usb-passthrough", test))]
 pub mod passthrough;
 #[cfg(not(any(feature = "usb-passthrough", test)))]
@@ -31,6 +44,7 @@ pub enum UsbMode {
     Joystick = 1,  // Native USB Gamepad (RF disabled for simulator play)
     Serial = 2,    // Virtual COM Port (RF active with live telemetry streaming)
     Composite = 3, // Both Joystick and Serial active simultaneously
+    Storage = 4,   // USB Mass Storage (microSD card over BOT + SCSI; RF & audio silenced)
 }
 
 impl UsbMode {
@@ -39,6 +53,7 @@ impl UsbMode {
             1 => Self::Joystick,
             2 => Self::Serial,
             3 => Self::Composite,
+            4 => Self::Storage,
             _ => Self::Off,
         }
     }
@@ -49,6 +64,7 @@ impl UsbMode {
             Self::Joystick => "JOYSTICK",
             Self::Serial => "SERIAL",
             Self::Composite => "COMPOSITE",
+            Self::Storage => "STORAGE",
         }
     }
 }
@@ -132,12 +148,28 @@ pub fn read_raw(buf: &mut [u8]) -> usize {
     }
 }
 
-/// Write raw CDC-ACM IN bytes during passthrough mode.
+/// Write raw CDC-ACM / Bulk IN bytes during passthrough or MSC mode.
 pub fn write_raw(data: &[u8]) -> usize {
     if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
         driver.write_raw(data)
     } else {
         0
+    }
+}
+
+/// Consume any pending USB MSC Bulk-Only Mass Storage Reset (class request 0xFF).
+pub fn take_msc_reset() -> bool {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.take_msc_reset()
+    } else {
+        false
+    }
+}
+
+/// Stall Bulk IN (EP2 IN) for MSC BOT error recovery.
+pub fn stall_bulk_in() {
+    if let Some(ref mut driver) = unsafe { USB_DRIVER.as_mut() } {
+        driver.stall_bulk_in();
     }
 }
 

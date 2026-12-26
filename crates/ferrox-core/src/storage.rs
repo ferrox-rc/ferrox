@@ -45,6 +45,27 @@ pub fn read_raw_sd_sector(lba: u32, buf: &mut [u8; 512]) -> Result<(), ()> {
     }
 }
 
+/// Write a raw 512-byte sector at `lba` to the SD card, if present.
+#[allow(clippy::result_unit_err)]
+pub fn write_raw_sd_sector(lba: u32, buf: &[u8; 512]) -> Result<(), ()> {
+    unsafe {
+        match STORAGE_BUS {
+            Some(ref mut bus) => bus.write_raw_sector(lba, buf),
+            None => Err(()),
+        }
+    }
+}
+
+/// Return the total number of 512-byte sectors on the SD card (`0` if unavailable).
+pub fn sd_sector_count() -> u32 {
+    unsafe {
+        match STORAGE_BUS {
+            Some(ref mut bus) => bus.sd_sector_count(),
+            None => 0,
+        }
+    }
+}
+
 /// Execute a closure with mutable access to the registered `StorageBus`, if present.
 pub fn with_storage_bus<R>(f: impl FnOnce(&mut dyn StorageBus) -> R) -> Option<R> {
     unsafe { STORAGE_BUS.as_mut().map(|bus| f(*bus)) }

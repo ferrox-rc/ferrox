@@ -107,6 +107,11 @@ static mut PT_RX_BUF: [u8; PT_RX_CAP] = [0; PT_RX_CAP];
 static mut PT_RX_HEAD: usize = 0;
 static mut PT_RX_TAIL: usize = 0;
 
+static mut MSC_RX_BUF: [u8; CDC_PACKET_SIZE] = [0; CDC_PACKET_SIZE];
+static mut MSC_RX_LEN: usize = 0;
+static mut MSC_RX_READY: bool = false;
+static mut MSC_RESET_PENDING: bool = false;
+
 static mut LAST_REPORT: [u8; hid::REPORT_SIZE] = [0; hid::REPORT_SIZE];
 static mut LAST_HID_POLL_MS: u32 = 0;
 static mut LAST_TELEM_POLL_MS: u32 = 0;
@@ -277,8 +282,8 @@ unsafe fn configure_endpoints_for_mode(mode: UsbMode) {
         );
     }
 
-    // Enable EP2 IN/OUT (CDC Bulk, 64 B) & EP3 IN (CDC Notify Interrupt, 8 B) if Serial or Composite
-    if mode == UsbMode::Serial || mode == UsbMode::Composite {
+    // Enable EP2 IN/OUT (Bulk, 64 B) for Serial, Composite, or Mass Storage
+    if mode == UsbMode::Serial || mode == UsbMode::Composite || mode == UsbMode::Storage {
         reg_write(
             diepctl(2),
             (CDC_PACKET_SIZE as u32)
@@ -293,7 +298,10 @@ unsafe fn configure_endpoints_for_mode(mode: UsbMode) {
             (CDC_PACKET_SIZE as u32) | EPCTL_USBAEP | EP_TYPE_BULK | EPCTL_SD0PID,
         );
         ep2_arm_out();
+    }
 
+    // Enable EP3 IN (CDC Notify Interrupt, 8 B) for Serial or Composite
+    if mode == UsbMode::Serial || mode == UsbMode::Composite {
         reg_write(
             diepctl(3),
             8u32 | EPCTL_USBAEP | EP_TYPE_INTR | (3 << 22) | EPCTL_SD0PID | EPCTL_SNAK,
@@ -328,8 +336,14 @@ impl UsbDriver for Stm32f4UsbDriver {
             SETUP_VALID = false;
             EP0_OUT_LEN = 0;
             EP_IN_BUSY = [false; 4];
+            MSC_RX_LEN = 0;
+            MSC_RX_READY = false;
+            MSC_RESET_PENDING = false;
             PT_RX_HEAD = 0;
             PT_RX_TAIL = 0;
+            MSC_RX_LEN = 0;
+            MSC_RX_READY = false;
+            MSC_RESET_PENDING = false;
             SERIAL_HANDLER = SerialHandler::new();
 
             let rcc = &*pac::RCC::ptr();
@@ -451,7 +465,11 @@ impl UsbDriver for Stm32f4UsbDriver {
     ) {
         unsafe {
             let mode = CURRENT_MODE;
-            if mode == UsbMode::Off || CONFIG_VALUE == 0 || PASSTHROUGH_ACTIVE {
+            if mode == UsbMode::Off
+                || mode == UsbMode::Storage
+                || CONFIG_VALUE == 0
+                || PASSTHROUGH_ACTIVE
+            {
                 return;
             }
 
@@ -540,6 +558,20 @@ impl UsbDriver for Stm32f4UsbDriver {
 
     fn read_raw(&mut self, buf: &mut [u8]) -> usize {
         cortex_m::interrupt::free(|_| unsafe {
+            if CURRENT_MODE == UsbMode::Storage {
+                if !MSC_RX_READY {
+                    return 0;
+                }
+                let n = MSC_RX_LEN.min(buf.len());
+                buf[..n].copy_from_slice(&MSC_RX_BUF[..n]);
+                MSC_RX_READY = false;
+                MSC_RX_LEN = 0;
+                if (reg_read(doepctl(2)) & EPCTL_EPENA) == 0 {
+                    ep2_arm_out();
+                }
+                return n;
+            }
+
             let mut n = 0usize;
             while n < buf.len() && PT_RX_TAIL != PT_RX_HEAD {
                 buf[n] = PT_RX_BUF[PT_RX_TAIL];
@@ -548,7 +580,10 @@ impl UsbDriver for Stm32f4UsbDriver {
             }
             let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
             let free = (PT_RX_CAP - 1).saturating_sub(used);
-            if PASSTHROUGH_ACTIVE && free >= CDC_PACKET_SIZE && (reg_read(doepctl(2)) & EPCTL_EPENA) == 0 {
+            if PASSTHROUGH_ACTIVE
+                && free >= CDC_PACKET_SIZE
+                && (reg_read(doepctl(2)) & EPCTL_EPENA) == 0
+            {
                 ep2_arm_out();
             }
             n
@@ -571,6 +606,20 @@ impl UsbDriver for Stm32f4UsbDriver {
             }
         })
     }
+
+    fn take_msc_reset(&mut self) -> bool {
+        cortex_m::interrupt::free(|_| unsafe { core::mem::take(&mut MSC_RESET_PENDING) })
+    }
+
+    fn stall_bulk_in(&mut self) {
+        cortex_m::interrupt::free(|_| unsafe {
+            if CURRENT_MODE == UsbMode::Storage {
+                let cur = reg_read(diepctl(2));
+                reg_write(diepctl(2), (cur & !(EPCTL_EPENA | (1 << 30))) | EPCTL_STALL);
+                EP_IN_BUSY[2] = true;
+            }
+        });
+    }
 }
 
 #[interrupt]
@@ -587,6 +636,9 @@ fn OTG_FS() {
             SETUP_VALID = false;
             EP0_OUT_LEN = 0;
             EP_IN_BUSY = [false; 4];
+            MSC_RX_LEN = 0;
+            MSC_RX_READY = false;
+            MSC_RESET_PENDING = false;
 
             // Reset device address to 0
             let dcfg = reg_read(OTG_DCFG);
@@ -653,7 +705,13 @@ fn OTG_FS() {
                         if bcnt > take {
                             fifo_discard(bcnt - take);
                         }
-                        if PASSTHROUGH_ACTIVE {
+                        if CURRENT_MODE == UsbMode::Storage {
+                            if take > 0 && !MSC_RX_READY {
+                                MSC_RX_BUF[..take].copy_from_slice(&buf[..take]);
+                                MSC_RX_LEN = take;
+                                MSC_RX_READY = true;
+                            }
+                        } else if PASSTHROUGH_ACTIVE {
                             for &b in &buf[..take] {
                                 let next = (PT_RX_HEAD + 1) % PT_RX_CAP;
                                 if next != PT_RX_TAIL {
@@ -714,10 +772,16 @@ fn OTG_FS() {
                 let flags = reg_read(doepint(2));
                 reg_write(doepint(2), flags);
                 if (flags & EPINT_XFRC) != 0 {
-                    let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
-                    let free = (PT_RX_CAP - 1).saturating_sub(used);
-                    if !PASSTHROUGH_ACTIVE || free >= CDC_PACKET_SIZE {
-                        ep2_arm_out();
+                    if CURRENT_MODE == UsbMode::Storage {
+                        if !MSC_RX_READY {
+                            ep2_arm_out();
+                        }
+                    } else {
+                        let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
+                        let free = (PT_RX_CAP - 1).saturating_sub(used);
+                        if !PASSTHROUGH_ACTIVE || free >= CDC_PACKET_SIZE {
+                            ep2_arm_out();
+                        }
                     }
                 }
             }
@@ -774,6 +838,37 @@ unsafe fn handle_standard_request(
             // GET_STATUS
             let zero = [0u8, 0u8];
             ep0_start_in(&zero, w_length);
+        }
+        0x01 => {
+            // CLEAR_FEATURE (ENDPOINT_HALT for MSC BOT recovery)
+            if (bm_request_type & 0x1F) == 0x02 && w_value == 0 {
+                let ep = (w_index & 0x0F) as u8;
+                let is_in = (w_index & 0x80) != 0;
+                if ep == 2 {
+                    if is_in {
+                        let cur = reg_read(diepctl(2));
+                        reg_write(
+                            diepctl(2),
+                            (cur & !(EPCTL_STALL | EPCTL_EPENA | (1 << 30)))
+                                | EPCTL_SD0PID
+                                | EPCTL_SNAK,
+                        );
+                        EP_IN_BUSY[2] = false;
+                    } else {
+                        let cur = reg_read(doepctl(2));
+                        reg_write(
+                            doepctl(2),
+                            (cur & !(EPCTL_STALL | EPCTL_EPENA | (1 << 30))) | EPCTL_SD0PID,
+                        );
+                        if CURRENT_MODE == UsbMode::Storage && !MSC_RX_READY {
+                            ep2_arm_out();
+                        }
+                    }
+                }
+                ep0_send_zlp();
+            } else {
+                ep0_stall();
+            }
         }
         0x05 => {
             // SET_ADDRESS: on STM32 OTG_FS DWC2, write DCFG.DAD BEFORE Status IN ZLP (RM0090 §34.17.6)
@@ -847,6 +942,11 @@ unsafe fn handle_class_request(
                 let bytes = CURRENT_LINE_CODING.to_bytes();
                 ep0_start_in(&bytes, w_length);
             }
+            0xFE if CURRENT_MODE == UsbMode::Storage => {
+                // MSC GET_MAX_LUN (0 = single LUN)
+                let max_lun = [0u8];
+                ep0_start_in(&max_lun, w_length);
+            }
             _ => ep0_stall(),
         }
     } else {
@@ -859,6 +959,15 @@ unsafe fn handle_class_request(
             }
             0x22 => {
                 // SET_CONTROL_LINE_STATE (DTR/RTS)
+                ep0_send_zlp();
+            }
+            0xFF if CURRENT_MODE == UsbMode::Storage => {
+                // MSC BULK_ONLY_MASS_STORAGE_RESET
+                MSC_RESET_PENDING = true;
+                MSC_RX_READY = false;
+                MSC_RX_LEN = 0;
+                EP_IN_BUSY[2] = false;
+                ep2_arm_out();
                 ep0_send_zlp();
             }
             _ => ep0_stall(),

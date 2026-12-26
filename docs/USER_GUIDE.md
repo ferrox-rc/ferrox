@@ -137,6 +137,8 @@ Configure USB in `Radio Setup -> USB Mode`:
 - **`SERIAL`:** CDC-ACM virtual COM port exposing interactive CLI commands (`help`, `status`, `channels`, `storage`, `telem`, `stream`, `dfu`, `reboot`).
 - **`COMPOSITE`:** Simultaneous HID gamepad and CDC-ACM serial port.
 
+- **USB Mass Storage (`Radio Setup -> USB Storage`, STM32F4 with `usb-msc`):** Mounts the microSD card as a standard driverless USB drive so you can copy `/MODELS/*.FXM`, `/MODELS/RADIO.FXR`, `/SOUNDS/`, and `/FIRMWARE/` files directly (or open them in web tools like `edgetx-workbench.org`) without removing the SD card. RF, audio, and SD logging pause while mounted, and the pre-partition raw EEPROM gap is write-protected. Press `ESC`/`RTN` to unmount and restore your previous USB mode.
+
 To flash an internal or external RF module without reinstalling EdgeTX:
 - Use **USB Serial Passthrough** (`Diagnostics -> USB Passthrough`, enabled by `usb-passthrough`) to bridge the PC (`Flash-Multi`, ELRS Configurator) to the internal or external module UART.
 - On STM32F4 radios with a microSD card, you can also flash a Multi-Module directly from `/FIRMWARE/*.bin` via `Protocol Setup -> Flash MPM`.

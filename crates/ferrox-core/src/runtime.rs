@@ -242,7 +242,9 @@ impl FlightPipeline {
 
         let sim_mode = usb::is_sim_mode();
         let passthrough = usb::passthrough::is_active();
-        let ppm_out_active = !sim_mode && !passthrough && storage.radio.is_ppm_out_enabled();
+        let msc_active = usb::msc::is_active();
+        let usb_exclusive = passthrough || msc_active;
+        let ppm_out_active = !sim_mode && !usb_exclusive && storage.radio.is_ppm_out_enabled();
 
         // 5c. PPM Output: Update 22.5ms CPPM stream on PF10 if PPM Out is enabled
         if ppm_out_active {
@@ -250,13 +252,13 @@ impl FlightPipeline {
         }
 
         // 6. Publish channels to active RF subsystem via typed SerialRouteConfig.
-        // Silence internal and serial RF during USB sim, passthrough, or PPM Out
+        // Silence internal and serial RF during USB sim, passthrough, storage, or PPM Out
         // (avoids 2.4 GHz interference with external PPM modules and buddy-box RF leakage).
         let proto = ActiveBoard::resolve_protocol(active_model.rf_protocol);
         let is_crsf = proto == crate::board::RfProtocol::Crsf;
-        let rf_active = is_rf_active(sim_mode, passthrough, ppm_out_active);
+        let rf_active = is_rf_active(sim_mode, usb_exclusive, ppm_out_active);
 
-        if !passthrough {
+        if !usb_exclusive {
             let serial_route = if proto == crate::board::RfProtocol::Dsm {
                 #[cfg(feature = "rf-dsm")]
                 {
@@ -457,7 +459,9 @@ impl FlightPipeline {
         let is_binding = rf_active && !is_crsf && rf::is_binding();
 
         // 8. Poll USB subsystem (Joystick HID @ 100Hz, Serial CLI / Telemetry)
-        if !passthrough {
+        #[cfg(any(feature = "usb-msc", test))]
+        usb::msc::set_armed(is_armed);
+        if !usb_exclusive {
             usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
         }
 
@@ -1217,7 +1221,7 @@ impl BackgroundIdleManager {
             let soaring_auto = model.soaring.auto_log_enabled() && is_armed_or_unassigned;
             #[cfg(not(any(feature = "soaring", test)))]
             let soaring_auto = false;
-            let sd_log_active = sd_sw_active || soaring_auto;
+            let sd_log_active = !usb::msc::is_active() && (sd_sw_active || soaring_auto);
 
             if flight.just_armed {
                 self.telemetry_logger.reset();
@@ -1755,6 +1759,9 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
         if usb::passthrough::is_active() {
             usb::passthrough::tick(now);
         }
+        if usb::msc::is_active() {
+            usb::msc::tick();
+        }
         let dt_ms = (now.wrapping_sub(last_tick_ms)).min(100) as u16;
 
         let menu_active = menu_controller.is_active() || calib_wizard.is_active();
@@ -1819,7 +1826,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
 
         // Tier 3: Non-blocking WAV/PCM voice playback & periodic telemetry callouts
         #[cfg(feature = "voice-audio")]
-        if storage.radio.audio_enabled != 0 {
+        if storage.radio.audio_enabled != 0 && !usb::msc::is_active() {
             let alt_m = (flight_snapshot.telem.last_alt_ms != 0
                 && now.wrapping_sub(flight_snapshot.telem.last_alt_ms) < 5000)
                 .then_some(flight_snapshot.telem.alt_m);

@@ -138,6 +138,18 @@ pub trait StorageBus {
     fn read_raw_sector(&mut self, _lba: u32, _buf: &mut [u8; 512]) -> Result<(), ()> {
         Err(())
     }
+
+    /// Write a raw 512-byte sector at `lba` to the SD card, if present.
+    /// Implementations must guard against overwriting MBR (LBA 0) or raw EEPROM regions.
+    #[allow(clippy::result_unit_err)]
+    fn write_raw_sector(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), ()> {
+        Err(())
+    }
+
+    /// Return the total number of 512-byte sectors on the SD card (`0` if unavailable).
+    fn sd_sector_count(&mut self) -> u32 {
+        0
+    }
 }
 
 /// Dummy no-op storage bus for tests and simulated environments.
@@ -752,11 +764,19 @@ pub trait UsbDriver {
         0
     }
 
-    /// Queue raw CDC-ACM IN bytes to transmit to the USB host during passthrough mode.
+    /// Queue raw CDC-ACM IN bytes to transmit to the USB host during passthrough or MSC mode.
     /// Returns the number of bytes accepted (0 if the IN endpoint is currently busy).
     fn write_raw(&mut self, _data: &[u8]) -> usize {
         0
     }
+
+    /// Consume any pending USB MSC Bulk-Only Mass Storage Reset (class request 0xFF).
+    fn take_msc_reset(&mut self) -> bool {
+        false
+    }
+
+    /// Stall Bulk IN (EP2 IN) for MSC BOT error recovery (cleared by host CLEAR_FEATURE).
+    fn stall_bulk_in(&mut self) {}
 }
 
 /// Dummy USB driver for tests.
