@@ -768,6 +768,10 @@ impl BackgroundIdleManager {
                 && tick_periodic_alarm(&mut self.inactivity_beep_timer, 30_000, dt_ms)
             {
                 buzzer.warn_inactivity();
+                #[cfg(feature = "voice-audio")]
+                if storage.radio.audio_enabled != 0 {
+                    crate::audio::play_alert(crate::audio::TelemetryCallout::Inactivity);
+                }
             }
         }
 
@@ -1616,6 +1620,7 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
     buzzer.enabled = storage.radio.audio_enabled != 0;
     buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
     buzzer.set_volume(storage.radio.beep_volume_pct());
+    buzzer.set_vario_volume(storage.radio.vario_volume_pct());
     #[cfg(feature = "voice-audio")]
     crate::audio::init();
 
@@ -1817,23 +1822,58 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
             rf_ok,
         );
 
+        // Live potentiometer-assigned master volume control (scales beeps, vario, and voice)
+        let master_vol_pct = storage
+            .radio
+            .compute_master_volume_pct(&flight_snapshot.state.aux_pots);
+        buzzer.set_master_volume(master_vol_pct);
+
         // Tier 3: Non-blocking WAV/PCM voice playback & periodic telemetry callouts
         #[cfg(feature = "voice-audio")]
         if storage.radio.audio_enabled != 0 {
             let alt_m = (flight_snapshot.telem.last_alt_ms != 0
                 && now.wrapping_sub(flight_snapshot.telem.last_alt_ms) < 5000)
                 .then_some(flight_snapshot.telem.alt_m);
+            let proto = ActiveBoard::resolve_protocol(storage.active_model().rf_protocol);
+            #[cfg(feature = "rf-crsf")]
+            let rssi_dbm = if proto == crate::board::RfProtocol::Crsf {
+                let ct = crsf::get_telemetry();
+                if ct.connected && ct.last_link_ms != 0 {
+                    ct.uplink_rssi_1
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            #[cfg(not(feature = "rf-crsf"))]
+            let rssi_dbm = {
+                let _ = proto;
+                0i8
+            };
+            let rx_vbat_mv = if flight_snapshot.telem.last_rx_voltage_ms != 0
+                && now.wrapping_sub(flight_snapshot.telem.last_rx_voltage_ms) < 5000
+            {
+                flight_snapshot.telem.rx_voltage_mv
+            } else {
+                0
+            };
             idle_manager.audio_callouts.maybe_announce(
                 now,
                 storage.radio.voice_interval_secs(),
                 flight_snapshot.telem.connected,
                 alt_m,
-                0,
+                rssi_dbm,
                 flight_snapshot.telem.rssi,
+                rx_vbat_mv,
                 storage.radio.is_imperial(),
             );
             crate::audio::set_lang(storage.radio.voice_lang());
-            crate::audio::tick(storage.radio.voice_volume_pct());
+            let eff_voice_vol = crate::storage::RadioConfig::scale_audio_volume(
+                storage.radio.voice_volume_pct(),
+                master_vol_pct,
+            );
+            crate::audio::tick(eff_voice_vol);
         }
     }
 }

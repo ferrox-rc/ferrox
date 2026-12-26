@@ -187,7 +187,9 @@ impl TimerBank {
         just_disarmed: bool,
         buzzer: &mut Buzzer,
     ) {
-        for (state, cfg) in self.timers.iter_mut().zip(configs.iter()) {
+        for (idx, (state, cfg)) in self.timers.iter_mut().zip(configs.iter()).enumerate() {
+            #[cfg(not(feature = "voice-audio"))]
+            let _ = idx;
             // Handle auto-reset on arming transition if configured
             if cfg.has_arm_reset() {
                 if just_armed {
@@ -283,10 +285,18 @@ impl TimerBank {
                                     buzzer.timer_elapsed_alarm();
                                     #[cfg(feature = "voice-audio")]
                                     if buzzer.enabled {
-                                        crate::audio::speak_number(
-                                            0,
-                                            Some(crate::audio::VoiceUnit::Seconds),
-                                        );
+                                        match idx {
+                                            0 => crate::audio::play_alert(
+                                                crate::audio::TelemetryCallout::Timer1Elapsed,
+                                            ),
+                                            1 => crate::audio::play_alert(
+                                                crate::audio::TelemetryCallout::Timer2Elapsed,
+                                            ),
+                                            2 => crate::audio::play_alert(
+                                                crate::audio::TelemetryCallout::Timer3Elapsed,
+                                            ),
+                                            _ => crate::audio::speak_duration(0),
+                                        }
                                     }
                                 } else if state.remaining_secs <= 10 {
                                     buzzer.timer_countdown_beep();
@@ -297,19 +307,13 @@ impl TimerBank {
                                 } else if state.remaining_secs == 30 {
                                     #[cfg(feature = "voice-audio")]
                                     if buzzer.enabled {
-                                        crate::audio::speak_number(
-                                            30,
-                                            Some(crate::audio::VoiceUnit::Seconds),
-                                        );
+                                        crate::audio::speak_duration(30);
                                     }
                                 } else if state.remaining_secs.is_multiple_of(60) {
                                     buzzer.timer_minute_beep();
                                     #[cfg(feature = "voice-audio")]
                                     if buzzer.enabled {
-                                        crate::audio::speak_number(
-                                            (state.remaining_secs / 60) as i32,
-                                            Some(crate::audio::VoiceUnit::Minutes),
-                                        );
+                                        crate::audio::speak_duration(state.remaining_secs as u32);
                                     }
                                 }
                             }
@@ -318,6 +322,10 @@ impl TimerBank {
                             state.elapsed_secs = state.elapsed_secs.saturating_add(1);
                             if cfg.has_audio_beeps() && state.elapsed_secs.is_multiple_of(60) {
                                 buzzer.timer_minute_beep();
+                                #[cfg(feature = "voice-audio")]
+                                if buzzer.enabled {
+                                    crate::audio::speak_duration(state.elapsed_secs as u32);
+                                }
                             }
                         }
                     } else {
@@ -327,10 +335,7 @@ impl TimerBank {
                             buzzer.timer_minute_beep();
                             #[cfg(feature = "voice-audio")]
                             if buzzer.enabled {
-                                crate::audio::speak_number(
-                                    (state.elapsed_secs / 60) as i32,
-                                    Some(crate::audio::VoiceUnit::Minutes),
-                                );
+                                crate::audio::speak_duration(state.elapsed_secs as u32);
                             }
                         }
                     }

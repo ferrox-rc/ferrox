@@ -371,6 +371,8 @@ macro_rules! impl_qx7_board_profile {
                 RadioSetupItem::ThrottleTrim,
                 RadioSetupItem::Beeper,
                 RadioSetupItem::BeepVolume,
+                RadioSetupItem::VarioVolume,
+                RadioSetupItem::MasterVolPot,
                 RadioSetupItem::ToneStyle,
                 #[cfg(feature = "voice-audio")]
                 RadioSetupItem::VoiceVolume,

@@ -242,7 +242,9 @@ pub struct RadioConfig {
     pub aux_invert_mask: u16,      // 144..146: Bits 0..10 aux ADC, 11..14 SE..SH, 15 6-button array
     pub func_sw_mode: u8,          // 146: 0: 6-Pos Group, 1: Discrete Momentary, 2: Discrete 2-Pos Latch
     pub beep_volume: u8,           // 147: 0 = default (50%), 1..=10 = 10%..100%
-    pub _reserved: [u8; 12],       // 148..160: Zero-initialized tail for v1.x extensions
+    pub vario_volume: u8,          // 148: 0 = default (50%), 1..=10 = 10%..100%, 11 = 0% (Muted)
+    pub master_vol_pot: u8,        // 149: 0 = OFF (100% master), 1..=11 = aux ADC ch (val - 1)
+    pub _reserved: [u8; 10],       // 150..160: Zero-initialized tail for v1.x extensions
 }
 
 const _: () = assert!(core::mem::size_of::<RadioConfig>() == 160);
@@ -362,7 +364,9 @@ impl RadioConfig {
             aux_invert_mask: 0,
             func_sw_mode: 0,
             beep_volume: 0,
-            _reserved: [0; 12],
+            vario_volume: 0,
+            master_vol_pot: 0,
+            _reserved: [0; 10],
         }
     }
 
@@ -448,6 +452,115 @@ impl RadioConfig {
         let cur = self.beep_volume_pct();
         let next = if cur >= 100 { 10 } else { (cur + 10).min(100) };
         self.set_beep_volume_pct(next);
+    }
+
+    /// Return variometer tone volume (`0..=100%`, default `50%`).
+    #[inline(always)]
+    pub const fn vario_volume_pct(&self) -> u8 {
+        match self.vario_volume {
+            0 => 50,
+            step @ 1..=10 => step * 10,
+            _ => 0,
+        }
+    }
+
+    /// Set variometer tone volume (`0%` = muted, `10..=100%` in 10% steps).
+    #[inline]
+    pub fn set_vario_volume_pct(&mut self, pct: u8) {
+        if pct == 0 {
+            self.vario_volume = 11;
+        } else {
+            let step = (pct.clamp(10, 100) + 5) / 10;
+            self.vario_volume = step.clamp(1, 10);
+        }
+    }
+
+    /// Cycle variometer tone volume in 10% steps (`0% -> 10% -> ... -> 100% -> 0%`).
+    #[inline]
+    pub fn cycle_vario_volume(&mut self) {
+        let cur = self.vario_volume_pct();
+        let next = if cur >= 100 { 0 } else { (cur + 10).min(100) };
+        self.set_vario_volume_pct(next);
+    }
+
+    /// Return assigned auxiliary analog channel (`0..11`) for physical master volume control, if any.
+    #[inline(always)]
+    pub const fn master_vol_pot_idx(&self) -> Option<usize> {
+        if self.master_vol_pot >= 1 && self.master_vol_pot <= 11 {
+            Some((self.master_vol_pot - 1) as usize)
+        } else {
+            None
+        }
+    }
+
+    /// Return UI label for the assigned master volume potentiometer (`"OFF"`, `"S1"`, `"VRA"`, etc.).
+    pub fn master_vol_pot_label(&self) -> &'static str {
+        let Some(ch) = self.master_vol_pot_idx() else {
+            return "OFF";
+        };
+        let (rows, count) =
+            crate::board::ActiveBoard::input_mode_rows(false, self.ext_adc != 0);
+        for row in &rows[..count] {
+            if let crate::board::InputModeKind::Adc(idx) = row.kind {
+                if idx as usize == ch && self.get_adc_mode(ch).is_pot() {
+                    return row.label.trim_end_matches(':');
+                }
+            }
+        }
+        "OFF"
+    }
+
+    /// Cycle assigned master volume potentiometer through `OFF` and all active board pots/sliders.
+    pub fn cycle_master_vol_pot(&mut self) {
+        let (rows, count) =
+            crate::board::ActiveBoard::input_mode_rows(false, self.ext_adc != 0);
+        let cur = self.master_vol_pot;
+        // Find next pot with stored code > cur
+        let mut next = 0u8;
+        for row in &rows[..count] {
+            if let crate::board::InputModeKind::Adc(idx) = row.kind {
+                if (idx as usize) < 11 && self.get_adc_mode(idx as usize).is_pot() {
+                    let code = idx + 1;
+                    if code > cur && (next == 0 || code < next) {
+                        next = code;
+                    }
+                }
+            }
+        }
+        self.master_vol_pot = next;
+    }
+
+    /// Compute live master volume scale (`0..=100%`, quantized to 5% steps) from the assigned pot.
+    /// Returns `100` when unassigned or if the assigned input is no longer configured as a pot.
+    pub fn compute_master_volume_pct(&self, aux_pots: &[i16; 11]) -> u8 {
+        let Some(ch) = self.master_vol_pot_idx() else {
+            return 100;
+        };
+        if !self.get_adc_mode(ch).is_pot() {
+            return 100;
+        }
+        let raw = aux_pots[ch].clamp(-1000, 1000) as i32;
+        let pct = ((raw + 1000) * 100 + 1000) / 2000;
+        // Quantize to 5% steps to prevent ADC jitter from thrashing DAC volume LUTs
+        (((pct + 2) / 5) * 5).clamp(0, 100) as u8
+    }
+
+    /// Combine a per-category volume (`0..=100%`) with the master volume (`0..=100%`).
+    #[inline(always)]
+    pub const fn scale_audio_volume(category_pct: u8, master_pct: u8) -> u8 {
+        if category_pct == 0 || master_pct == 0 {
+            return 0;
+        }
+        let c = if category_pct > 100 { 100 } else { category_pct } as u16;
+        let m = if master_pct > 100 { 100 } else { master_pct } as u16;
+        let scaled = ((c * m) + 50) / 100;
+        if scaled == 0 {
+            1
+        } else if scaled > 100 {
+            100
+        } else {
+            scaled as u8
+        }
     }
 
     /// Return WAV/PCM voice playback volume (`0..=100%`, default `80%`).
@@ -1771,6 +1884,12 @@ impl RadioStorage {
         }
         if self.radio.beep_volume > 10 {
             self.radio.beep_volume = 0; // Default 50% beep volume
+        }
+        if self.radio.vario_volume > 11 {
+            self.radio.vario_volume = 0; // Default 50% vario volume
+        }
+        if self.radio.master_vol_pot > 11 {
+            self.radio.master_vol_pot = 0; // Default OFF (100% master)
         }
 
         for stick in self.radio.sticks.iter_mut() {
@@ -3255,6 +3374,49 @@ mod tests {
         assert_eq!(storage.radio.beep_volume_pct(), 100);
         storage.radio.cycle_beep_volume();
         assert_eq!(storage.radio.beep_volume_pct(), 10);
+
+        // Vario volume defaults to 50% (stored as 0), supports 0% (muted, stored as 11) .. 100%
+        assert_eq!(storage.radio.vario_volume, 0);
+        assert_eq!(storage.radio.vario_volume_pct(), 50);
+        storage.radio.cycle_vario_volume();
+        assert_eq!(storage.radio.vario_volume_pct(), 60);
+        storage.radio.set_vario_volume_pct(100);
+        assert_eq!(storage.radio.vario_volume_pct(), 100);
+        storage.radio.cycle_vario_volume();
+        assert_eq!(storage.radio.vario_volume_pct(), 0);
+        assert_eq!(storage.radio.vario_volume, 11);
+        storage.radio.cycle_vario_volume();
+        assert_eq!(storage.radio.vario_volume_pct(), 10);
+
+        // Master volume pot assignment & linear -1000..+1000 -> 0..100% scaling
+        assert_eq!(storage.radio.master_vol_pot, 0);
+        assert_eq!(storage.radio.master_vol_pot_label(), "OFF");
+        let mut aux_pots = [0i16; 11];
+        assert_eq!(storage.radio.compute_master_volume_pct(&aux_pots), 100);
+
+        storage.radio.cycle_master_vol_pot();
+        assert!(storage.radio.master_vol_pot_idx().is_some());
+        assert_ne!(storage.radio.master_vol_pot_label(), "OFF");
+        let pot_idx = storage.radio.master_vol_pot_idx().unwrap();
+        aux_pots[pot_idx] = -1000;
+        assert_eq!(storage.radio.compute_master_volume_pct(&aux_pots), 0);
+        aux_pots[pot_idx] = 0;
+        assert_eq!(storage.radio.compute_master_volume_pct(&aux_pots), 50);
+        aux_pots[pot_idx] = 1000;
+        assert_eq!(storage.radio.compute_master_volume_pct(&aux_pots), 100);
+
+        // Volume scaling helper
+        assert_eq!(RadioConfig::scale_audio_volume(80, 50), 40);
+        assert_eq!(RadioConfig::scale_audio_volume(80, 0), 0);
+        assert_eq!(RadioConfig::scale_audio_volume(0, 100), 0);
+        assert_eq!(RadioConfig::scale_audio_volume(10, 5), 1);
+
+        // Sanitize clamps out-of-range vario_volume and master_vol_pot
+        storage.radio.vario_volume = 99;
+        storage.radio.master_vol_pot = 42;
+        storage.sanitize();
+        assert_eq!(storage.radio.vario_volume, 0);
+        assert_eq!(storage.radio.master_vol_pot, 0);
 
         // Out-of-range beep_volume sanitizes back to default 50%
         storage.radio.beep_volume = 99;

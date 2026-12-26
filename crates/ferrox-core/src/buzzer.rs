@@ -58,6 +58,10 @@ impl ToneStyle {
 pub struct Buzzer {
     pub enabled: bool,
     pub tone_style: ToneStyle,
+    beep_volume: u8,
+    vario_volume: u8,
+    master_volume: u8,
+    hw_volume: u8,
     remaining_ms: u16,
     pause_ms: u16,
     repeat_count: u8,
@@ -88,6 +92,10 @@ impl Buzzer {
         Self {
             enabled: true,
             tone_style: ToneStyle::Rich,
+            beep_volume: 50,
+            vario_volume: 50,
+            master_volume: 100,
+            hw_volume: 0xFF,
             remaining_ms: 0,
             pause_ms: 0,
             repeat_count: 0,
@@ -114,24 +122,120 @@ impl Buzzer {
         }
     }
 
-    /// Set hardware tone output volume (`0..=100%`).
-    pub fn set_volume(&mut self, volume_pct: u8) {
-        let pct = volume_pct.min(100);
-        unsafe {
-            if let Some(ref mut out) = TONE_OUTPUT {
-                out.set_volume(pct);
+    /// Effective foreground beep/chime volume (`0..=100%`) after master scaling.
+    #[inline(always)]
+    pub const fn effective_beep_volume(&self) -> u8 {
+        crate::storage::RadioConfig::scale_audio_volume(self.beep_volume, self.master_volume)
+    }
+
+    /// Effective background variometer volume (`0..=100%`) after master scaling.
+    #[inline(always)]
+    pub const fn effective_vario_volume(&self) -> u8 {
+        crate::storage::RadioConfig::scale_audio_volume(self.vario_volume, self.master_volume)
+    }
+
+    #[inline(always)]
+    fn is_foreground_busy(&self) -> bool {
+        self.remaining_ms > 0 || self.pause_ms > 0 || self.seq_len > 0
+    }
+
+    fn apply_hw_volume(&mut self, target_pct: u8) {
+        let pct = target_pct.min(100);
+        if self.hw_volume != pct {
+            self.hw_volume = pct;
+            unsafe {
+                if let Some(ref mut out) = TONE_OUTPUT {
+                    out.set_volume(pct);
+                }
             }
         }
     }
 
-    /// Turn on the hardware PWM generator at the specified frequency (50% duty cycle).
-    fn hardware_on(&self, freq_hz: u16) {
+    /// Set foreground beep/alarm volume (`0..=100%`).
+    pub fn set_volume(&mut self, volume_pct: u8) {
+        self.beep_volume = volume_pct.min(100);
+        if self.is_foreground_busy() || !self.is_vario_active() {
+            let eff = self.effective_beep_volume();
+            self.apply_hw_volume(eff);
+        }
+    }
+
+    /// Set background variometer tone volume (`0..=100%`, `0` = muted).
+    pub fn set_vario_volume(&mut self, volume_pct: u8) {
+        self.vario_volume = volume_pct.min(100);
+        if !self.is_foreground_busy() && self.is_vario_active() {
+            let eff = self.effective_vario_volume();
+            self.apply_hw_volume(eff);
+            if eff == 0 {
+                self.hardware_off();
+            }
+        }
+    }
+
+    /// Set live master volume scale (`0..=100%`, typically driven by a physical potentiometer).
+    pub fn set_master_volume(&mut self, master_pct: u8) {
+        let clamped = master_pct.min(100);
+        if self.master_volume == clamped {
+            return;
+        }
+        self.master_volume = clamped;
+        let eff = if !self.is_foreground_busy() && self.is_vario_active() {
+            self.effective_vario_volume()
+        } else {
+            self.effective_beep_volume()
+        };
+        self.apply_hw_volume(eff);
+        if eff == 0 {
+            self.hardware_off();
+        }
+    }
+
+    /// Play a short variometer-level preview chirp at the current `vario_volume` (used in Setup).
+    pub fn preview_vario_volume(&mut self) {
+        let eff = self.effective_vario_volume();
+        if !self.enabled || eff == 0 {
+            return;
+        }
+        self.apply_hw_volume(eff);
+        self.seq_len = 0;
+        self.seq_idx = 0;
+        self.active_freq = 1500;
+        self.active_len_ms = 55;
+        self.active_pause_ms = 0;
+        self.remaining_ms = 55;
+        self.pause_ms = 0;
+        self.repeat_count = 0;
+        self.hardware_on_raw(1500);
+    }
+
+    /// Turn on the hardware tone generator without changing hardware volume.
+    fn hardware_on_raw(&self, freq_hz: u16) {
         if self.enabled && freq_hz >= 100 {
             unsafe {
                 if let Some(ref mut out) = TONE_OUTPUT {
                     out.on(freq_hz);
                 }
             }
+        }
+    }
+
+    /// Turn on the hardware PWM/DAC generator at foreground beep volume.
+    fn hardware_on(&mut self, freq_hz: u16) {
+        let eff = self.effective_beep_volume();
+        if self.enabled && freq_hz >= 100 && eff > 0 {
+            self.apply_hw_volume(eff);
+            self.hardware_on_raw(freq_hz);
+        }
+    }
+
+    /// Turn on the hardware PWM/DAC generator at background vario volume.
+    fn hardware_on_vario(&mut self, freq_hz: u16) {
+        let eff = self.effective_vario_volume();
+        if self.enabled && freq_hz >= 100 && eff > 0 {
+            self.apply_hw_volume(eff);
+            self.hardware_on_raw(freq_hz);
+        } else {
+            self.hardware_off();
         }
     }
 
@@ -249,7 +353,7 @@ impl Buzzer {
             self.vario_is_pause = false;
             self.vario_rem_ms = pulse_ms;
             if self.remaining_ms == 0 && self.pause_ms == 0 && self.seq_len == 0 {
-                self.hardware_on(freq_hz);
+                self.hardware_on_vario(freq_hz);
             }
         }
     }
@@ -330,9 +434,9 @@ impl Buzzer {
                 self.pause_ms -= elapsed_ms;
             }
         } else if self.vario_freq >= 100 {
-            // Foreground is completely idle: service background vario stream!
+            // Foreground is completely idle: service background vario stream at vario_volume!
             if !self.vario_is_pause {
-                self.hardware_on(self.vario_freq);
+                self.hardware_on_vario(self.vario_freq);
                 if self.vario_rem_ms <= elapsed_ms {
                     let excess = elapsed_ms - self.vario_rem_ms;
                     if self.vario_pause_ms > 0 {
@@ -352,7 +456,7 @@ impl Buzzer {
                     let excess = elapsed_ms - self.vario_rem_ms;
                     self.vario_is_pause = false;
                     self.vario_rem_ms = self.vario_pulse_ms.saturating_sub(excess);
-                    self.hardware_on(self.vario_freq);
+                    self.hardware_on_vario(self.vario_freq);
                 } else {
                     self.vario_rem_ms -= elapsed_ms;
                 }
@@ -676,5 +780,39 @@ mod tests {
         buzzer.tick(50);
         assert_eq!(buzzer.remaining_ms, 0);
         assert_eq!(buzzer.seq_len, 0);
+    }
+
+    #[test]
+    fn test_separate_beep_vario_and_master_volumes() {
+        let mut buzzer = Buzzer::new();
+        buzzer.set_volume(80);
+        buzzer.set_vario_volume(30);
+        buzzer.set_master_volume(100);
+        assert_eq!(buzzer.effective_beep_volume(), 80);
+        assert_eq!(buzzer.effective_vario_volume(), 30);
+
+        // Master volume pot turned to 50% scales both categories independently
+        buzzer.set_master_volume(50);
+        assert_eq!(buzzer.effective_beep_volume(), 40);
+        assert_eq!(buzzer.effective_vario_volume(), 15);
+
+        // Vario switches hw_volume to vario level; foreground click preempts at beep level
+        buzzer.set_vario(1600, 100, 100);
+        buzzer.tick(10);
+        assert_eq!(buzzer.hw_volume, 15);
+
+        buzzer.click();
+        assert_eq!(buzzer.hw_volume, 40);
+
+        // Once foreground click finishes, next vario tick restores vario hw_volume
+        buzzer.tick(20);
+        buzzer.tick(10);
+        assert_eq!(buzzer.hw_volume, 15);
+
+        // Muting master pot silences both
+        buzzer.set_master_volume(0);
+        assert_eq!(buzzer.effective_beep_volume(), 0);
+        assert_eq!(buzzer.effective_vario_volume(), 0);
+        assert_eq!(buzzer.hw_volume, 0);
     }
 }

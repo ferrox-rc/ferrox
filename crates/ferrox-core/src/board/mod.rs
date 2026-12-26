@@ -193,6 +193,8 @@ pub enum RadioSetupItem {
     ThrottleTrim,
     Beeper,
     BeepVolume,
+    VarioVolume,
+    MasterVolPot,
     ToneStyle,
     VoiceVolume,
     VoiceInterval,

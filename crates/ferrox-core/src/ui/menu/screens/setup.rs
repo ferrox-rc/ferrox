@@ -69,6 +69,17 @@ pub fn update_radio_setup(
                 buzzer.click();
                 storage::save_radio_config(storage);
             }
+            RadioSetupItem::VarioVolume => {
+                storage.radio.cycle_vario_volume();
+                buzzer.set_vario_volume(storage.radio.vario_volume_pct());
+                buzzer.preview_vario_volume();
+                storage::save_radio_config(storage);
+            }
+            RadioSetupItem::MasterVolPot => {
+                storage.radio.cycle_master_vol_pot();
+                buzzer.click();
+                storage::save_radio_config(storage);
+            }
             RadioSetupItem::ToneStyle => {
                 storage.radio.tone_style = if storage.radio.tone_style == 0 { 1 } else { 0 };
                 buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
@@ -255,6 +266,20 @@ fn render_radio_setup_item(
             let mut v_buf = [0u8; 4];
             let v_str = format_pct_3(storage.radio.beep_volume_pct(), &mut v_buf);
             widgets::draw_list_row_right(lcd, slot, is_sel, "Beep Vol:", Some(v_str));
+        }
+        RadioSetupItem::VarioVolume => {
+            let pct = storage.radio.vario_volume_pct();
+            let mut v_buf = [0u8; 4];
+            let v_str = if pct == 0 {
+                "OFF"
+            } else {
+                format_pct_3(pct, &mut v_buf)
+            };
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Vario Vol:", Some(v_str));
+        }
+        RadioSetupItem::MasterVolPot => {
+            let pot_lbl = storage.radio.master_vol_pot_label();
+            widgets::draw_list_row_right(lcd, slot, is_sel, "Vol Pot:", Some(pot_lbl));
         }
         RadioSetupItem::ToneStyle => {
             let tone_str = if storage.radio.tone_style != 0 {

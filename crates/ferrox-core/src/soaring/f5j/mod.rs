@@ -259,28 +259,19 @@ impl F5jEngine {
                             buzzer.timer_minute_beep();
                             #[cfg(feature = "voice-audio")]
                             if buzzer.enabled {
-                                crate::audio::speak_number(
-                                    (rem_sec / 60) as i32,
-                                    Some(crate::audio::VoiceUnit::Minutes),
-                                );
+                                crate::audio::speak_duration(rem_sec);
                             }
                         } else if (60..=120).contains(&rem_sec) && rem_sec.is_multiple_of(15) {
                             buzzer.play_tone(1600, 45);
                             #[cfg(feature = "voice-audio")]
                             if buzzer.enabled && rem_sec == 60 {
-                                crate::audio::speak_number(
-                                    1,
-                                    Some(crate::audio::VoiceUnit::Minutes),
-                                );
+                                crate::audio::speak_duration(60);
                             }
                         } else if (11..=55).contains(&rem_sec) && rem_sec.is_multiple_of(5) {
                             buzzer.play_tone(1600, 35);
                             #[cfg(feature = "voice-audio")]
                             if buzzer.enabled && rem_sec == 30 {
-                                crate::audio::speak_number(
-                                    30,
-                                    Some(crate::audio::VoiceUnit::Seconds),
-                                );
+                                crate::audio::speak_duration(30);
                             }
                         } else if rem_sec <= 10 {
                             buzzer.timer_countdown_beep();

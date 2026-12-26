@@ -38,8 +38,8 @@ Cycle through the standard dashboard pages during flight:
 
 - **Digital Trims:** Tone pitch shifts with trim offset, plays a center chirp at `0`, and sounds a low buzz at travel limits (`+/-25` steps). Trim changes auto-save after a 2-second idle delay when disarmed.
 - **Throttle Trim (`Radio Setup -> Thr Trim`):** Choose `OFF` (locked), `IDLE` (adjusts low end only), or `LINEAR` (shifts full throttle travel).
-- **Volume Controls (`Radio Setup`):** Set `Beep Vol` (10% to 100%) and `Voice Vol` (STM32F4) independently. Set `Voice Intv` to control how often periodic telemetry callouts repeat.
-- **Voice Packs (STM32F4 with `voice-audio`):** Place standard EdgeTX voice files under `/SOUNDS/<lang>/` on the microSD card and pick the language in `Radio Setup`.
+- **Volume Controls (`Radio Setup`):** Set `Beep Vol` (10% to 100%), `Vario Vol` (`OFF` or 10% to 100%), and `Voice Vol` (STM32F4) independently, plus assign `Vol Pot` to any active potentiometer or slider for live master volume control across beeps, variometer tones, and voice prompts. Set `Voice Intv` to control how often periodic telemetry callouts repeat.
+- **Voice Packs (STM32F4 with `voice-audio`):** Place standard EdgeTX voice files under `/SOUNDS/<lang>/` on the microSD card and pick the language in `Radio Setup`. Timer and telemetry readouts announce spoken units and labels (`minute0/1.wav`, `second0/1.wav`, `meter0/1.wav`, `foot0/1.wav`, `volt0/1.wav`, `percent0/1.wav`, `db0/1.wav`, `timovr1..3.wav`) with decimal voltage support (`0167..0176.wav`).
 - **Variometer (`Model Setup -> Vario`):** Uses telemetry vertical speed or altitude delta. Configure climb/sink deadbands, sink mode (`Mute`, `Pulse`, `Continuous`), switch trigger, and motor-run mute.
 
 ---

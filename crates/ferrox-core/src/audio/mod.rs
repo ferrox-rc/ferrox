@@ -24,33 +24,106 @@ pub fn has_audio_output() -> bool {
     unsafe { AUDIO_OUTPUT.is_some() }
 }
 
-/// Spoken unit suffix for numeric telemetry callouts (EdgeTX `en` system IDs).
+/// Spoken unit suffix for numeric telemetry & timer callouts.
+///
+/// Maps directly to modern EdgeTX 2.x+ named unit files under `/SOUNDS/<lang>/SYSTEM/`
+/// (`*0.wav` singular / `*1.wav` plural, e.g., `minute0.wav`, `minute1.wav`, `meter1.wav`,
+/// `volt1.wav`) with automatic fallback to legacy OpenTX numeric IDs where unambiguous.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum VoiceUnit {
+    Volts,
+    Amps,
+    MetersPerSec,
+    FeetPerSec,
+    Kmh,
+    Mph,
     Meters,
     Feet,
-    Volts,
-    Decibels,
+    Celsius,
+    Fahrenheit,
     Percent,
+    Mah,
+    Watts,
+    Milliwatts,
+    Decibels,
+    Rpm,
+    Hours,
     Minutes,
     Seconds,
 }
 
 impl VoiceUnit {
-    const fn system_id(self) -> u16 {
-        match self {
-            Self::Volts => 116,    // 0116.wav ("volts")
-            Self::Meters => 123,   // 0123.wav ("meters")
-            Self::Feet => 124,     // 0124.wav ("feet")
-            Self::Minutes => 128,  // 0128.wav ("minutes")
-            Self::Seconds => 129,  // 0129.wav ("seconds")
-            Self::Percent => 134,  // 0134.wav ("percent")
-            Self::Decibels => 135, // 0135.wav ("decibels")
+    /// Modern EdgeTX `/SOUNDS/<lang>/SYSTEM/` filename (`plural == false` -> `*0.wav`, `true` -> `*1.wav`).
+    pub const fn edgetx_filename(self, plural: bool) -> &'static str {
+        match (self, plural) {
+            (Self::Volts, false) => "volt0.wav",
+            (Self::Volts, true) => "volt1.wav",
+            (Self::Amps, false) => "amp0.wav",
+            (Self::Amps, true) => "amp1.wav",
+            (Self::MetersPerSec, false) => "mps0.wav",
+            (Self::MetersPerSec, true) => "mps1.wav",
+            (Self::FeetPerSec, false) => "fps0.wav",
+            (Self::FeetPerSec, true) => "fps1.wav",
+            (Self::Kmh, false) => "kph0.wav",
+            (Self::Kmh, true) => "kph1.wav",
+            (Self::Mph, false) => "mph0.wav",
+            (Self::Mph, true) => "mph1.wav",
+            (Self::Meters, false) => "meter0.wav",
+            (Self::Meters, true) => "meter1.wav",
+            (Self::Feet, false) => "foot0.wav",
+            (Self::Feet, true) => "foot1.wav",
+            (Self::Celsius, false) => "celsius0.wav",
+            (Self::Celsius, true) => "celsius1.wav",
+            (Self::Fahrenheit, false) => "fahr0.wav",
+            (Self::Fahrenheit, true) => "fahr1.wav",
+            (Self::Percent, false) => "percent0.wav",
+            (Self::Percent, true) => "percent1.wav",
+            (Self::Mah, false) => "mamph0.wav",
+            (Self::Mah, true) => "mamph1.wav",
+            (Self::Watts, false) => "watt0.wav",
+            (Self::Watts, true) => "watt1.wav",
+            (Self::Milliwatts, false) => "mwatt0.wav",
+            (Self::Milliwatts, true) => "mwatt1.wav",
+            (Self::Decibels, false) => "db0.wav",
+            (Self::Decibels, true) => "db1.wav",
+            (Self::Rpm, false) => "rpm0.wav",
+            (Self::Rpm, true) => "rpm1.wav",
+            (Self::Hours, false) => "hour0.wav",
+            (Self::Hours, true) => "hour1.wav",
+            (Self::Minutes, false) => "minute0.wav",
+            (Self::Minutes, true) => "minute1.wav",
+            (Self::Seconds, false) => "second0.wav",
+            (Self::Seconds, true) => "second1.wav",
         }
+    }
+
+    /// Legacy OpenTX numeric SYSTEM ID fallback (`None` for time units whose legacy IDs
+    /// overlap modern EdgeTX `0167..=0176` decimal `"point zero".."point nine"` clips).
+    pub const fn legacy_system_id(self, plural: bool) -> Option<u16> {
+        let base = match self {
+            Self::Volts => 113,
+            Self::Amps => 115,
+            Self::MetersPerSec => 121,
+            Self::FeetPerSec => 123,
+            Self::Kmh => 125,
+            Self::Mph => 127,
+            Self::Meters => 129,
+            Self::Feet => 131,
+            Self::Celsius => 133,
+            Self::Fahrenheit => 135,
+            Self::Percent => 137,
+            Self::Mah => 139,
+            Self::Watts => 141,
+            Self::Milliwatts => 143,
+            Self::Decibels => 145,
+            Self::Rpm => 147,
+            Self::Hours | Self::Minutes | Self::Seconds => return None,
+        };
+        Some(if plural { base + 1 } else { base })
     }
 }
 
-/// Telemetry parameter kind for spoken callouts.
+/// Telemetry parameter and system event kind for spoken callouts.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TelemetryCallout {
     Altitude,
@@ -60,47 +133,101 @@ pub enum TelemetryCallout {
     LinkQuality,
     RxBat,
     TxBat,
+    Current,
+    SpeedKmh,
+    SpeedMph,
+    TempC,
+    TempF,
     TelemetryConnected,
     TelemetryLost,
     TelemetryRestored,
     RssiLow,
     RssiCritical,
     LowBattery,
+    Inactivity,
+    Armed,
+    Disarmed,
+    Timer1Elapsed,
+    Timer2Elapsed,
+    Timer3Elapsed,
 }
 
 impl TelemetryCallout {
-    /// Primary filename under `/SOUNDS/<lang>/SYSTEM/` (EdgeTX voice pack convention)
-    /// or `/SOUNDS/<lang>/`.
-    const fn filename(self) -> &'static str {
+    /// Primary filename under `/SOUNDS/<lang>/SYSTEM/` or `/SOUNDS/<lang>/`.
+    pub const fn filename(self) -> &'static str {
         match self {
             Self::Altitude | Self::AltitudeFeet => "altitude.wav",
             Self::Distance => "distance.wav",
-            Self::Rssi | Self::LinkQuality => "rssi.wav",
+            Self::Rssi => "rssi.wav",
+            Self::LinkQuality => "lq.wav",
             Self::RxBat => "rxbat.wav",
             Self::TxBat => "txbat.wav",
+            Self::Current => "current.wav",
+            Self::SpeedKmh | Self::SpeedMph => "speed.wav",
+            Self::TempC | Self::TempF => "temp.wav",
             Self::TelemetryConnected => "telemco.wav",
             Self::TelemetryLost => "telemko.wav",
             Self::TelemetryRestored => "telemok.wav",
             Self::RssiLow => "rssi_org.wav",
             Self::RssiCritical => "rssi_red.wav",
             Self::LowBattery => "lowbatt.wav",
+            Self::Inactivity => "inactiv.wav",
+            Self::Armed => "armed.wav",
+            Self::Disarmed => "disarm.wav",
+            Self::Timer1Elapsed => "timovr1.wav",
+            Self::Timer2Elapsed => "timovr2.wav",
+            Self::Timer3Elapsed => "timovr3.wav",
         }
     }
 
-    /// Optional legacy filename fallback under `/SOUNDS/<lang>/`.
-    const fn fallback_filename(self) -> Option<&'static str> {
+    /// Optional alternate EdgeTX/legacy filename fallback.
+    pub const fn fallback_filename(self) -> Option<&'static str> {
         match self {
+            Self::LinkQuality => Some("rssi.wav"),
+            Self::TelemetryConnected => Some("telemok.wav"),
             Self::TelemetryLost => Some("telem_lost.wav"),
+            Self::RssiLow => Some("siglow.wav"),
+            Self::RssiCritical => Some("sigcrt.wav"),
+            Self::LowBattery => Some("lowbat.wav"),
             _ => None,
+        }
+    }
+
+    /// Unit naturally spoken after this callout's numeric reading, if any.
+    pub const fn unit(self) -> Option<VoiceUnit> {
+        match self {
+            Self::Altitude | Self::Distance => Some(VoiceUnit::Meters),
+            Self::AltitudeFeet => Some(VoiceUnit::Feet),
+            Self::Rssi => Some(VoiceUnit::Decibels),
+            Self::LinkQuality => Some(VoiceUnit::Percent),
+            Self::RxBat | Self::TxBat => Some(VoiceUnit::Volts),
+            Self::Current => Some(VoiceUnit::Amps),
+            Self::SpeedKmh => Some(VoiceUnit::Kmh),
+            Self::SpeedMph => Some(VoiceUnit::Mph),
+            Self::TempC => Some(VoiceUnit::Celsius),
+            Self::TempF => Some(VoiceUnit::Fahrenheit),
+            Self::TelemetryConnected
+            | Self::TelemetryLost
+            | Self::TelemetryRestored
+            | Self::RssiLow
+            | Self::RssiCritical
+            | Self::LowBattery
+            | Self::Inactivity
+            | Self::Armed
+            | Self::Disarmed
+            | Self::Timer1Elapsed
+            | Self::Timer2Elapsed
+            | Self::Timer3Elapsed => None,
         }
     }
 }
 
 /// Fixed-capacity clip path entry (`no_std`, zero-heap).
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum QueuedClip {
     Path { buf: [u8; 40], len: u8 },
     Label(TelemetryCallout),
+    Unit { unit: VoiceUnit, plural: bool },
     SystemId(u16),
 }
 
@@ -211,8 +338,10 @@ impl AudioPlayer {
         item
     }
 
-    /// Decompose a signed integer (`-9999..=9999`) into EdgeTX `SYSTEM/XXXX.wav` clips.
+    /// Decompose a signed integer (`-9999..=9999`) into EdgeTX `SYSTEM/XXXX.wav` clips
+    /// followed by a singular/plural named EdgeTX unit clip (`*0.wav` / `*1.wav`).
     pub fn speak_number(&mut self, value: i32, unit: Option<VoiceUnit>) {
+        let plural = value.unsigned_abs() != 1;
         let mut n = value;
         if n < 0 {
             self.push_system_id(111); // "minus"
@@ -241,27 +370,66 @@ impl AudioPlayer {
             }
         }
         if let Some(u) = unit {
-            self.push_system_id(u.system_id());
+            self.push_item(QueuedClip::Unit { unit: u, plural });
         }
     }
 
-    /// Queue a telemetry label + value + unit sequence.
+    /// Speak a 1-decimal fixed-point value (`tenths`, e.g., `126` -> `"twelve point six volts"`).
+    /// Uses EdgeTX `SYSTEM/0167.wav..0176.wav` (`"point zero".."point nine"`).
+    pub fn speak_fixed_1(&mut self, tenths: i32, unit: Option<VoiceUnit>) {
+        let mut mag = tenths;
+        if mag < 0 {
+            self.push_system_id(111); // "minus"
+            mag = mag.saturating_abs();
+        }
+        let whole = (mag / 10).min(9999);
+        let frac = (mag % 10) as u16;
+        self.speak_number(whole, None);
+        if frac > 0 {
+            self.push_system_id(167 + frac); // 0168="point one" .. 0176="point nine"
+        }
+        if let Some(u) = unit {
+            let plural = !(whole == 1 && frac == 0);
+            self.push_item(QueuedClip::Unit { unit: u, plural });
+        }
+    }
+
+    /// Speak a duration in seconds with hours/minutes/seconds units matching EdgeTX `playDuration`
+    /// (e.g., `600` -> `"ten minutes"`, `65` -> `"one minute and five seconds"`, `3660` -> `"one hour one minute"`).
+    pub fn speak_duration(&mut self, total_secs: u32) {
+        if total_secs == 0 {
+            self.speak_number(0, Some(VoiceUnit::Seconds));
+            return;
+        }
+        let hours = total_secs / 3600;
+        let rem = total_secs % 3600;
+        let mins = rem / 60;
+        let secs = rem % 60;
+
+        if hours > 0 {
+            self.speak_number(hours as i32, Some(VoiceUnit::Hours));
+        }
+        if mins > 0 {
+            self.speak_number(mins as i32, Some(VoiceUnit::Minutes));
+        }
+        if secs > 0 {
+            if hours > 0 || mins > 0 {
+                self.push_system_id(110); // "and"
+            }
+            self.speak_number(secs as i32, Some(VoiceUnit::Seconds));
+        }
+    }
+
+    /// Queue a telemetry label + integer value + unit sequence.
     pub fn announce_telemetry(&mut self, kind: TelemetryCallout, value: i32) {
         self.push_item(QueuedClip::Label(kind));
-        let unit = match kind {
-            TelemetryCallout::Altitude | TelemetryCallout::Distance => Some(VoiceUnit::Meters),
-            TelemetryCallout::AltitudeFeet => Some(VoiceUnit::Feet),
-            TelemetryCallout::Rssi => Some(VoiceUnit::Decibels),
-            TelemetryCallout::LinkQuality => Some(VoiceUnit::Percent),
-            TelemetryCallout::RxBat | TelemetryCallout::TxBat => Some(VoiceUnit::Volts),
-            TelemetryCallout::TelemetryConnected
-            | TelemetryCallout::TelemetryLost
-            | TelemetryCallout::TelemetryRestored
-            | TelemetryCallout::RssiLow
-            | TelemetryCallout::RssiCritical
-            | TelemetryCallout::LowBattery => None,
-        };
-        self.speak_number(value, unit);
+        self.speak_number(value, kind.unit());
+    }
+
+    /// Queue a telemetry label + 1-decimal value (`tenths`) + unit sequence (e.g., `RxBat` `126` -> `"12.6 volts"`).
+    pub fn announce_telemetry_fixed_1(&mut self, kind: TelemetryCallout, tenths: i32) {
+        self.push_item(QueuedClip::Label(kind));
+        self.speak_fixed_1(tenths, kind.unit());
     }
 
     /// Advance playback state machine by reading/decoding up to 4 sectors per tick.
@@ -435,8 +603,54 @@ impl AudioPlayer {
                         c
                     } else if let Some(fb) = kind.fallback_filename() {
                         let mut p3 = [0u8; 32];
-                        let fb_path = format_label_path(&mut p3, self.lang, false, fb);
-                        match vol.open_file(dev, fb_path) {
+                        let fb_sys = format_label_path(&mut p3, self.lang, true, fb);
+                        if let Ok(c) = vol.open_file(dev, fb_sys) {
+                            c
+                        } else {
+                            let mut p4 = [0u8; 32];
+                            let fb_path = format_label_path(&mut p4, self.lang, false, fb);
+                            match vol.open_file(dev, fb_path) {
+                                Ok(c) => c,
+                                Err(_) => return false,
+                            }
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            QueuedClip::Unit { unit, plural } => {
+                let name = unit.edgetx_filename(plural);
+                let mut p1 = [0u8; 32];
+                let sys_path = format_label_path(&mut p1, self.lang, true, name);
+                if let Ok(c) = vol.open_file(dev, sys_path) {
+                    c
+                } else {
+                    let mut p2 = [0u8; 32];
+                    let root_path = format_label_path(&mut p2, self.lang, false, name);
+                    if let Ok(c) = vol.open_file(dev, root_path) {
+                        c
+                    } else if !plural {
+                        // Defensive fallback if pack only ships plural form
+                        let alt = unit.edgetx_filename(true);
+                        let mut p3 = [0u8; 32];
+                        let alt_sys = format_label_path(&mut p3, self.lang, true, alt);
+                        if let Ok(c) = vol.open_file(dev, alt_sys) {
+                            c
+                        } else if let Some(id) = unit.legacy_system_id(plural) {
+                            let mut p4 = [0u8; 32];
+                            let leg = format_system_path(&mut p4, self.lang, true, id);
+                            match vol.open_file(dev, leg) {
+                                Ok(c) => c,
+                                Err(_) => return false,
+                            }
+                        } else {
+                            return false;
+                        }
+                    } else if let Some(id) = unit.legacy_system_id(plural) {
+                        let mut p3 = [0u8; 32];
+                        let leg = format_system_path(&mut p3, self.lang, true, id);
+                        match vol.open_file(dev, leg) {
                             Ok(c) => c,
                             Err(_) => return false,
                         }
@@ -580,13 +794,43 @@ pub fn speak_number(value: i32, unit: Option<VoiceUnit>) {
     }
 }
 
-/// Speak a telemetry callout (label + number + unit).
+/// Speak a 1-decimal fixed-point value (`tenths`, e.g., `126` -> `"12.6 volts"`).
+pub fn speak_fixed_1(tenths: i32, unit: Option<VoiceUnit>) {
+    if !has_audio_output() {
+        return;
+    }
+    unsafe {
+        PLAYER.speak_fixed_1(tenths, unit);
+    }
+}
+
+/// Speak a timer duration in seconds with hours/minutes/seconds units.
+pub fn speak_duration(total_secs: u32) {
+    if !has_audio_output() {
+        return;
+    }
+    unsafe {
+        PLAYER.speak_duration(total_secs);
+    }
+}
+
+/// Speak a telemetry callout (label + integer value + unit).
 pub fn announce_telemetry(kind: TelemetryCallout, value: i32) {
     if !has_audio_output() {
         return;
     }
     unsafe {
         PLAYER.announce_telemetry(kind, value);
+    }
+}
+
+/// Speak a telemetry callout with 1-decimal precision (`tenths`, e.g., RX voltage in `0.1V`).
+pub fn announce_telemetry_fixed_1(kind: TelemetryCallout, tenths: i32) {
+    if !has_audio_output() {
+        return;
+    }
+    unsafe {
+        PLAYER.announce_telemetry_fixed_1(kind, tenths);
     }
 }
 
@@ -621,7 +865,7 @@ impl CalloutScheduler {
         Self { last_callout_ms: 0 }
     }
 
-    /// Trigger periodic altitude/RSSI/LQ callouts when `interval_s > 0` and link is active.
+    /// Trigger periodic altitude/RSSI/LQ/RxBat callouts when `interval_s > 0` and link is active.
     #[allow(clippy::too_many_arguments)]
     pub fn maybe_announce(
         &mut self,
@@ -631,6 +875,7 @@ impl CalloutScheduler {
         altitude_m: Option<i16>,
         rssi_dbm: i8,
         lq_pct: u8,
+        rx_vbat_mv: u16,
         is_imperial: bool,
     ) {
         if interval_s == 0 || !link_active || !has_audio_output() {
@@ -653,6 +898,9 @@ impl CalloutScheduler {
             } else {
                 announce_telemetry(TelemetryCallout::Altitude, alt as i32);
             }
+        } else if rx_vbat_mv > 0 {
+            let tenths_v = ((rx_vbat_mv as i32) + 50) / 100;
+            announce_telemetry_fixed_1(TelemetryCallout::RxBat, tenths_v);
         } else if rssi_dbm < 0 {
             announce_telemetry(TelemetryCallout::Rssi, rssi_dbm as i32);
         } else if lq_pct > 0 {
@@ -718,11 +966,97 @@ mod tests {
     fn speak_number_decomposes_edgetx_ids() {
         let mut p = AudioPlayer::new();
         p.speak_number(235, Some(VoiceUnit::Meters));
-        // 235 -> 0101 (200), 0035 (35), 0123 (meters)
-        assert!(matches!(p.pop_item(), Some(QueuedClip::SystemId(101))));
-        assert!(matches!(p.pop_item(), Some(QueuedClip::SystemId(35))));
-        assert!(matches!(p.pop_item(), Some(QueuedClip::SystemId(123))));
+        // 235 -> 0101 (200), 0035 (35), Unit(Meters, plural=true -> meter1.wav)
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(101)));
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(35)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Meters,
+                plural: true
+            })
+        );
         assert!(p.pop_item().is_none());
+
+        // Singular unit for 1 meter -> meter0.wav
+        p.speak_number(1, Some(VoiceUnit::Meters));
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(1)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Meters,
+                plural: false
+            })
+        );
+        assert!(p.pop_item().is_none());
+    }
+
+    #[test]
+    fn speak_fixed_1_and_duration_with_edgetx_units() {
+        let mut p = AudioPlayer::new();
+        // 12.6 volts -> 0012, 0173 ("point six"), volt1.wav
+        p.speak_fixed_1(126, Some(VoiceUnit::Volts));
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(12)));
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(173)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Volts,
+                plural: true
+            })
+        );
+        assert!(p.pop_item().is_none());
+
+        // 600 seconds -> 10 minutes ("0010.wav", "minute1.wav")
+        p.speak_duration(600);
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(10)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Minutes,
+                plural: true
+            })
+        );
+        assert!(p.pop_item().is_none());
+
+        // 3665 seconds -> 1 hour, 1 minute, "and", 5 seconds
+        p.speak_duration(3665);
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(1)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Hours,
+                plural: false
+            })
+        );
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(1)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Minutes,
+                plural: false
+            })
+        );
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(110)));
+        assert_eq!(p.pop_item(), Some(QueuedClip::SystemId(5)));
+        assert_eq!(
+            p.pop_item(),
+            Some(QueuedClip::Unit {
+                unit: VoiceUnit::Seconds,
+                plural: true
+            })
+        );
+        assert!(p.pop_item().is_none());
+
+        // Verify exact EdgeTX 2.x named unit filenames
+        assert_eq!(VoiceUnit::Minutes.edgetx_filename(false), "minute0.wav");
+        assert_eq!(VoiceUnit::Minutes.edgetx_filename(true), "minute1.wav");
+        assert_eq!(VoiceUnit::Meters.edgetx_filename(true), "meter1.wav");
+        assert_eq!(VoiceUnit::Feet.edgetx_filename(true), "foot1.wav");
+        assert_eq!(VoiceUnit::Volts.edgetx_filename(true), "volt1.wav");
+        assert_eq!(VoiceUnit::Seconds.edgetx_filename(true), "second1.wav");
+        assert_eq!(VoiceUnit::Percent.edgetx_filename(true), "percent1.wav");
+        assert_eq!(VoiceUnit::Decibels.edgetx_filename(true), "db1.wav");
     }
 
     #[test]

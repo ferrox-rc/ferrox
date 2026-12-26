@@ -72,6 +72,8 @@ impl BoardProfile for I6sSpec {
         RadioSetupItem::ThrottleTrim,
         RadioSetupItem::Beeper,
         RadioSetupItem::BeepVolume,
+        RadioSetupItem::VarioVolume,
+        RadioSetupItem::MasterVolPot,
         RadioSetupItem::ToneStyle,
         RadioSetupItem::BacklightTimeout,
         RadioSetupItem::BacklightBrightness,
