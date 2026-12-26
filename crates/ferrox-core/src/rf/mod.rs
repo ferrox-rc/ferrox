@@ -4,6 +4,8 @@
 //! via TIM16 (3.85 ms framing) and EXTI2 (A7105 GIO2 WTR signal).
 
 pub mod a7105;
+#[cfg(any(feature = "rf-afhds2a", test))]
+pub mod afhds;
 pub mod afhds2a;
 pub mod cc2500;
 pub mod mpm;
@@ -20,6 +22,15 @@ struct RfDriverCell(UnsafeCell<Option<Afhds2a>>);
 unsafe impl Sync for RfDriverCell {}
 
 static RF_DRIVER: RfDriverCell = RfDriverCell(UnsafeCell::new(None));
+
+#[cfg(any(feature = "rf-afhds2a", test))]
+struct AfhdsV1Cell(UnsafeCell<Option<afhds::Afhds>>);
+#[cfg(any(feature = "rf-afhds2a", test))]
+unsafe impl Sync for AfhdsV1Cell {}
+
+#[cfg(any(feature = "rf-afhds2a", test))]
+static AFHDS_V1_DRIVER: AfhdsV1Cell = AfhdsV1Cell(UnsafeCell::new(None));
+static ACTIVE_AFHDS_V1: AtomicBool = AtomicBool::new(false);
 
 /// Sound, lock-free Single-Producer Single-Consumer (SPSC) Triple Buffer.
 ///
@@ -167,12 +178,40 @@ pub fn init(tx_id: u32) -> bool {
 
     unsafe {
         *RF_DRIVER.0.get() = Some(Afhds2a::new(tx_id));
+        #[cfg(any(feature = "rf-afhds2a", test))]
+        {
+            *AFHDS_V1_DRIVER.0.get() = Some(afhds::Afhds::new(tx_id));
+        }
     }
+    ACTIVE_AFHDS_V1.store(false, Ordering::Release);
 
     // Start 3.85 ms (260 Hz) periodic packet framing timer
     spi::init_tim16(3850);
 
     reset_ok
+}
+
+/// Dynamically switch the internal A7105 between AFHDS 2A (`false`) and legacy AFHDS v1 (`true`).
+pub fn set_protocol_v1(enable_v1: bool) {
+    #[cfg(any(feature = "rf-afhds2a", test))]
+    {
+        if ACTIVE_AFHDS_V1.load(Ordering::Acquire) == enable_v1 {
+            return;
+        }
+        critical_section(|| {
+            spi::disable_gio2_irq();
+            a7105::strobe(a7105::STROBE_STANDBY);
+            a7105::init_for_mode(enable_v1);
+            ACTIVE_AFHDS_V1.store(enable_v1, Ordering::Release);
+            spi::init_tim16(if enable_v1 {
+                afhds::PACKET_PERIOD_US
+            } else {
+                3850
+            });
+        });
+    }
+    #[cfg(not(any(feature = "rf-afhds2a", test)))]
+    let _ = enable_v1;
 }
 
 /// Get the last read byte from A7105 register 0x10 during reset.
@@ -208,9 +247,16 @@ pub fn set_silenced(silenced: bool) {
     }
 }
 
-/// Set active AFHDS 2A RF power level (0: HIGH [100mW], 1: MID [10mW], 2: LOW [1mW], 3: TEST [100uW]).
+/// Set active AFHDS 2A / AFHDS v1 RF power level (0: HIGH [100mW], 1: MID [10mW], 2: LOW [1mW], 3: TEST [100uW]).
 pub fn set_rf_power(power_idx: u8) {
     with_driver_mut(|d| d.set_rf_power(power_idx));
+    #[cfg(any(feature = "rf-afhds2a", test))]
+    critical_section(|| {
+        let v1 = unsafe { &mut *AFHDS_V1_DRIVER.0.get() };
+        if let Some(ref mut d) = v1 {
+            d.set_rf_power(power_idx);
+        }
+    });
 }
 
 /// Check if RF transmission is silenced.
@@ -250,6 +296,16 @@ fn with_driver_mut<T, F: FnOnce(&mut afhds2a::Afhds2a) -> T>(f: F) -> Option<T> 
 
 /// Enter or exit binding mode.
 pub fn set_bind_mode(enable: bool) {
+    #[cfg(any(feature = "rf-afhds2a", test))]
+    if ACTIVE_AFHDS_V1.load(Ordering::Acquire) {
+        critical_section(|| {
+            let v1 = unsafe { &mut *AFHDS_V1_DRIVER.0.get() };
+            if let Some(ref mut d) = v1 {
+                d.set_bind_mode(enable);
+            }
+        });
+        return;
+    }
     with_driver_mut(|d| d.set_bind_mode(enable));
 }
 
@@ -277,11 +333,21 @@ pub fn set_failsafe_config(mode: u8, channels: &[u16; crate::storage::NUM_FAILSA
 
 /// Query whether binding has completed.
 pub fn is_bound() -> bool {
+    if ACTIVE_AFHDS_V1.load(Ordering::Acquire) {
+        return !is_binding();
+    }
     with_driver(|d| d.bind_done || (d.rx_id != 0 && d.rx_id != 0xFFFF_FFFF)).unwrap_or(false)
 }
 
 /// Query whether the radio is currently in binding mode.
 pub fn is_binding() -> bool {
+    #[cfg(any(feature = "rf-afhds2a", test))]
+    if ACTIVE_AFHDS_V1.load(Ordering::Acquire) {
+        return critical_section(|| {
+            let v1 = unsafe { &*AFHDS_V1_DRIVER.0.get() };
+            v1.as_ref().is_some_and(|d| d.is_binding())
+        });
+    }
     with_driver(|d| d.mode == afhds2a::RadioMode::Binding).unwrap_or(false)
 }
 
@@ -351,9 +417,18 @@ pub fn on_timer_tick() {
     }
 
     critical_section(|| {
+        let chs = CHANNEL_BUFFER.read();
+        #[cfg(any(feature = "rf-afhds2a", test))]
+        if ACTIVE_AFHDS_V1.load(Ordering::Acquire) {
+            let v1 = unsafe { &mut *AFHDS_V1_DRIVER.0.get() };
+            if let Some(ref mut d) = v1 {
+                d.set_channels(&chs);
+                d.on_timer_tick();
+            }
+            return;
+        }
         let driver = unsafe { &mut *RF_DRIVER.0.get() };
         if let Some(ref mut d) = driver {
-            let chs = CHANNEL_BUFFER.read();
             d.set_channels(&chs);
             d.on_timer_tick();
         }
@@ -363,6 +438,9 @@ pub fn on_timer_tick() {
 /// Transceiver GIO2 event handler: Triggers when A7105 GIO2 transitions LOW
 /// (indicating TX packet finished or RX packet received).
 pub fn on_gio2_event() {
+    if ACTIVE_AFHDS_V1.load(Ordering::Acquire) {
+        return;
+    }
     critical_section(|| {
         let driver = unsafe { &mut *RF_DRIVER.0.get() };
         if let Some(ref mut d) = driver {

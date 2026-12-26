@@ -38,13 +38,17 @@ pub(crate) const fn is_rf_active(sim_mode: bool, passthrough: bool, ppm_out_acti
     !sim_mode && !passthrough && !ppm_out_active
 }
 
-/// Returns `true` when the internal A7105 AFHDS 2A transceiver should be held in deep sleep.
+/// Returns `true` when the internal A7105 transceiver (AFHDS 2A / AFHDS v1) should be held in deep sleep.
 #[inline(always)]
 pub(crate) const fn should_silence_afhds2a(
     proto: crate::board::RfProtocol,
     rf_active: bool,
 ) -> bool {
-    !rf_active || !matches!(proto, crate::board::RfProtocol::Afhds2a)
+    !rf_active
+        || !matches!(
+            proto,
+            crate::board::RfProtocol::Afhds2a | crate::board::RfProtocol::Afhds
+        )
 }
 
 /// High-rate flight pipeline state and outputs.
@@ -277,7 +281,11 @@ impl FlightPipeline {
                     active_model.crsf_baud,
                 )
             };
-            let serial_active = rf_active && proto != crate::board::RfProtocol::Afhds2a;
+            let serial_active = rf_active
+                && !matches!(
+                    proto,
+                    crate::board::RfProtocol::Afhds2a | crate::board::RfProtocol::Afhds
+                );
             crate::uart::configure_route(serial_active, serial_route);
         }
 
@@ -372,8 +380,19 @@ impl FlightPipeline {
                 #[cfg(not(any(feature = "rf-cc2500", feature = "rf-mpm")))]
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {}
                 crate::board::RfProtocol::Afhds2a => {
+                    rf::set_protocol_v1(false);
                     let fs_chs = active_model.effective_failsafe_channels();
                     rf::set_failsafe_config(active_model.failsafe_mode, &fs_chs);
+                    let eff_pwr = if active_model.mpm_range_check() {
+                        3 // TEST (100 uW) during Range Test
+                    } else {
+                        active_model.rf_power
+                    };
+                    rf::set_rf_power(eff_pwr);
+                    rf::set_channels(&rf_chs);
+                }
+                crate::board::RfProtocol::Afhds => {
+                    rf::set_protocol_v1(true);
                     let eff_pwr = if active_model.mpm_range_check() {
                         3 // TEST (100 uW) during Range Test
                     } else {
@@ -400,6 +419,7 @@ impl FlightPipeline {
                 crate::board::RfProtocol::Cc2500 | crate::board::RfProtocol::Mpm => {
                     TelemetryData::from_mpm(&rf::mpm::get_telemetry())
                 }
+                crate::board::RfProtocol::Afhds => TelemetryData::new(),
                 _ => rf::get_telemetry_local(&mut self.telem_reading_idx),
             }
         };

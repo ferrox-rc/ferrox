@@ -225,7 +225,7 @@ pub const fn resolve_serial_route(
             tx_inverted: external_bay,
         },
         RfProtocol::Dsm => resolve_dsm_route(external_bay, false),
-        RfProtocol::Crsf | RfProtocol::Afhds2a => {
+        RfProtocol::Crsf | RfProtocol::Afhds2a | RfProtocol::Afhds => {
             let clamped = clamp_crsf_baud_idx(crsf_baud_idx, external_bay, crsf_half_duplex);
             SerialRouteConfig {
                 external_bay,
