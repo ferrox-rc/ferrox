@@ -138,6 +138,13 @@ pub trait StorageBus {
     fn read_raw_sector(&mut self, _lba: u32, _buf: &mut [u8; 512]) -> Result<(), ()> {
         Err(())
     }
+
+    /// Write a raw 512-byte sector at `lba` to the SD card, if present.
+    /// Implementations must guard against overwriting MBR (LBA 0) or raw EEPROM regions.
+    #[allow(clippy::result_unit_err)]
+    fn write_raw_sector(&mut self, _lba: u32, _buf: &[u8; 512]) -> Result<(), ()> {
+        Err(())
+    }
 }
 
 /// Dummy no-op storage bus for tests and simulated environments.

@@ -45,6 +45,17 @@ pub fn read_raw_sd_sector(lba: u32, buf: &mut [u8; 512]) -> Result<(), ()> {
     }
 }
 
+/// Write a raw 512-byte sector at `lba` to the SD card, if present.
+#[allow(clippy::result_unit_err)]
+pub fn write_raw_sd_sector(lba: u32, buf: &[u8; 512]) -> Result<(), ()> {
+    unsafe {
+        match STORAGE_BUS {
+            Some(ref mut bus) => bus.write_raw_sector(lba, buf),
+            None => Err(()),
+        }
+    }
+}
+
 /// Execute a closure with mutable access to the registered `StorageBus`, if present.
 pub fn with_storage_bus<R>(f: impl FnOnce(&mut dyn StorageBus) -> R) -> Option<R> {
     unsafe { STORAGE_BUS.as_mut().map(|bus| f(*bus)) }
@@ -1808,7 +1819,12 @@ impl RadioStorage {
             self.radio.trainer_config &= !0x04;
         }
 
-        let m = &mut self.active_model;
+        let active_idx = self.radio.active_model as usize;
+        Self::sanitize_model(&mut self.active_model, active_idx);
+    }
+
+    /// Sanitize an arbitrary `ModelConfig` for the active board and target slot index.
+    pub fn sanitize_model(m: &mut ModelConfig, slot_idx: usize) {
         for slot in m.telem_slots.iter_mut() {
             if *slot > 28 {
                 *slot = 22; // OFF
@@ -1968,7 +1984,7 @@ impl RadioStorage {
         }
         m.set_mpm_range_check(false);
         if m.name[0] == 0 || m.name[0] == 0xFF {
-            let num = self.radio.active_model + 1;
+            let num = (slot_idx.min(NUM_MODELS - 1) as u8) + 1;
             let digit1 = b'0' + (num / 10);
             let digit2 = b'0' + (num % 10);
             m.name = [

@@ -119,6 +119,8 @@ enum SetupItem {
     Vario,
     #[cfg(any(feature = "sd-logging", test))]
     SdLog,
+    #[cfg(any(feature = "sd-logging", test))]
+    SdBackup,
     #[cfg(any(feature = "soaring", test))]
     Soaring,
         LogicalSwitches,
@@ -136,6 +138,8 @@ const SETUP_ITEMS: &[SetupItem] = &[
     SetupItem::Vario,
     #[cfg(any(feature = "sd-logging", test))]
     SetupItem::SdLog,
+    #[cfg(any(feature = "sd-logging", test))]
+    SetupItem::SdBackup,
     #[cfg(any(feature = "soaring", test))]
     SetupItem::Soaring,
         SetupItem::LogicalSwitches,
@@ -266,6 +270,10 @@ fn render_setup_row(
             let log_str = switch_mode_label(storage.active_model.sd_log_mode, "ARMED");
             widgets::draw_list_row(lcd, slot, inverted, "SD Log:", Some(log_str), 52);
         }
+        #[cfg(any(feature = "sd-logging", test))]
+        SetupItem::SdBackup => {
+            widgets::draw_list_row(lcd, slot, inverted, "SD Backup: [EXP/IMP]", None, 0);
+        }
         #[cfg(any(feature = "soaring", test))]
         SetupItem::Soaring => {
             widgets::draw_list_row(
@@ -371,6 +379,17 @@ pub fn update_setup(
                 #[cfg(any(feature = "sd-logging", test))]
                 SetupItem::SdLog => {
                     ctrl.editing = true;
+                    buzzer.click();
+                }
+                #[cfg(any(feature = "sd-logging", test))]
+                SetupItem::SdBackup => {
+                    ctrl.state = MenuState::ModelSdBackup;
+                    ctrl.selected_item = 0;
+                    ctrl.scroll_offset = 0;
+                    ctrl.sub_idx = 0;
+                    ctrl.page_idx = 0;
+                    ctrl.editing = false;
+                    sd_backup_ui::reset_status();
                     buzzer.click();
                 }
                 #[cfg(any(feature = "soaring", test))]
@@ -987,4 +1006,242 @@ pub fn update_timer_setup(
     } else {
         widgets::draw_footer(lcd, "[OK] Edit/Cycle    [ESC] Back");
     }
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+mod sd_backup_ui {
+    use super::*;
+    use crate::backup;
+    use crate::fat::ListedFile;
+
+    const MAX_FILES: usize = 16;
+    static mut SD_FILES: [ListedFile; MAX_FILES] = [ListedFile::EMPTY; MAX_FILES];
+    static mut SD_FILE_COUNT: usize = 0;
+    static mut STATUS_BUF: [u8; 24] = [0u8; 24];
+    static mut STATUS_LEN: usize = 0;
+
+    pub fn reset_status() {
+        unsafe {
+            STATUS_LEN = 0;
+            SD_FILE_COUNT = 0;
+        }
+    }
+
+    fn set_status(msg: &str) {
+        unsafe {
+            let bytes = msg.as_bytes();
+            let n = bytes.len().min(STATUS_BUF.len());
+            STATUS_BUF[..n].copy_from_slice(&bytes[..n]);
+            STATUS_LEN = n;
+        }
+    }
+
+    fn set_err_status(err: backup::BackupError) {
+        let mut buf = [b' '; 24];
+        buf[0..4].copy_from_slice(b"ERR:");
+        let e = err.as_str().as_bytes();
+        let n = e.len().min(19);
+        buf[5..5 + n].copy_from_slice(&e[..n]);
+        unsafe {
+            STATUS_BUF[..5 + n].copy_from_slice(&buf[..5 + n]);
+            STATUS_LEN = 5 + n;
+        }
+    }
+
+    fn status_str() -> &'static str {
+        unsafe {
+            if STATUS_LEN == 0 {
+                ""
+            } else {
+                core::str::from_utf8(&STATUS_BUF[..STATUS_LEN]).unwrap_or("")
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub fn update(
+        ctrl: &mut MenuController,
+        lcd: &mut St7567,
+        keys: &NavKeys,
+        storage: &mut RadioStorage,
+        buzzer: &mut Buzzer,
+    ) {
+        let active_idx = (storage.radio.active_model as usize).min(NUM_MODELS - 1);
+
+        if ctrl.editing {
+            // File picker for /MODELS/*.FXM
+            let count = unsafe { SD_FILE_COUNT };
+            if keys.cancel || count == 0 {
+                ctrl.editing = false;
+                buzzer.click();
+                return;
+            }
+            widgets::navigate_4slot_list(
+                &mut ctrl.sub_idx,
+                &mut ctrl.page_idx,
+                count,
+                keys.up,
+                keys.down,
+                buzzer,
+            );
+            if keys.ok {
+                let file = unsafe { SD_FILES[ctrl.sub_idx.min(count - 1)] };
+                match backup::import_model_from_sd_entry(active_idx, file.entry) {
+                    Ok(_) => {
+                        set_status("MODEL IMPORTED OK");
+                        buzzer.play_tone_pattern(2400, 60, 40, 2);
+                    }
+                    Err(e) => {
+                        set_err_status(e);
+                        buzzer.play_tone(600, 120);
+                    }
+                }
+                ctrl.editing = false;
+                ctrl.waiting_release = true;
+            }
+
+            let mut hdr = *b"IMPORT SD -> M00";
+            write_dec2((active_idx + 1) as u8, &mut hdr[14..16]);
+            widgets::draw_header(lcd, ascii_as_str(&hdr));
+
+            for slot in 0..4 {
+                let idx = ctrl.page_idx + slot;
+                if idx >= count {
+                    break;
+                }
+                let name = unsafe { SD_FILES[idx].name_str() };
+                widgets::draw_list_row(lcd, slot, idx == ctrl.sub_idx, name, None, 0);
+            }
+            widgets::draw_footer(lcd, "[OK] Import   [ESC] Back");
+            return;
+        }
+
+        const FIELD_COUNT: usize = 4;
+        if keys.cancel {
+            ctrl.state = MenuState::ModelSetup;
+            ctrl.selected_item = 9;
+            ctrl.scroll_offset = 6;
+            buzzer.click();
+            return;
+        }
+
+        if keys.up || keys.down {
+            reset_status();
+        }
+        widgets::navigate_4slot_list(
+            &mut ctrl.selected_item,
+            &mut ctrl.scroll_offset,
+            FIELD_COUNT,
+            keys.up,
+            keys.down,
+            buzzer,
+        );
+
+        if keys.ok {
+            match ctrl.selected_item {
+                0 => {
+                    // Export active model -> /MODELS/Mxx.FXM
+                    storage::save_active_model(storage);
+                    match backup::export_model_to_sd(active_idx) {
+                        Ok(_) => {
+                            let fname = backup::format_model_filename(active_idx);
+                            let mut msg = *b"SAVED M00.FXM";
+                            msg[6..13].copy_from_slice(&fname);
+                            set_status(ascii_as_str(&msg));
+                            buzzer.play_tone_pattern(2400, 60, 40, 2);
+                        }
+                        Err(e) => {
+                            set_err_status(e);
+                            buzzer.play_tone(600, 120);
+                        }
+                    }
+                }
+                1 => {
+                    // Scan /MODELS/*.FXM and open file picker
+                    let res = unsafe { backup::list_sd_model_files(&mut SD_FILES) };
+                    match res {
+                        Ok(0) => {
+                            set_status("NO .FXM IN /MODELS");
+                            buzzer.play_tone(600, 100);
+                        }
+                        Ok(n) => {
+                            unsafe {
+                                SD_FILE_COUNT = n;
+                            }
+                            ctrl.sub_idx = 0;
+                            ctrl.page_idx = 0;
+                            ctrl.editing = true;
+                            buzzer.click();
+                        }
+                        Err(e) => {
+                            set_err_status(e);
+                            buzzer.play_tone(600, 120);
+                        }
+                    }
+                }
+                2 => {
+                    // Export RadioConfig -> /MODELS/RADIO.FXR
+                    match backup::export_radio_to_sd() {
+                        Ok(_) => {
+                            set_status("SAVED RADIO.FXR");
+                            buzzer.play_tone_pattern(2400, 60, 40, 2);
+                        }
+                        Err(e) => {
+                            set_err_status(e);
+                            buzzer.play_tone(600, 120);
+                        }
+                    }
+                }
+                3 => {
+                    // Import RadioConfig <- /MODELS/RADIO.FXR (preserving local calibration)
+                    match backup::import_radio_from_sd(true) {
+                        Ok(_) => {
+                            set_status("RADIO RESTORED OK");
+                            buzzer.play_tone_pattern(2400, 60, 40, 2);
+                        }
+                        Err(e) => {
+                            set_err_status(e);
+                            buzzer.play_tone(600, 120);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            ctrl.waiting_release = true;
+        }
+
+        widgets::draw_header(lcd, "SD MODEL BACKUP");
+        const LABELS: [&str; 4] = [
+            "Export Model -> SD",
+            "Import Model <- SD",
+            "Export Radio -> SD",
+            "Import Radio <- SD",
+        ];
+        for slot in 0..4 {
+            let idx = ctrl.scroll_offset + slot;
+            if idx >= FIELD_COUNT {
+                break;
+            }
+            widgets::draw_list_row(lcd, slot, idx == ctrl.selected_item, LABELS[idx], None, 0);
+        }
+
+        let st = status_str();
+        if !st.is_empty() {
+            widgets::draw_footer(lcd, st);
+        } else {
+            widgets::draw_footer(lcd, "[OK] Run      [ESC] Back");
+        }
+    }
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+#[inline(never)]
+pub fn update_sd_backup(
+    ctrl: &mut MenuController,
+    lcd: &mut St7567,
+    keys: &NavKeys,
+    storage: &mut RadioStorage,
+    buzzer: &mut Buzzer,
+) {
+    sd_backup_ui::update(ctrl, lcd, keys, storage, buzzer);
 }

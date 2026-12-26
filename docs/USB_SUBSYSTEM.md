@@ -15,7 +15,7 @@ Ferrox implements its USB 2.0 Full-Speed (12 Mbps) device stack directly against
 
 ### Interrupt Priority and Flow Control
 - USB interrupts run at lower NVIC priority (`0xC0`) than RF timing (`TIM16`, `EXTI2`) and RF UART RX interrupts so host traffic never stalls RF output.
-- Bulk `EP2 OUT` holds hardware `NAK` whenever the passthrough RX ring has fewer than 64 free bytes and re-arms once drained, preventing dropped bytes during module flashing.
+- Bulk `EP2 OUT` holds hardware `NAK` whenever the CLI or passthrough RX ring has fewer than 64 free bytes and re-arms once drained, preventing dropped bytes during model backup imports and module flashing.
 
 ---
 
@@ -68,6 +68,11 @@ Connect at `115200 8N1` (no flow control). The port starts silent; press `Enter`
 | `storage` | Print EEPROM bus detection, I2C address, and read/write diagnostics |
 | `telem` | Print one JSON telemetry frame (`vbat`, `rssi`, `rx_v`, packet counters, CRSF block if active, `ch`) |
 | `stream` | Stream JSON Lines (`ndjson`) telemetry at 10 Hz (press any key to stop) |
+| `models` | List all 20 model slots (`M01..M20`) with names, active marker `[*]`, or `<empty>` |
+| `model export <1-20>` | Stream slot as portable CRC-16 validated `FXM3` hex lines (`BEGIN FXM3 ... D <hex> ... END`) |
+| `model import <1-20>` | Receive `FXM3` hex lines (up to `END`, or `CANCEL` / Ctrl-C to abort), verify CRC-16, adapt protocol/bounds for target board, and save (blocked while armed) |
+| `radio export` | Stream `RadioConfig` as portable `FXR3` hex lines (`BEGIN FXR3 00 168 <crc> ... END`) |
+| `radio import [raw]` | Restore `FXR3` radio settings (preserves local stick/pot calibration and USB mode by default; pass `raw` for exact same-radio calibration restore) |
 | `dfu` | Reboot into the MCU factory System ROM DFU bootloader |
 | `reboot` | Trigger a clean software reset |
 

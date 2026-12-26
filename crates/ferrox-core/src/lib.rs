@@ -40,6 +40,7 @@ pub use board::{ActiveBoard, BoardProfile};
 pub mod adc;
 #[cfg(any(feature = "voice-audio", test))]
 pub mod audio;
+pub mod backup;
 pub mod boot;
 pub mod buzzer;
 pub mod calib;

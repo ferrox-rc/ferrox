@@ -45,6 +45,8 @@ pub enum MenuState {
     TelemSetup,
     VarioSetup,
     TimerSetup,
+    #[cfg(any(feature = "sd-logging", test))]
+    ModelSdBackup,
     SoaringSetup,
     RxSetup,
     FailsafeSetup,
@@ -534,6 +536,10 @@ impl MenuController {
             }
             MenuState::TimerSetup => {
                 screens::model::update_timer_setup(self, lcd, &nav_keys, storage, buzzer);
+            }
+            #[cfg(any(feature = "sd-logging", test))]
+            MenuState::ModelSdBackup => {
+                screens::model::update_sd_backup(self, lcd, &nav_keys, storage, buzzer);
             }
             MenuState::SoaringSetup => {
                 #[cfg(any(feature = "soaring", test))]

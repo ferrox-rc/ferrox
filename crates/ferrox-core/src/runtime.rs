@@ -457,6 +457,7 @@ impl FlightPipeline {
         let is_binding = rf_active && !is_crsf && rf::is_binding();
 
         // 8. Poll USB subsystem (Joystick HID @ 100Hz, Serial CLI / Telemetry)
+        crate::backup::set_armed(is_armed);
         if !passthrough {
             usb::poll(now, &rf_chs, &state.switches, &telem, state.battery_mv);
         }
@@ -1749,6 +1750,32 @@ pub fn run(ctx: crate::hal::PlatformContext, on_stable_runtime: Option<fn()>) ->
         // Service deferred USB reconfiguration outside deep UI call stacks
         if let Some(mode) = usb::take_pending_init() {
             usb::init(mode);
+        }
+
+        // Sync runtime trims/RF/hardware state after an active-slot or radio backup import
+        if crate::backup::take_radio_reloaded() {
+            input::apply_calibration(&storage.radio);
+            buzzer.enabled = storage.radio.audio_enabled != 0;
+            buzzer.tone_style = crate::buzzer::ToneStyle::from_u8(storage.radio.tone_style);
+            buzzer.set_volume(storage.radio.beep_volume_pct());
+            lcd.set_backlight_level(storage.radio.backlight_brightness * 10);
+            lcd.set_contrast(storage.radio.lcd_contrast);
+        }
+        if crate::backup::take_active_model_reloaded() {
+            let active = storage.active_model();
+            trims.throttle_enabled = active.trim_mode != 0;
+            trims.values.roll = active.trims[0];
+            trims.values.pitch = active.trims[1];
+            trims.values.throttle = active.trims[2];
+            trims.values.yaw = active.trims[3];
+            rf::set_one_way(active.afhds2a_one_way != 0);
+            rf::set_rx_id(active.rx_id);
+            rf::set_rf_power(active.rf_power);
+            rf::set_rx_settings(
+                active.servo_rate_hz,
+                active.rx_out_mode,
+                active.rx_serial_proto,
+            );
         }
 
         let now = time::millis();

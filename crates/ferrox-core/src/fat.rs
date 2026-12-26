@@ -16,12 +16,21 @@ pub enum FatError {
     NotADirectory,
     IsADirectory,
     CorruptFat,
+    NoSpace,
+    InvalidName,
 }
 
 /// Block device abstraction for 512-byte sector reads.
 pub trait BlockDevice {
     #[allow(clippy::result_unit_err)]
     fn read_sector(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), ()>;
+}
+
+/// Block device extension for 512-byte sector writes (microSD model/radio backups).
+#[cfg(any(feature = "sd-logging", test))]
+pub trait BlockDeviceWrite: BlockDevice {
+    #[allow(clippy::result_unit_err)]
+    fn write_sector(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), ()>;
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -127,6 +136,8 @@ impl FileCursor {
 pub struct FatVolume {
     pub fat_type: FatType,
     pub sectors_per_cluster: u8,
+    num_fats: u8,
+    fat_size: u32,
     fat_start_lba: u32,
     root_dir_lba: u32,
     root_dir_sectors: u32,
@@ -214,6 +225,8 @@ impl FatVolume {
         Ok(Self {
             fat_type,
             sectors_per_cluster,
+            num_fats: num_fats as u8,
+            fat_size,
             fat_start_lba,
             root_dir_lba,
             root_dir_sectors,
@@ -461,6 +474,421 @@ impl FatVolume {
         }
         Ok(count)
     }
+
+    /// Read an entire file whose exact byte length equals `dst.len()`.
+    #[cfg(any(feature = "sd-logging", test))]
+    pub fn read_file_exact<D: BlockDevice>(
+        &mut self,
+        dev: &mut D,
+        entry: DirEntry,
+        dst: &mut [u8],
+    ) -> Result<(), FatError> {
+        if entry.is_dir {
+            return Err(FatError::IsADirectory);
+        }
+        if entry.size as usize != dst.len() {
+            return Err(FatError::NotFound);
+        }
+        let mut cursor = FileCursor::new(entry);
+        let mut sec = [0u8; 512];
+        let mut off = 0usize;
+        while off < dst.len() {
+            let n = cursor.read_next_sector(self, dev, &mut sec)?;
+            if n == 0 {
+                return Err(FatError::CorruptFat);
+            }
+            let take = n.min(dst.len() - off);
+            dst[off..off + take].copy_from_slice(&sec[..take]);
+            off += take;
+        }
+        Ok(())
+    }
+
+    /// Update a FAT16/FAT32 cluster entry across all FAT copies.
+    #[cfg(any(feature = "sd-logging", test))]
+    fn set_fat_entry<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        cluster: u32,
+        value: u32,
+    ) -> Result<(), FatError> {
+        if cluster < 2 || cluster >= self.total_clusters + 2 {
+            return Err(FatError::CorruptFat);
+        }
+        let (rel_sec, idx) = match self.fat_type {
+            FatType::Fat16 => ((cluster * 2) / 512, ((cluster * 2) % 512) as usize),
+            FatType::Fat32 => ((cluster * 4) / 512, ((cluster * 4) % 512) as usize),
+        };
+        let fat0_lba = self.fat_start_lba + rel_sec;
+        let _ = self.read_fat_sector(dev, fat0_lba)?;
+        match self.fat_type {
+            FatType::Fat16 => {
+                let bytes = (value as u16).to_le_bytes();
+                self.fat_cache[idx] = bytes[0];
+                self.fat_cache[idx + 1] = bytes[1];
+            }
+            FatType::Fat32 => {
+                // Preserve top 4 reserved bits per FAT32 specification
+                let prev = u32::from_le_bytes([
+                    self.fat_cache[idx],
+                    self.fat_cache[idx + 1],
+                    self.fat_cache[idx + 2],
+                    self.fat_cache[idx + 3],
+                ]);
+                let merged = (prev & 0xF000_0000) | (value & 0x0FFF_FFFF);
+                let bytes = merged.to_le_bytes();
+                self.fat_cache[idx..idx + 4].copy_from_slice(&bytes);
+            }
+        }
+        for copy in 0..self.num_fats as u32 {
+            let lba = self.fat_start_lba + copy * self.fat_size + rel_sec;
+            dev.write_sector(lba, &self.fat_cache)
+                .map_err(|()| FatError::Io)?;
+        }
+        Ok(())
+    }
+
+    /// Allocate one free cluster, mark it EOC in all FAT copies, and return its cluster number.
+    #[cfg(any(feature = "sd-logging", test))]
+    fn alloc_cluster<D: BlockDeviceWrite>(&mut self, dev: &mut D) -> Result<u32, FatError> {
+        let fat_type = self.fat_type;
+        let max_cluster = self.total_clusters + 2;
+        let entries_per_sec: u32 = match fat_type {
+            FatType::Fat16 => 256,
+            FatType::Fat32 => 128,
+        };
+        let eoc = match fat_type {
+            FatType::Fat16 => 0xFFFF,
+            FatType::Fat32 => 0x0FFF_FFFF,
+        };
+        for rel_sec in 0..self.fat_size {
+            let lba = self.fat_start_lba + rel_sec;
+            let base_cl = rel_sec * entries_per_sec;
+            if base_cl >= max_cluster {
+                break;
+            }
+            let sec = self.read_fat_sector(dev, lba)?;
+            for i in 0..entries_per_sec {
+                let cl = base_cl + i;
+                if cl < 2 {
+                    continue;
+                }
+                if cl >= max_cluster {
+                    return Err(FatError::NoSpace);
+                }
+                let val = match fat_type {
+                    FatType::Fat16 => {
+                        let off = (i * 2) as usize;
+                        u16::from_le_bytes([sec[off], sec[off + 1]]) as u32
+                    }
+                    FatType::Fat32 => {
+                        let off = (i * 4) as usize;
+                        u32::from_le_bytes([sec[off], sec[off + 1], sec[off + 2], sec[off + 3]])
+                            & 0x0FFF_FFFF
+                    }
+                };
+                if val == 0 {
+                    self.set_fat_entry(dev, cl, eoc)?;
+                    return Ok(cl);
+                }
+            }
+        }
+        Err(FatError::NoSpace)
+    }
+
+    /// Free all clusters in an existing FAT chain starting at `start_cluster`.
+    #[cfg(any(feature = "sd-logging", test))]
+    fn free_chain<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        start_cluster: u32,
+    ) -> Result<(), FatError> {
+        let mut cl = start_cluster;
+        let mut guard = 0u32;
+        while cl >= 2 && cl < self.total_clusters + 2 && guard < 4096 {
+            guard += 1;
+            let next = self.next_cluster(dev, cl)?;
+            self.set_fat_entry(dev, cl, 0)?;
+            match next {
+                Some(n) => cl = n,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero every sector in `cluster`.
+    #[cfg(any(feature = "sd-logging", test))]
+    fn zero_cluster<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        cluster: u32,
+    ) -> Result<(), FatError> {
+        let zero = [0u8; 512];
+        let base_lba = self.cluster_to_lba(cluster);
+        for s in 0..self.sectors_per_cluster as u32 {
+            dev.write_sector(base_lba + s, &zero)
+                .map_err(|()| FatError::Io)?;
+        }
+        Ok(())
+    }
+
+    /// Ensure an 8.3 subdirectory (e.g. `"MODELS"`) exists directly under root, creating it if absent.
+    #[cfg(any(feature = "sd-logging", test))]
+    pub fn ensure_root_dir<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        dir_name: &str,
+    ) -> Result<DirEntry, FatError> {
+        let sfn = encode_short_name(dir_name)?;
+        let is_fat16_root = self.fat_type == FatType::Fat16;
+        match self.find_in_dir(dev, self.root_cluster, is_fat16_root, dir_name) {
+            Ok(ent) => {
+                if ent.is_dir {
+                    return Ok(ent);
+                }
+                return Err(FatError::NotADirectory);
+            }
+            Err(FatError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+
+        let new_cl = self.alloc_cluster(dev)?;
+        self.zero_cluster(dev, new_cl)?;
+
+        // Write "." and ".." entries in the new directory's first sector
+        let mut dir_sec = [0u8; 512];
+        write_dir_entry_bytes(&mut dir_sec[0..32], *b".          ", 0x10, new_cl, 0);
+        write_dir_entry_bytes(&mut dir_sec[32..64], *b"..         ", 0x10, 0, 0);
+        dev.write_sector(self.cluster_to_lba(new_cl), &dir_sec)
+            .map_err(|()| FatError::Io)?;
+
+        // Insert directory entry into root directory
+        let (slot_lba, slot_idx) = self.find_or_extend_dir_slot(dev, self.root_cluster, is_fat16_root)?;
+        let mut root_sec = [0u8; 512];
+        dev.read_sector(slot_lba, &mut root_sec)
+            .map_err(|()| FatError::Io)?;
+        let off = slot_idx * 32;
+        write_dir_entry_bytes(&mut root_sec[off..off + 32], sfn, 0x10, new_cl, 0);
+        dev.write_sector(slot_lba, &root_sec)
+            .map_err(|()| FatError::Io)?;
+
+        Ok(DirEntry {
+            first_cluster: new_cl,
+            size: 0,
+            is_dir: true,
+        })
+    }
+
+    /// Create or overwrite an 8.3 file (e.g. `"M01.FXM"` or `"RADIO.FXR"`) inside `dir_cluster`.
+    #[cfg(any(feature = "sd-logging", test))]
+    pub fn write_file_in_dir<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        dir_cluster: u32,
+        filename: &str,
+        data: &[u8],
+    ) -> Result<(), FatError> {
+        let sfn = encode_short_name(filename)?;
+        let mut existing: Option<(u32, usize, u32)> = None;
+        let mut free_slot: Option<(u32, usize)> = None;
+        let mut sec = [0u8; 512];
+
+        // Scan directory cluster chain for existing SFN match or first free slot
+        let mut cluster = dir_cluster;
+        let mut last_cluster = dir_cluster;
+        let mut guard = 0u32;
+        'scan: while cluster >= 2 && guard < 4096 {
+            guard += 1;
+            last_cluster = cluster;
+            let base_lba = self.cluster_to_lba(cluster);
+            for s in 0..self.sectors_per_cluster as u32 {
+                let lba = base_lba + s;
+                dev.read_sector(lba, &mut sec).map_err(|()| FatError::Io)?;
+                for i in 0..16 {
+                    let ent = &sec[i * 32..(i + 1) * 32];
+                    let first = ent[0];
+                    if first == 0x00 {
+                        if free_slot.is_none() {
+                            free_slot = Some((lba, i));
+                        }
+                        break 'scan;
+                    }
+                    if first == 0xE5 {
+                        if free_slot.is_none() {
+                            free_slot = Some((lba, i));
+                        }
+                        continue;
+                    }
+                    let attr = ent[11];
+                    if attr == 0x0F || (attr & 0x08) != 0 {
+                        continue;
+                    }
+                    if ent[0..11] == sfn {
+                        if (attr & 0x10) != 0 {
+                            return Err(FatError::IsADirectory);
+                        }
+                        let hi = u16::from_le_bytes([ent[20], ent[21]]) as u32;
+                        let lo = u16::from_le_bytes([ent[26], ent[27]]) as u32;
+                        existing = Some((lba, i, (hi << 16) | lo));
+                        break 'scan;
+                    }
+                }
+            }
+            match self.next_cluster(dev, cluster)? {
+                Some(next) => cluster = next,
+                None => break,
+            }
+        }
+
+        // Determine target directory slot (reuse existing, use free slot, or extend directory)
+        let (target_lba, target_idx, old_cluster) = if let Some((lba, idx, old_cl)) = existing {
+            (lba, idx, old_cl)
+        } else if let Some((lba, idx)) = free_slot {
+            (lba, idx, 0)
+        } else {
+            let new_dir_cl = self.alloc_cluster(dev)?;
+            self.zero_cluster(dev, new_dir_cl)?;
+            self.set_fat_entry(dev, last_cluster, new_dir_cl)?;
+            (self.cluster_to_lba(new_dir_cl), 0, 0)
+        };
+
+        if old_cluster >= 2 {
+            self.free_chain(dev, old_cluster)?;
+        }
+
+        // Allocate clusters and write file payload
+        let cluster_bytes = (self.sectors_per_cluster as usize) * 512;
+        let first_cluster = if data.is_empty() {
+            0
+        } else {
+            let n_clusters = data.len().div_ceil(cluster_bytes);
+            let mut head = 0u32;
+            let mut prev = 0u32;
+            let mut data_off = 0usize;
+            for _ in 0..n_clusters {
+                let cl = self.alloc_cluster(dev)?;
+                if head == 0 {
+                    head = cl;
+                } else {
+                    self.set_fat_entry(dev, prev, cl)?;
+                }
+                let base_lba = self.cluster_to_lba(cl);
+                for s in 0..self.sectors_per_cluster as u32 {
+                    let mut out_sec = [0u8; 512];
+                    if data_off < data.len() {
+                        let copy = (data.len() - data_off).min(512);
+                        out_sec[..copy].copy_from_slice(&data[data_off..data_off + copy]);
+                        data_off += copy;
+                    }
+                    dev.write_sector(base_lba + s, &out_sec)
+                        .map_err(|()| FatError::Io)?;
+                }
+                prev = cl;
+            }
+            head
+        };
+
+        // Write updated 32-byte 8.3 directory entry
+        dev.read_sector(target_lba, &mut sec)
+            .map_err(|()| FatError::Io)?;
+        let off = target_idx * 32;
+        write_dir_entry_bytes(&mut sec[off..off + 32], sfn, 0x20, first_cluster, data.len() as u32);
+        dev.write_sector(target_lba, &sec)
+            .map_err(|()| FatError::Io)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "sd-logging", test))]
+    fn find_or_extend_dir_slot<D: BlockDeviceWrite>(
+        &mut self,
+        dev: &mut D,
+        dir_cluster: u32,
+        is_fat16_root: bool,
+    ) -> Result<(u32, usize), FatError> {
+        let mut sec = [0u8; 512];
+        if is_fat16_root {
+            for s in 0..self.root_dir_sectors {
+                let lba = self.root_dir_lba + s;
+                dev.read_sector(lba, &mut sec).map_err(|()| FatError::Io)?;
+                for i in 0..16 {
+                    let first = sec[i * 32];
+                    if first == 0x00 || first == 0xE5 {
+                        return Ok((lba, i));
+                    }
+                }
+            }
+            return Err(FatError::NoSpace);
+        }
+
+        let mut cluster = dir_cluster;
+        let mut last_cluster = dir_cluster;
+        let mut guard = 0u32;
+        while cluster >= 2 && guard < 4096 {
+            guard += 1;
+            last_cluster = cluster;
+            let base_lba = self.cluster_to_lba(cluster);
+            for s in 0..self.sectors_per_cluster as u32 {
+                let lba = base_lba + s;
+                dev.read_sector(lba, &mut sec).map_err(|()| FatError::Io)?;
+                for i in 0..16 {
+                    let first = sec[i * 32];
+                    if first == 0x00 || first == 0xE5 {
+                        return Ok((lba, i));
+                    }
+                }
+            }
+            match self.next_cluster(dev, cluster)? {
+                Some(next) => cluster = next,
+                None => break,
+            }
+        }
+
+        let new_cl = self.alloc_cluster(dev)?;
+        self.zero_cluster(dev, new_cl)?;
+        self.set_fat_entry(dev, last_cluster, new_cl)?;
+        Ok((self.cluster_to_lba(new_cl), 0))
+    }
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+fn encode_short_name(name: &str) -> Result<[u8; 11], FatError> {
+    let mut out = [b' '; 11];
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return Err(FatError::InvalidName);
+    }
+    let dot_pos = bytes.iter().position(|&b| b == b'.');
+    let (base, ext) = match dot_pos {
+        Some(idx) => (&bytes[..idx], &bytes[idx + 1..]),
+        None => (bytes, &[][..]),
+    };
+    if base.is_empty() || base.len() > 8 || ext.len() > 3 {
+        return Err(FatError::InvalidName);
+    }
+    for (i, &b) in base.iter().enumerate() {
+        if !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(FatError::InvalidName);
+        }
+        out[i] = b.to_ascii_uppercase();
+    }
+    for (i, &b) in ext.iter().enumerate() {
+        if !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(FatError::InvalidName);
+        }
+        out[8 + i] = b.to_ascii_uppercase();
+    }
+    Ok(out)
+}
+
+#[cfg(any(feature = "sd-logging", test))]
+fn write_dir_entry_bytes(dst: &mut [u8], sfn: [u8; 11], attr: u8, first_cluster: u32, size: u32) {
+    dst.fill(0);
+    dst[0..11].copy_from_slice(&sfn);
+    dst[11] = attr;
+    dst[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
+    dst[26..28].copy_from_slice(&((first_cluster & 0xFFFF) as u16).to_le_bytes());
+    dst[28..32].copy_from_slice(&size.to_le_bytes());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -751,6 +1179,17 @@ mod tests {
         }
     }
 
+    impl BlockDeviceWrite for MemDisk {
+        fn write_sector(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), ()> {
+            let idx = lba as usize;
+            if idx >= self.sectors.len() {
+                return Err(());
+            }
+            self.sectors[idx].copy_from_slice(buf);
+            Ok(())
+        }
+    }
+
     fn build_test_fat32_disk() -> MemDisk {
         let mut disk = MemDisk::new();
         // MBR at LBA 0 pointing partition 0 to LBA 2
@@ -868,5 +1307,48 @@ mod tests {
                 .unwrap_err(),
             FatError::NotFound
         );
+    }
+
+    #[test]
+    fn create_models_dir_and_write_overwrite_readback() {
+        let mut disk = build_test_fat32_disk();
+        let mut vol = FatVolume::mount(&mut disk).expect("mount");
+
+        // Create /MODELS directory on first export
+        let dir = vol.ensure_root_dir(&mut disk, "MODELS").expect("mkdir MODELS");
+        assert!(dir.is_dir);
+        assert!(dir.first_cluster >= 7);
+
+        // Write a 768-byte multi-cluster file (spans 2 x 512 B clusters)
+        let mut payload = [0u8; 768];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(11);
+        }
+        vol.write_file_in_dir(&mut disk, dir.first_cluster, "M01.FXM", &payload)
+            .expect("write M01.FXM");
+
+        // List *.fxm in /MODELS and verify readback
+        let mut listed = [ListedFile::EMPTY; 8];
+        let count = vol
+            .list_files_in_dir(&mut disk, "/MODELS", ".fxm", &mut listed)
+            .expect("list");
+        assert_eq!(count, 1);
+        assert_eq!(listed[0].name_str(), "M01.FXM");
+        assert_eq!(listed[0].entry.size, 768);
+
+        let mut readback = [0u8; 768];
+        vol.read_file_exact(&mut disk, listed[0].entry, &mut readback)
+            .expect("readback");
+        assert_eq!(readback, payload);
+
+        // Overwrite M01.FXM with new payload and verify old clusters are freed & reused cleanly
+        payload[0] = 0xDE;
+        payload[767] = 0xAD;
+        vol.write_file_in_dir(&mut disk, dir.first_cluster, "M01.FXM", &payload)
+            .expect("overwrite M01.FXM");
+        let ent = vol.find_path(&mut disk, "/MODELS/M01.FXM").expect("find");
+        vol.read_file_exact(&mut disk, ent, &mut readback)
+            .expect("readback 2");
+        assert_eq!(readback, payload);
     }
 }

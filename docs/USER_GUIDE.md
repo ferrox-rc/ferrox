@@ -49,7 +49,7 @@ Cycle through the standard dashboard pages during flight:
 | Menu | Main Functions |
 | :--- | :--- |
 | **Model Select** | Switch among 20 CRC16-protected model slots (`SCHEMA_VERSION = 3`). Rename, copy, or reset models. |
-| **Model Setup** | Set model name, model type, RF protocol, internal or external bay route, arm switch, motor safety mask (unidirectional `988 us` or bidirectional `1500 us`), timers 1 to 4, telemetry tiles, telemetry reset switch, RSSI/LQ thresholds, vario, SD log trigger, and soaring options. |
+| **Model Setup** | Set model name, model type, RF protocol, internal or external bay route, arm switch, motor safety mask (unidirectional `988 us` or bidirectional `1500 us`), timers 1 to 4, telemetry tiles, telemetry reset switch, RSSI/LQ thresholds, vario, SD log trigger, **SD Backup** (export/import `.FXM`/`.FXR` on STM32F4), and soaring options. |
 | **Dual Rate / Expo** | Configure High and Low rates (`30..100%`), cubic expo (`-100..+100%`), and the D/R switch per axis. |
 | **Throttle Curve** | Edit 5-, 7-, or 9-point linear or Catmull-Rom spline curves (`ThC`, source ID `58`). |
 | **Mixer** | Pick a predefined template (`Normal`, `Delta`, `VTail`, `Flaperon`, `DiffThrust`, `Tank`, `MTail`, `Crow`) and configure up to 32 freeform mix lines (`Add`, `Mult`, `Repl`). |
@@ -127,6 +127,18 @@ Check live route state, baud rate, and byte counters in `Diagnostics -> RF / UAR
    dfu-util -a 0 -s 0x08000000:leave -D ferrox-<board>.bin
    ```
 
+### Model and Radio Backup & Transfer (`.FXM` / `.FXR`)
+Ferrox exports models (`FXM3`, 768 B) and radio settings (`FXR3`, 168 B) in a portable, CRC-16/CCITT-FALSE validated format so models transfer cleanly between any Ferrox transmitters (e.g., FS-i6X, FS-i6S, RadioMaster Pocket, TX12, Boxer, Zorro, QX7, GX12). Target RF protocols and out-of-range settings are automatically adapted on import, and imports are locked out while armed.
+
+- **Via microSD (STM32F4 with `sd-logging`):** Open `Model Setup -> SD Backup`:
+  - `Export Model -> SD`: Saves the active model to `/MODELS/M01.FXM`..`M20.FXM`.
+  - `Import Model <- SD`: Picks any `.FXM` file in `/MODELS/` and imports it into the active slot.
+  - `Export Radio -> SD` / `Import Radio <- SD`: Saves or restores `/MODELS/RADIO.FXR` while preserving local stick/pot calibration and USB mode.
+- **Via USB Serial CLI (All STM32F0 & STM32F4 targets):** Set `Radio Setup -> USB Mode` to `SERIAL` or `COMPOSITE`, connect at `115200 8N1`, and run:
+  - `models` — list all 20 model slots (`M01..M20`).
+  - `model export <1-20>` / `model import <1-20>` — stream or paste `BEGIN FXM3 ... D <hex> ... END`.
+  - `radio export` / `radio import [raw]` — export or restore radio settings (preserves local stick/pot calibration unless `raw` is specified).
+
 ---
 
 ## 8. USB Modes and Module Flashing
@@ -134,7 +146,7 @@ Check live route state, baud rate, and byte counters in `Diagnostics -> RF / UAR
 Configure USB in `Radio Setup -> USB Mode`:
 - **`OFF`:** Disables USB enumeration for charge-only use.
 - **`JOYSTICK`:** 100 Hz USB HID gamepad (8 axes, 16 buttons). Places the RF module into silent standby (`0 mW`) while connected.
-- **`SERIAL`:** CDC-ACM virtual COM port exposing interactive CLI commands (`help`, `status`, `channels`, `storage`, `telem`, `stream`, `dfu`, `reboot`).
+- **`SERIAL`:** CDC-ACM virtual COM port exposing interactive CLI commands (`help`, `status`, `channels`, `storage`, `telem`, `stream`, `models`, `model export|import`, `radio export|import`, `dfu`, `reboot`).
 - **`COMPOSITE`:** Simultaneous HID gamepad and CDC-ACM serial port.
 
 To flash an internal or external RF module without reinstalling EdgeTX:

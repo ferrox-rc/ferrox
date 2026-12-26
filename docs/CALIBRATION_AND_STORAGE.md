@@ -62,6 +62,7 @@ All radio and model slots use an 8-byte `SlotHeader` (`magic = 0x4658` `"FX"`, `
 - **Safe Bind Persistence:** Receiver bind IDs captured inside RF handlers pass through an atomic flag to the background loop and write only outside interrupt context.
 - **Active-Model RAM Cache:** `RadioStorage` caches only `RadioConfig` and the single active `ModelConfig` (920 bytes total) rather than all 20 models, keeping SRAM and stack usage low on STM32F072.
 - **In-Place Loading:** Loaders populate `&mut RadioStorage`, `&mut RadioConfig`, or `&mut ModelConfig` directly to avoid large stack copies.
+- **Portable `.FXM` / `.FXR` Backups (`crates/ferrox-core/src/backup.rs`):** Export frames wrap the 760-byte `ModelConfig` (`FXM3`, 768 B total) or 160-byte `RadioConfig` (`FXR3`, 168 B total) with an 8-byte header and canonical `CRC-16/CCITT-FALSE`, allowing cross-transmitter transfer even between boards with different native EEPROM CRC polynomials (e.g., `FS-i6X` ARC vs `FS-i6S`/STM32F4 CCITT-FALSE). On import, target RF protocols are resolved for `ActiveBoard`, fields are sanitized, and local stick/pot calibration and USB mode are preserved on radio restores unless `raw` mode is requested.
 
 ---
 

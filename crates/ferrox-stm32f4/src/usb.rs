@@ -502,6 +502,12 @@ impl UsbDriver for Stm32f4UsbDriver {
                             let _ = ep_in_send(2, &chunk[..n]);
                         }
                     }
+
+                    if SERIAL_HANDLER.rx_free() >= CDC_PACKET_SIZE
+                        && (reg_read(doepctl(2)) & EPCTL_EPENA) == 0
+                    {
+                        ep2_arm_out();
+                    }
                 });
             }
         }
@@ -714,9 +720,14 @@ fn OTG_FS() {
                 let flags = reg_read(doepint(2));
                 reg_write(doepint(2), flags);
                 if (flags & EPINT_XFRC) != 0 {
-                    let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
-                    let free = (PT_RX_CAP - 1).saturating_sub(used);
-                    if !PASSTHROUGH_ACTIVE || free >= CDC_PACKET_SIZE {
+                    let can_arm = if PASSTHROUGH_ACTIVE {
+                        let used = (PT_RX_HEAD + PT_RX_CAP - PT_RX_TAIL) % PT_RX_CAP;
+                        let free = (PT_RX_CAP - 1).saturating_sub(used);
+                        free >= CDC_PACKET_SIZE
+                    } else {
+                        SERIAL_HANDLER.rx_free() >= CDC_PACKET_SIZE
+                    };
+                    if can_arm {
                         ep2_arm_out();
                     }
                 }

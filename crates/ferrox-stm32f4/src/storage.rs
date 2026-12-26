@@ -472,4 +472,16 @@ impl<H: Qx7HalDescriptor> StorageBus for PocketEepromI2cBus<H> {
     fn read_raw_sector(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), ()> {
         self.sd_card.read_sector(lba, buf)
     }
+
+    fn write_raw_sector(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), ()> {
+        if lba == 0 {
+            return Err(());
+        }
+        if let Some(gap) = self.raw_gap {
+            if lba < gap.limit_sector {
+                return Err(());
+            }
+        }
+        self.sd_card.write_sector(lba, buf)
+    }
 }

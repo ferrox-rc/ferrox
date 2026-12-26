@@ -369,6 +369,12 @@ impl UsbDriver for Stm32f0UsbDriver {
                         LAST_TELEM_POLL_MS = now_ms;
                         SERIAL_HANDLER.send_telemetry_line(rf_chs, telem, battery_mv);
                     }
+
+                    if SERIAL_HANDLER.rx_free() >= CDC_PACKET_SIZE
+                        && ((ep_read(2) >> 12) & 0x03) == STAT_NAK
+                    {
+                        ep_set_stat_rx(2, STAT_VALID);
+                    }
                 });
 
                 let reg = ep_read(2);
@@ -550,7 +556,9 @@ unsafe fn on_endpoint_ctr(ep_id: u8) {
                 }
             } else {
                 SERIAL_HANDLER.push_rx(&buf[..len]);
-                ep_set_stat_rx(2, STAT_VALID);
+                if SERIAL_HANDLER.rx_free() >= CDC_PACKET_SIZE {
+                    ep_set_stat_rx(2, STAT_VALID);
+                }
             }
         }
     }
