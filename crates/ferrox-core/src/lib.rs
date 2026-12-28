@@ -63,6 +63,7 @@ pub mod rf;
     feature = "rx-cfg-access",
     feature = "rx-cfg-frsky-gyro",
     feature = "rx-cfg-hott",
+    feature = "rx-cfg-futaba-sbus2",
     test
 ))]
 pub mod rx_config;

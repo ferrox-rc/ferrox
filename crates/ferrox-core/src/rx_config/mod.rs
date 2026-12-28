@@ -10,6 +10,8 @@ pub mod access_mpm;
 pub mod frsky_gyro;
 #[cfg(any(feature = "rx-cfg-hott", test))]
 pub mod hott;
+#[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+pub mod futaba_sbus2;
 pub mod sport;
 
 use crate::board::{ActiveBoard, BoardProfile};
@@ -153,6 +155,8 @@ pub enum RxToolKind {
     FrskyGyro,
     #[cfg(any(feature = "rx-cfg-hott", test))]
     HottText,
+    #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+    FutabaSbus2,
 }
 
 impl RxToolKind {
@@ -164,6 +168,8 @@ impl RxToolKind {
             Self::FrskyGyro => "[FrSky Gyro Suite]",
             #[cfg(any(feature = "rx-cfg-hott", test))]
             Self::HottText => "[HoTT RX Menu]",
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            Self::FutabaSbus2 => "[Futaba S.BUS2]",
         }
     }
 }
@@ -210,6 +216,11 @@ pub fn available_tools_for_model(model: &ModelConfig) -> ([Option<RxToolKind>; 2
             out[n] = Some(RxToolKind::HottText);
             n += 1;
         }
+        #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+        if wid == crate::rf::mpm::MPM_PROTO_SFHSS && n < 2 {
+            out[n] = Some(RxToolKind::FutabaSbus2);
+            n += 1;
+        }
         let _ = wid;
     }
 
@@ -226,6 +237,8 @@ enum ActiveRxTool {
     FrskyGyro(frsky_gyro::FrskyGyroTool),
     #[cfg(any(feature = "rx-cfg-hott", test))]
     HottText(hott::HottTextTool),
+    #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+    FutabaSbus2(futaba_sbus2::FutabaSbus2Tool),
 }
 
 static mut ACTIVE_TOOL: ActiveRxTool = ActiveRxTool::Inactive;
@@ -256,6 +269,12 @@ pub fn open_tool(kind: RxToolKind, now_ms: u32) {
                 t.open(now_ms);
                 ActiveRxTool::HottText(t)
             }
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            RxToolKind::FutabaSbus2 => {
+                let mut t = futaba_sbus2::FutabaSbus2Tool::new();
+                t.open(now_ms);
+                ActiveRxTool::FutabaSbus2(t)
+            }
         };
     }
 }
@@ -270,6 +289,8 @@ pub fn close_tool() {
             ActiveRxTool::FrskyGyro(ref mut t) => t.close(),
             #[cfg(any(feature = "rx-cfg-hott", test))]
             ActiveRxTool::HottText(ref mut t) => t.close(),
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            ActiveRxTool::FutabaSbus2(ref mut t) => t.close(),
         }
         ACTIVE_TOOL = ActiveRxTool::Inactive;
     }
@@ -285,6 +306,8 @@ pub fn tick_active_tool(now_ms: u32) {
             ActiveRxTool::FrskyGyro(ref mut t) => t.tick(now_ms),
             #[cfg(any(feature = "rx-cfg-hott", test))]
             ActiveRxTool::HottText(ref mut t) => t.tick(now_ms),
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            ActiveRxTool::FutabaSbus2(ref mut t) => t.tick(now_ms),
         }
     }
 }
@@ -299,6 +322,8 @@ pub fn with_active_backend<R>(f: impl FnOnce(&mut dyn RxConfigBackend) -> R) -> 
             ActiveRxTool::FrskyGyro(ref mut t) => Some(f(t)),
             #[cfg(any(feature = "rx-cfg-hott", test))]
             ActiveRxTool::HottText(ref mut t) => Some(f(t)),
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            ActiveRxTool::FutabaSbus2(ref mut t) => Some(f(t)),
         }
     }
 }

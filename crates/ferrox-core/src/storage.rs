@@ -1004,7 +1004,11 @@ pub struct ModelConfig {
     pub telem_flags: u8,                                 // 697: bit0=ext slots init, bit1=flight view slots init
     pub flight_view_mode: u8,                            // 698: 0=Flight View (large font), 1=Classic Model Info
     pub flight_view_slots: [u8; 2],                      // 699..701: Customizable P4/5 hero tiles (default [T1, RX BAT])
-    pub _reserved: [u8; 59],
+    pub _reserved: [u8; 43],
+    /// 744..760: Per-model Futaba S.BUS2 telemetry sensor slot types (32 × 4-bit nibbles,
+    /// `0` = Raw/Unassigned, `1` = SBS-01T Temp, `2` = SBS-01TE Temp125, `3` = SBS-01RM RPM,
+    /// `4` = SBS-01V Dual Volt [2 slots], `5` = SBS-01C Curr/Volt/Cap [3 slots]).
+    pub futaba_sbus2_slots: [u8; 16],
 }
 
 const _: () = assert!(core::mem::size_of::<ModelConfig>() == 760);
@@ -1115,7 +1119,8 @@ impl ModelConfig {
             telem_flags: TELEM_FLAG_EXT_INIT | TELEM_FLAG_FV_INIT,
             flight_view_mode: FLIGHT_VIEW_MODE_FLIGHT,
             flight_view_slots: [11, 0], // Timer 1 + RX Battery
-            _reserved: [0; 59],
+            _reserved: [0; 43],
+            futaba_sbus2_slots: [0; 16],
         }
     }
 
@@ -1205,6 +1210,35 @@ impl ModelConfig {
             } else {
                 TELEM_SENSOR_OFF
             };
+        }
+    }
+
+    /// Read packed 4-bit Futaba S.BUS2 sensor type for slot `0..=31` (`0` = Raw/Unassigned).
+    #[inline]
+    pub const fn get_futaba_slot_type(&self, slot: u8) -> u8 {
+        if slot >= 32 {
+            return 0;
+        }
+        let b = self.futaba_sbus2_slots[(slot >> 1) as usize];
+        if (slot & 1) == 0 {
+            b & 0x0F
+        } else {
+            (b >> 4) & 0x0F
+        }
+    }
+
+    /// Write packed 4-bit Futaba S.BUS2 sensor type for slot `1..=31` (`0..=5`).
+    #[inline]
+    pub fn set_futaba_slot_type(&mut self, slot: u8, sensor_type: u8) {
+        if slot == 0 || slot >= 32 {
+            return;
+        }
+        let idx = (slot >> 1) as usize;
+        let nib = sensor_type & 0x0F;
+        if (slot & 1) == 0 {
+            self.futaba_sbus2_slots[idx] = (self.futaba_sbus2_slots[idx] & 0xF0) | nib;
+        } else {
+            self.futaba_sbus2_slots[idx] = (self.futaba_sbus2_slots[idx] & 0x0F) | (nib << 4);
         }
     }
 
@@ -2609,7 +2643,8 @@ pub fn migrate_model_v2_to_v3(v2_bytes: &[u8; core::mem::size_of::<ModelConfig>(
     dst.telem_flags = TELEM_FLAG_EXT_INIT | TELEM_FLAG_FV_INIT;
     dst.flight_view_mode = FLIGHT_VIEW_MODE_FLIGHT;
     dst.flight_view_slots = [11, 0];
-    dst._reserved = [0u8; 59];
+    dst._reserved = [0u8; 43];
+    dst.futaba_sbus2_slots = [0u8; 16];
     dst
 }
 
@@ -3566,7 +3601,8 @@ mod tests {
         assert_eq!(migrated.telem_layout, TELEM_LAYOUT_4);
         assert_eq!(migrated.flight_view_mode, FLIGHT_VIEW_MODE_FLIGHT);
         assert_eq!(migrated.flight_view_slots, [11, 0]);
-        assert_eq!(migrated._reserved, [0u8; 59]);
+        assert_eq!(migrated._reserved, [0u8; 43]);
+        assert_eq!(migrated.futaba_sbus2_slots, [0u8; 16]);
     }
 
     #[test]

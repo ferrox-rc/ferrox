@@ -1326,7 +1326,8 @@ pub fn update_rx_setup(
     #[cfg(any(
         feature = "rx-cfg-access",
         feature = "rx-cfg-frsky-gyro",
-        feature = "rx-cfg-hott"
+        feature = "rx-cfg-hott",
+        feature = "rx-cfg-futaba-sbus2"
     ))]
     let (rx_tools, rx_tool_count) =
         crate::rx_config::available_tools_for_model(&storage.active_model);
@@ -1352,7 +1353,8 @@ pub fn update_rx_setup(
         #[cfg(any(
             feature = "rx-cfg-access",
             feature = "rx-cfg-frsky-gyro",
-            feature = "rx-cfg-hott"
+            feature = "rx-cfg-hott",
+            feature = "rx-cfg-futaba-sbus2"
         ))]
         RxTool(u8),
     }
@@ -1389,7 +1391,8 @@ pub fn update_rx_setup(
         #[cfg(any(
             feature = "rx-cfg-access",
             feature = "rx-cfg-frsky-gyro",
-            feature = "rx-cfg-hott"
+            feature = "rx-cfg-hott",
+            feature = "rx-cfg-futaba-sbus2"
         ))]
         for ti in 0..rx_tool_count {
             push(MpmRow::RxTool(ti as u8));
@@ -1758,10 +1761,18 @@ pub fn update_rx_setup(
                     #[cfg(any(
                         feature = "rx-cfg-access",
                         feature = "rx-cfg-frsky-gyro",
-                        feature = "rx-cfg-hott"
+                        feature = "rx-cfg-hott",
+                        feature = "rx-cfg-futaba-sbus2"
                     ))]
                     Some(MpmRow::RxTool(ti)) => {
                         if let Some(kind) = rx_tools.get(ti as usize).and_then(|&k| k) {
+                            #[cfg(feature = "rx-cfg-futaba-sbus2")]
+                            if kind == crate::rx_config::RxToolKind::FutabaSbus2 {
+                                crate::rx_config::futaba_sbus2::sync_model_slots(
+                                    &storage.active_model.futaba_sbus2_slots,
+                                    false,
+                                );
+                            }
                             ctrl.sub_idx = ctrl.selected_item;
                             ctrl.state = MenuState::RxConfig;
                             ctrl.return_state = MenuState::RxSetup;
@@ -2281,7 +2292,8 @@ pub fn update_rx_setup(
                     #[cfg(any(
                         feature = "rx-cfg-access",
                         feature = "rx-cfg-frsky-gyro",
-                        feature = "rx-cfg-hott"
+                        feature = "rx-cfg-hott",
+                        feature = "rx-cfg-futaba-sbus2"
                     ))]
                     MpmRow::RxTool(ti) => {
                         let lbl = rx_tools

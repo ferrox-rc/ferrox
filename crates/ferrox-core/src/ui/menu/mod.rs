@@ -55,7 +55,8 @@ pub enum MenuState {
     #[cfg(any(
         feature = "rx-cfg-access",
         feature = "rx-cfg-frsky-gyro",
-        feature = "rx-cfg-hott"
+        feature = "rx-cfg-hott",
+        feature = "rx-cfg-futaba-sbus2"
     ))]
     RxConfig,
     ChannelMonitor,
@@ -176,7 +177,8 @@ impl MenuController {
         #[cfg(any(
             feature = "rx-cfg-access",
             feature = "rx-cfg-frsky-gyro",
-            feature = "rx-cfg-hott"
+            feature = "rx-cfg-hott",
+            feature = "rx-cfg-futaba-sbus2"
         ))]
         if crate::rx_config::is_active() {
             crate::rx_config::close_tool();
@@ -197,7 +199,8 @@ impl MenuController {
         #[cfg(any(
             feature = "rx-cfg-access",
             feature = "rx-cfg-frsky-gyro",
-            feature = "rx-cfg-hott"
+            feature = "rx-cfg-hott",
+            feature = "rx-cfg-futaba-sbus2"
         ))]
         if self.state == MenuState::RxConfig {
             let key = if forward {
@@ -608,13 +611,15 @@ impl MenuController {
             #[cfg(any(
                 feature = "rx-cfg-access",
                 feature = "rx-cfg-frsky-gyro",
-                feature = "rx-cfg-hott"
+                feature = "rx-cfg-hott",
+                feature = "rx-cfg-futaba-sbus2"
             ))]
             MenuState::RxConfig => {
                 screens::rx_config::update(
                     self,
                     lcd,
                     &nav_keys,
+                    storage,
                     crate::time::millis(),
                     buzzer,
                 );

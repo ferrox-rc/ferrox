@@ -13,7 +13,8 @@ pub mod multiswitch;
 #[cfg(any(
     feature = "rx-cfg-access",
     feature = "rx-cfg-frsky-gyro",
-    feature = "rx-cfg-hott"
+    feature = "rx-cfg-hott",
+    feature = "rx-cfg-futaba-sbus2"
 ))]
 pub mod rx_config;
 pub mod setup;

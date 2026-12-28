@@ -33,6 +33,9 @@ pub const MPM_PROTO_ESKY: u8 = 16;
 pub const MPM_PROTO_MT99XX: u8 = 17;
 pub const MPM_PROTO_MJXQ: u8 = 18;
 pub const MPM_PROTO_SFHSS: u8 = 21;
+/// Alias for `MPM_PROTO_SFHSS` (`PROTO_FUTABA = 21` in DIY-Multiprotocol v1.3.4+, covering
+/// S-FHSS, T-FHSS, T-FHSS SR, and T-FHSS Air sub-protocols).
+pub const MPM_PROTO_FUTABA: u8 = MPM_PROTO_SFHSS;
 pub const MPM_PROTO_FQ777: u8 = 23;
 pub const MPM_PROTO_ASSAN: u8 = 24;
 pub const MPM_PROTO_FRSKY_V: u8 = 25;
@@ -232,6 +235,7 @@ pub const fn sub_protocols_for(wire_id: u8) -> &'static [&'static str] {
         }
         MPM_PROTO_FRSKY_A => &["CH_16", "CH_8", "EU_16", "EU_8"],
         MPM_PROTO_MJXQ => &["WLH08", "X600", "X800", "H26D", "E010", "H26WH", "Phoenix"],
+        MPM_PROTO_SFHSS => &["SFHSS", "TFHSS", "TFHSS_SR", "TFHSS_Air"],
         MPM_PROTO_AFHDS2A => &[
             "PWM+iBUS", "PPM+iBUS", "PWM+SBUS", "PPM+SBUS", "PWM+iB16", "PPM+iB16",
         ],
@@ -459,6 +463,7 @@ static mut PREV_BIND_REQ: bool = false;
 static mut BIND_CONFIRMED_BY_MODULE: bool = false;
 static mut RX_STATE: RxParseState = RxParseState::Idle;
 static mut RX_PAYLOAD: [u8; 40] = [0; 40];
+static mut LAST_FUTABA_LQ_MS: u32 = 0;
 
 /// Bidirectional MPM v1.3+ frame extension trailer (1..8 bytes appended after Byte 26,
 /// gated on `fw_ver.minor >= 3` and `(status_flags & 0x80) == 0` per EdgeTX `pulses/multi.cpp:179`).
@@ -561,6 +566,7 @@ pub fn set_enabled(enabled: bool) {
                 BIND_CONFIRMED_BY_MODULE = false;
                 RX_STATE = RxParseState::Idle;
                 EXT_OUTBOX = MpmExtOutbox::None;
+                LAST_FUTABA_LQ_MS = 0;
             }
         }
     }
@@ -580,6 +586,7 @@ pub fn get_telemetry() -> MpmTelemetry {
 pub fn reset_telemetry() {
     unsafe {
         MPM_TELEM = MpmTelemetry::new();
+        LAST_FUTABA_LQ_MS = 0;
     }
 }
 
@@ -1339,6 +1346,50 @@ pub fn process_mpm_packet(pkt_type: u8, payload: &[u8], now_ms: u32, telem: &mut
             #[cfg(any(feature = "rx-cfg-access", test))]
             crate::rx_config::on_mpm_luapipe_packet(payload);
         }
+        // 0x13: Futaba T-FHSS / FASSTest S.BUS2 telemetry slots (Multiprotocol.h Type 0x13, EdgeTX `futaba.cpp`)
+        // [first_slot(0..31), tx_rssi_dbm(i8), rx_lq(0..100|0xFF), slot_bytes(2B per slot)...]
+        0x13 if payload.len() >= 3 => {
+            telem.connected = true;
+            telem.packets_received = telem.packets_received.wrapping_add(1);
+            let first = payload[0];
+            let rssi_dbm = payload[1] as i8;
+            let lq = payload[2];
+            let slots = (payload.len() - 3) / 2;
+
+            telem.tx_rssi = rssi_dbm.unsigned_abs().min(100);
+            if lq != 0xFF {
+                let lq_clamped = lq.min(100);
+                telem.lq = lq_clamped;
+                telem.rssi = lq_clamped;
+                telem.last_rssi_ms = now_ms;
+                unsafe {
+                    LAST_FUTABA_LQ_MS = now_ms;
+                }
+            }
+
+            // Slot 0 belongs to the receiver: b0 bits 7..6 = bars (0..3), bit 2 == 0 => b1 = RX voltage (0.1 V)
+            if first == 0 && slots >= 1 {
+                let b0 = payload[3];
+                let b1 = payload[4];
+                let bars = b0 >> 6;
+                if (b0 & 0x04) == 0 && b1 > 0 {
+                    telem.rx_batt_mv = (b1 as u16).saturating_mul(100);
+                    telem.last_rx_batt_ms = now_ms;
+                }
+                let lq_stale = unsafe {
+                    LAST_FUTABA_LQ_MS == 0 || now_ms.wrapping_sub(LAST_FUTABA_LQ_MS) > 2000
+                };
+                if lq == 0xFF && lq_stale {
+                    let pct = ((bars as u16) * 100 / 3) as u8;
+                    telem.rssi = pct;
+                    telem.lq = pct;
+                    telem.last_rssi_ms = now_ms;
+                }
+            }
+
+            #[cfg(any(feature = "rx-cfg-futaba-sbus2", test))]
+            crate::rx_config::futaba_sbus2::process_packet(payload, now_ms, telem);
+        }
         _ => {}
     }
 }
@@ -1778,8 +1829,14 @@ mod tests {
         let lbt_spec = MpmProtocol::from_u8(1).spec();
         assert_eq!(resolve_sub_proto(lbt_spec, 2, true), 3);
 
+        // Futaba (PROTO_FUTABA = 21) exposes 4 sub-protocols (SFHSS, TFHSS, TFHSS_SR, TFHSS_Air)
+        assert_eq!(sub_protocols_for(MPM_PROTO_SFHSS).len(), 4);
+        let futaba_spec = MpmProtocol::from_u8(10).spec();
+        assert_eq!(resolve_sub_proto(futaba_spec, 0, false), 0); // SFHSS
+        assert_eq!(resolve_sub_proto(futaba_spec, 3, false), 3); // TFHSS_Air
+
         // Single-sub protocols return empty slice
-        assert!(sub_protocols_for(MPM_PROTO_SFHSS).is_empty());
+        assert!(sub_protocols_for(MPM_PROTO_ASSAN).is_empty());
     }
 
     #[test]
@@ -1883,5 +1940,35 @@ mod tests {
             feed_telemetry_byte(b, 1040, &mut telem, &mut state, &mut buf);
         }
         assert_eq!(telem.rx_batt_mv, 7400);
+
+        // 6. Futaba T-FHSS 0x13 telemetry: Slot 0 (3 bars, 5.4V) + Slot 1 SBS-01TE (48°C)
+        crate::rx_config::futaba_sbus2::reset_runtime();
+        let mut sbus_map = [0u8; 16];
+        crate::rx_config::futaba_sbus2::set_packed_slot(
+            &mut sbus_map,
+            1,
+            crate::rx_config::futaba_sbus2::Sbus2SensorType::Temp125,
+        );
+        crate::rx_config::futaba_sbus2::sync_model_slots(&sbus_map, true);
+        let futaba_pkt = [
+            b'M',
+            b'P',
+            0x13,
+            7, // 3 header + 2 slots (4 bytes)
+            0, // first slot = 0
+            (-72i8) as u8,
+            94,   // RX LQ = 94%
+            0xC0, // slot 0: 3 bars, bit 2 = 0
+            54,   // slot 0: 5.4 V
+            0x00,
+            48, // slot 1: SBS-01TE = 48 °C
+        ];
+        for &b in &futaba_pkt {
+            feed_telemetry_byte(b, 1060, &mut telem, &mut state, &mut buf);
+        }
+        assert_eq!(telem.rssi, 94);
+        assert_eq!(telem.tx_rssi, 72);
+        assert_eq!(telem.rx_batt_mv, 5400);
+        assert_eq!(telem.temp_c_x10, 480);
     }
 }

@@ -353,6 +353,13 @@ impl FlightPipeline {
                         }
                     };
                     let fs_chs = active_model.effective_failsafe_channels();
+                    #[cfg(feature = "rx-cfg-futaba-sbus2")]
+                    if spec.wire_id == rf::mpm::MPM_PROTO_SFHSS {
+                        crate::rx_config::futaba_sbus2::sync_model_slots(
+                            &active_model.futaba_sbus2_slots,
+                            model_changed,
+                        );
+                    }
                     rf::mpm::update_link(
                         now,
                         &rf_chs,

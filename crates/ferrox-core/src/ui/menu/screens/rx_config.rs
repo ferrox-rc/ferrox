@@ -124,9 +124,11 @@ pub fn update(
     ctrl: &mut MenuController,
     lcd: &mut St7567,
     keys: &NavKeys,
+    storage: &mut crate::storage::RadioStorage,
     now_ms: u32,
     buzzer: &mut Buzzer,
 ) {
+    let _ = storage;
     rx_config::tick_active_tool(now_ms);
 
     let mut request_close = false;
@@ -371,6 +373,12 @@ pub fn update(
             }
         }
     });
+
+    #[cfg(feature = "rx-cfg-futaba-sbus2")]
+    if let Some(slots) = crate::rx_config::futaba_sbus2::take_pending_model_save() {
+        storage.active_model.futaba_sbus2_slots = slots;
+        let _ = crate::storage::save_active_model(storage);
+    }
 
     if handled.is_none() || request_close {
         exit_rx_config(ctrl, buzzer);
