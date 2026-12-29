@@ -441,37 +441,74 @@ impl St7567 {
         }
     }
 
-    /// Render a 2x-scaled 8x12 bold character (derived from `FONT_4X6_DATA` with zero extra ROM).
-    /// If `invert` is true, lit glyph pixels are cleared (useful over solid inverted bars).
+    /// Pixel advance width for a single character rendered with [`draw_char_8x12`].
     #[cfg(any(feature = "advanced-telem", test))]
-    #[inline(never)]
-    pub fn draw_char_8x12(&mut self, x: i32, y: i32, c: u8, invert: bool) {
-        if !(0x20..=0x7E).contains(&c) {
-            return;
-        }
-        let glyph = &crate::display::fonts::FONT_4X6_DATA[(c - 0x20) as usize];
-        let pixel_on = !invert;
-        for (col, &col_bits) in glyph.iter().enumerate() {
-            let px = x + (col as i32) * 2;
-            for row in 0..6i32 {
-                if (col_bits & (1 << row)) != 0 {
-                    let py = y + row * 2;
-                    self.set_pixel(px, py, pixel_on);
-                    self.set_pixel(px + 1, py, pixel_on);
-                    self.set_pixel(px, py + 1, pixel_on);
-                    self.set_pixel(px + 1, py + 1, pixel_on);
-                }
-            }
+    #[inline]
+    pub const fn char_width_8x12(c: u8) -> i32 {
+        match c {
+            b'0'..=b'9' | b'-' | b'+' | b'%' => 8,
+            b':' | b'.' | b' ' => 4,
+            _ => 6,
         }
     }
 
-    /// Render a 2x-scaled 8x12 bold ASCII string starting at top-left (x, y).
+    /// Measure exact pixel width of a string rendered with [`draw_str_8x12`].
+    #[cfg(any(feature = "advanced-telem", test))]
+    pub fn measure_str_8x12(text: &str) -> i32 {
+        let mut width = 0i32;
+        for &byte in text.as_bytes() {
+            width += Self::char_width_8x12(byte);
+        }
+        width
+    }
+
+    /// Render a crisp native 7x11 bold numeric/telemetry character (with baseline-aligned 6x10
+    /// fallback for unit letters like `V`, `m`, `dB`). Returns the horizontal pixel advance.
+    /// If `invert` is true, lit glyph pixels are cleared (useful over solid inverted bars).
+    #[cfg(any(feature = "advanced-telem", test))]
+    #[inline(never)]
+    pub fn draw_char_8x12(&mut self, x: i32, y: i32, c: u8, invert: bool) -> i32 {
+        let pixel_on = !invert;
+        let glyph_idx = match c {
+            b'0'..=b'9' => Some((c - b'0') as usize),
+            b'-' => Some(10),
+            b'+' => Some(11),
+            b'%' => Some(12),
+            b':' => {
+                self.fill_rect(x + 1, y + 2, 2, 2, pixel_on);
+                self.fill_rect(x + 1, y + 7, 2, 2, pixel_on);
+                return 4;
+            }
+            b'.' => {
+                self.fill_rect(x + 1, y + 9, 2, 2, pixel_on);
+                return 4;
+            }
+            b' ' => return 4,
+            _ => {
+                self.draw_char_6x10(x, y + 2, c, invert);
+                return 6;
+            }
+        };
+        if let Some(idx) = glyph_idx {
+            let glyph = &crate::display::fonts::FONT_7X11_NUM_DATA[idx];
+            for (col, &col_bits) in glyph.iter().enumerate() {
+                let px = x + col as i32;
+                for row in 0..11i32 {
+                    if (col_bits & (1u16 << row)) != 0 {
+                        self.set_pixel(px, y + row, pixel_on);
+                    }
+                }
+            }
+        }
+        8
+    }
+
+    /// Render a crisp native bold telemetry string starting at top-left (x, y).
     #[cfg(any(feature = "advanced-telem", test))]
     #[inline(never)]
     pub fn draw_str_8x12(&mut self, mut x: i32, y: i32, text: &str, invert: bool) {
         for &byte in text.as_bytes() {
-            self.draw_char_8x12(x, y, byte, invert);
-            x += 8;
+            x += self.draw_char_8x12(x, y, byte, invert);
         }
     }
 

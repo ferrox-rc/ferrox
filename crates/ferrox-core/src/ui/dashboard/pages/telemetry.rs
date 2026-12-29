@@ -1030,13 +1030,13 @@ pub fn format_sensor_value(
 }
 
 #[cfg(feature = "advanced-telem")]
-fn draw_p5_footer(lcd: &mut St7567, is_binding: bool, view_mode: TelemViewMode, title: &str) {
+fn draw_p5_footer(lcd: &mut St7567, is_binding: bool, view_mode: TelemViewMode, _title: &str) {
     if is_binding {
         widgets::draw_footer(lcd, "[ESC] Finish Bind");
     } else if view_mode != TelemViewMode::Live {
         widgets::draw_footer_three(lcd, "P5/5", view_mode.badge(), "OK:Mode", true);
     } else {
-        widgets::draw_footer_split(lcd, "P5/5", title);
+        widgets::draw_footer_three(lcd, "P5/5", "LIVE", "OK:Min/Max", false);
     }
 }
 

@@ -62,10 +62,10 @@ fn render_hero_tile(
     }
 
     let invert_alert = meta.is_alert() && blink_on;
-    if val.len() <= 7 {
-        let w = (val.len() as u32) * 8;
-        if invert_alert && w > 0 {
-            lcd.fill_rect(x - 1, 20, w + 2, 13, true);
+    let w8 = St7567::measure_str_8x12(val);
+    if w8 <= 58 {
+        if invert_alert && w8 > 0 {
+            lcd.fill_rect(x - 1, 20, w8 as u32 + 2, 13, true);
             lcd.draw_str_8x12(x, 21, val, true);
         } else {
             lcd.draw_str_8x12(x, 21, val, false);
