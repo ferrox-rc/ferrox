@@ -360,29 +360,84 @@ impl St7567 {
         }
     }
 
-    /// Render a 2x integer-scaled 12x20 bold ASCII string (reuses `FONT_6X10_DATA` with zero extra ROM).
+    /// Pixel advance width for a single character rendered with [`draw_char_12x20`].
+    #[cfg(any(feature = "soaring", test))]
+    #[inline]
+    pub const fn char_width_12x20(c: u8) -> i32 {
+        match c {
+            b'0'..=b'9' | b'-' | b'+' | b'<' | b'>' => 13,
+            b':' => 5,
+            b' ' => 4,
+            _ => 7,
+        }
+    }
+
+    /// Measure exact inked pixel width of a string rendered with [`draw_str_12x20`].
+    #[cfg(any(feature = "soaring", test))]
+    pub fn measure_str_12x20(text: &str) -> i32 {
+        let bytes = text.as_bytes();
+        let mut width = 0i32;
+        for &byte in bytes {
+            width += Self::char_width_12x20(byte);
+        }
+        // Trim trailing inter-character gap so boxes and centering align symmetrically.
+        if let Some(&last) = bytes.last() {
+            if last != b' ' {
+                let gap = match last {
+                    b'0'..=b'9' | b'-' | b'+' | b'<' | b'>' | b':' => 2,
+                    _ => 1,
+                };
+                width = (width - gap).max(0);
+            }
+        }
+        width
+    }
+
+    /// Render a crisp native 11x19 bold numeric character (with baseline-aligned 6x10 fallback).
+    /// Returns the horizontal pixel advance.
+    /// If `invert` is true, lit glyph pixels are cleared (useful over filled inverted bars).
+    #[cfg(any(feature = "soaring", test))]
+    #[inline(never)]
+    pub fn draw_char_12x20(&mut self, x: i32, y: i32, c: u8, invert: bool) -> i32 {
+        let pixel_on = !invert;
+        let glyph_idx = match c {
+            b'0'..=b'9' => Some((c - b'0') as usize),
+            b'-' => Some(10),
+            b'+' => Some(11),
+            b'<' => Some(12),
+            b'>' => Some(13),
+            b':' => {
+                self.fill_rect(x, y + 4, 3, 3, pixel_on);
+                self.fill_rect(x, y + 12, 3, 3, pixel_on);
+                return 5;
+            }
+            b' ' => return 4,
+            _ => {
+                self.draw_char_6x10(x, y + 9, c, invert);
+                return 7;
+            }
+        };
+        if let Some(idx) = glyph_idx {
+            let glyph = &crate::display::fonts::FONT_11X19_NUM_DATA[idx];
+            for (col, &col_bits) in glyph.iter().enumerate() {
+                let px = x + col as i32;
+                for row in 0..19i32 {
+                    if (col_bits & (1u32 << row)) != 0 {
+                        self.set_pixel(px, y + row, pixel_on);
+                    }
+                }
+            }
+        }
+        13
+    }
+
+    /// Render a crisp native 11x19 bold numeric string starting at top-left (x, y).
+    /// If `invert` is true, lit glyph pixels are cleared (useful over filled inverted bars).
     #[cfg(any(feature = "soaring", test))]
     #[inline(never)]
     pub fn draw_str_12x20(&mut self, mut x: i32, y: i32, text: &str, invert: bool) {
         for &byte in text.as_bytes() {
-            if (0x20..=0x7E).contains(&byte) {
-                let glyph = &crate::display::fonts::FONT_6X10_DATA[(byte - 0x20) as usize];
-                for (col, &bits) in glyph.iter().enumerate() {
-                    let bx = x + (col as i32) * 2;
-                    for row in 0..10 {
-                        let on = ((bits >> row) & 1) != 0;
-                        let px = if invert { !on } else { on };
-                        if px {
-                            let by = y + row * 2;
-                            self.set_pixel(bx, by, true);
-                            self.set_pixel(bx + 1, by, true);
-                            self.set_pixel(bx, by + 1, true);
-                            self.set_pixel(bx + 1, by + 1, true);
-                        }
-                    }
-                }
-            }
-            x += 12;
+            x += self.draw_char_12x20(x, y, byte, invert);
         }
     }
 
@@ -576,5 +631,30 @@ mod tests {
                 c
             );
         }
+    }
+
+    #[test]
+    fn test_draw_str_12x20_normal_and_inverted() {
+        assert_eq!(St7567::measure_str_12x20("09:42"), 55);
+        assert_eq!(St7567::measure_str_12x20("+0:12"), 55);
+        assert_eq!(St7567::measure_str_12x20("< 50 >"), 58);
+
+        // Normal mode sets glyph pixels ON
+        let mut normal = St7567::new();
+        normal.draw_str_12x20(4, 14, "+0:12", false);
+        let normal_lit: u32 = normal.framebuffer().iter().map(|b| b.count_ones()).sum();
+        assert!(normal_lit > 150);
+
+        // Inverted mode over a solid black box clears the exact same glyph pixels to OFF
+        let mut inv = St7567::new();
+        let box_w = (St7567::measure_str_12x20("+0:12") + 6) as u32;
+        let box_h = 23u32;
+        inv.fill_rect(1, 12, box_w, box_h, true);
+        let full_box_lit: u32 = inv.framebuffer().iter().map(|b| b.count_ones()).sum();
+        assert_eq!(full_box_lit, box_w * box_h);
+
+        inv.draw_str_12x20(4, 14, "+0:12", true);
+        let inv_lit: u32 = inv.framebuffer().iter().map(|b| b.count_ones()).sum();
+        assert_eq!(inv_lit, full_box_lit - normal_lit);
     }
 }

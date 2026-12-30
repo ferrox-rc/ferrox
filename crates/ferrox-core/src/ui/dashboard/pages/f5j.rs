@@ -107,13 +107,14 @@ fn render_landing_prompt(lcd: &mut St7567, storage: &RadioStorage, f5j: &F5jEngi
     let title_x = ((w - (title.len() as i32 * 4)) / 2).max(2);
     lcd.draw_str_4x6(title_x, 12, title, true);
 
-    // Large 12x20 landing bonus selector: "< 50 >"
+    // Large crisp 11x19 landing bonus selector: "< 50 >"
     let mut b_buf = [b' '; 8];
     let mut bp = push_str_ascii(&mut b_buf, 0, b"< ");
     bp = push_u32_pad2(&mut b_buf, bp, f5j.landing_bonus_pts as u32);
     bp = push_str_ascii(&mut b_buf, bp, b" >");
-    let bx = ((w - (bp as i32 * 12)) / 2).max(2);
-    lcd.draw_str_12x20(bx, 22, ascii_as_str(&b_buf[..bp]), false);
+    let b_str = ascii_as_str(&b_buf[..bp]);
+    let bx = ((w - St7567::measure_str_12x20(b_str)) / 2).max(2);
+    lcd.draw_str_12x20(bx, 22, b_str, false);
 
     // Flight summary + live net score line (y = 45)
     let mut s_buf = [b' '; 36];
@@ -164,11 +165,12 @@ fn render_hud(
         cp = push_mmss(&mut cd_buf, cp, abs_rem);
     }
     let cd_str = ascii_as_str(&cd_buf[..cp]);
+    let cd_w = St7567::measure_str_12x20(cd_str);
     if overtime {
-        lcd.fill_rect(1, 13, (cp as u32) * 12 + 2, 22, true);
-        lcd.draw_str_12x20(2, 14, cd_str, true);
+        lcd.fill_rect(1, 12, (cd_w + 6) as u32, 23, true);
+        lcd.draw_str_12x20(4, 14, cd_str, true);
     } else {
-        lcd.draw_str_12x20(2, 14, cd_str, false);
+        lcd.draw_str_12x20(4, 14, cd_str, false);
     }
 
     // --- 2. Right Status Column (x >= 68): Phase Badge + Active Motor/Zoom/Start Readout ---
@@ -556,6 +558,24 @@ mod tests {
             .map(|b| b.count_ones())
             .sum::<u32>();
         assert!(graph_lit > 100);
+
+        // 3. Overtime inverted countdown box clears glyph pixels to OFF (not solid black)
+        lcd.clear_buffer();
+        render(&mut lcd, &storage, &telem, &f5j, 615_000, false);
+        let mut box_off = 0u32;
+        let mut box_on = 0u32;
+        for y in 12..35usize {
+            let page = y / 8;
+            let bit = 1u8 << (y % 8);
+            for x in 1..62usize {
+                if (lcd.framebuffer()[page * ActiveBoard::DISPLAY_WIDTH + x] & bit) != 0 {
+                    box_on += 1;
+                } else {
+                    box_off += 1;
+                }
+            }
+        }
+        assert!(box_on > 500 && box_off > 150);
     }
 
     #[test]
