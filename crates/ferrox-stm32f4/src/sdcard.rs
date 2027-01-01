@@ -48,21 +48,21 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
     fn spi_transfer_byte(&self, byte: u8) -> u8 {
         let spi2 = unsafe { &*pac::SPI2::ptr() };
         let mut timeout = 100_000u32;
-        while (spi2.sr.read().bits() & (1 << 1)) == 0 && timeout > 0 {
+        while (spi2.sr().read().bits() & (1 << 1)) == 0 && timeout > 0 {
             timeout -= 1;
         }
         if timeout == 0 {
             return 0xFF;
         }
-        spi2.dr.write(|w| unsafe { w.bits(byte as u32) });
+        spi2.dr().write(|w| unsafe { w.bits((byte as u32) as u16) });
         timeout = 100_000;
-        while (spi2.sr.read().bits() & (1 << 0)) == 0 && timeout > 0 {
+        while (spi2.sr().read().bits() & (1 << 0)) == 0 && timeout > 0 {
             timeout -= 1;
         }
         if timeout == 0 {
             return 0xFF;
         }
-        spi2.dr.read().bits() as u8
+        spi2.dr().read().bits() as u8
     }
 
     fn send_cmd(&self, cmd: u8, arg: u32, crc: u8) -> u8 {
@@ -93,7 +93,7 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
                 return true;
             }
             if (i & 0xFF) == 0 {
-                unsafe { (&*pac::IWDG::ptr()).kr.write(|w| w.bits(0xAAAA)) };
+                unsafe { (&*pac::IWDG::ptr()).kr().write(|w| w.bits(0xAAAA)) };
                 ferrox_core::rf::mpm::pump_if_due(ferrox_core::time::millis());
             }
         }
@@ -114,35 +114,35 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
         }
 
         // 2. Enable SPI2 clock (bit 14 of APB1ENR)
-        rcc.apb1enr
+        rcc.apb1enr()
             .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 14)) });
-        let _ = rcc.apb1enr.read().bits();
+        let _ = rcc.apb1enr().read().bits();
 
         // 3. Configure CS pin as output, drive high
         H::SD_CS.enable_clock_and_output(true);
 
         // 4. Configure SCK, MISO, MOSI as AF5 (SPI2) with High Speed
         let configure_spi_pin = |pin_def: PinDef| {
-            rcc.ahb1enr
+            rcc.ahb1enr()
                 .modify(|r, w| unsafe { w.bits(r.bits() | pin_def.rcc_ahb1_bit()) });
-            let _ = rcc.ahb1enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
             let gpio = unsafe { &*pin_def.gpio_ptr() };
             let pin = pin_def.pin;
             let shift = pin * 2;
-            gpio.moder
+            gpio.moder()
                 .modify(|r, w| unsafe { w.bits((r.bits() & !(0x03 << shift)) | (0x02 << shift)) });
-            gpio.ospeedr
+            gpio.ospeedr()
                 .modify(|r, w| unsafe { w.bits((r.bits() & !(0x03 << shift)) | (0x02 << shift)) });
-            gpio.pupdr
+            gpio.pupdr()
                 .modify(|r, w| unsafe { w.bits((r.bits() & !(0x03 << shift)) | (0x01 << shift)) });
             if pin < 8 {
                 let af_shift = pin * 4;
-                gpio.afrl.modify(|r, w| unsafe {
+                gpio.afrl().modify(|r, w| unsafe {
                     w.bits((r.bits() & !(0x0F << af_shift)) | (0x05 << af_shift))
                 });
             } else {
                 let af_shift = (pin - 8) * 4;
-                gpio.afrh.modify(|r, w| unsafe {
+                gpio.afrh().modify(|r, w| unsafe {
                     w.bits((r.bits() & !(0x0F << af_shift)) | (0x05 << af_shift))
                 });
             }
@@ -154,7 +154,7 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
 
         // 5. Initialize SPI2 at slow speed: APB1 / 128 = 42MHz / 128 = ~328 kHz, Master, 8-bit, Mode 0
         // CR1: MSTR (bit 2), BR = 0b110 (bits 5..3 = 6 -> /128), SSM (bit 9), SSI (bit 8), SPE (bit 6)
-        spi2.cr1
+        spi2.cr1()
             .write(|w| unsafe { w.bits((1 << 2) | (0b110 << 3) | (1 << 9) | (1 << 8) | (1 << 6)) });
 
         // 6. Send >= 80 dummy clocks with CS high to allow SD card internal reset
@@ -205,7 +205,7 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
                 break;
             }
             unsafe {
-                (&*pac::IWDG::ptr()).kr.write(|w| w.bits(0xAAAA));
+                (&*pac::IWDG::ptr()).kr().write(|w| w.bits(0xAAAA));
             }
             cortex_m::asm::delay(crate::chip::CYCLES_PER_MS); // 1 ms delay
         }
@@ -232,7 +232,7 @@ impl<H: Qx7HalDescriptor> SpiSdCard<H> {
         self.sector_count = self.read_csd_sector_count().unwrap_or(0);
 
         // 11. Switch SPI2 to high speed: APB1 / 4 = 42MHz / 4 = 10.5 MHz (BR = 0b001)
-        spi2.cr1
+        spi2.cr1()
             .modify(|r, w| unsafe { w.bits((r.bits() & !(0x07 << 3)) | (0b001 << 3)) });
 
         self.is_initialized = true;

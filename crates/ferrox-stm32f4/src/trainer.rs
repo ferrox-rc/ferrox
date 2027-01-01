@@ -28,23 +28,23 @@ impl TrainerDriver for Stm32f4TrainerDriver {
 
         unsafe {
             // Enable GPIOC (AHB1) and TIM3 (APB1)
-            rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 2)));
-            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 1)));
+            rcc.ahb1enr().modify(|r, w| w.bits(r.bits() | (1 << 2)));
+            rcc.apb1enr().modify(|r, w| w.bits(r.bits() | (1 << 1)));
 
             // PC8 (PPM_IN): AF2 (TIM3_CH3)
             gpioc
-                .moder
+                .moder()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
             gpioc
-                .afrh
+                .afrh()
                 .modify(|r, w| w.bits((r.bits() & !(0x0F << 0)) | (0x02 << 0)));
 
             // PC9 (PPM_OUT): AF2 (TIM3_CH4)
             gpioc
-                .moder
+                .moder()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 18)) | (0x02 << 18)));
             gpioc
-                .afrh
+                .afrh()
                 .modify(|r, w| w.bits((r.bits() & !(0x0F << 4)) | (0x02 << 4)));
         }
 

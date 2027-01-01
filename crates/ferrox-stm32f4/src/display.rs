@@ -28,10 +28,10 @@ impl<H: Qx7HalDescriptor> St7567SpiBus<H> {
         unsafe {
             if is_data {
                 // PC11 HIGH for Data
-                gpioc.bsrr.write(|w| w.bits(1 << 11));
+                gpioc.bsrr().write(|w| w.bits(1 << 11));
             } else {
                 // PC11 LOW for Command
-                gpioc.bsrr.write(|w| w.bits(1 << (11 + 16)));
+                gpioc.bsrr().write(|w| w.bits(1 << (11 + 16)));
             }
 
             // Assert NCS LOW
@@ -39,25 +39,25 @@ impl<H: Qx7HalDescriptor> St7567SpiBus<H> {
 
             // Wait until TX buffer empty (TXE = bit 1 in SPI_SR)
             let mut timeout = 50_000u32;
-            while (spi3.sr.read().bits() & (1 << 1)) == 0 && timeout > 0 {
+            while (spi3.sr().read().bits() & (1 << 1)) == 0 && timeout > 0 {
                 timeout -= 1;
             }
             if timeout > 0 {
                 // Drain any stale RXNE before starting transfer (RM0090 28.3.3)
-                let _ = spi3.dr.read().bits();
-                spi3.dr.write(|w| w.bits(byte as u32));
+                let _ = spi3.dr().read().bits();
+                spi3.dr().write(|w| w.bits((byte as u32) as u16));
 
                 // Wait for RXNE (bit 0) — only set after all 8 SCK bits finish
                 timeout = 50_000;
-                while (spi3.sr.read().bits() & (1 << 0)) == 0 && timeout > 0 {
+                while (spi3.sr().read().bits() & (1 << 0)) == 0 && timeout > 0 {
                     timeout -= 1;
                 }
-                let _ = spi3.dr.read().bits();
+                let _ = spi3.dr().read().bits();
             }
 
             // Wait until SPI3 is no longer busy before deasserting NCS (RM0090 28.3.3)
             timeout = 50_000;
-            while (spi3.sr.read().bits() & (1 << 7)) != 0 && timeout > 0 {
+            while (spi3.sr().read().bits() & (1 << 7)) != 0 && timeout > 0 {
                 timeout -= 1;
             }
 
@@ -71,29 +71,29 @@ impl<H: Qx7HalDescriptor> St7567SpiBus<H> {
         let spi3 = unsafe { &*pac::SPI3::ptr() };
 
         unsafe {
-            gpioc.bsrr.write(|w| w.bits(1 << 11)); // A0 = HIGH (Data)
+            gpioc.bsrr().write(|w| w.bits(1 << 11)); // A0 = HIGH (Data)
             H::LCD_NCS_PIN.set_low();
 
-            let _ = spi3.dr.read().bits(); // Clear any stale RXNE
+            let _ = spi3.dr().read().bits(); // Clear any stale RXNE
             for &byte in data {
                 let mut timeout = 50_000u32;
-                while (spi3.sr.read().bits() & (1 << 1)) == 0 && timeout > 0 {
+                while (spi3.sr().read().bits() & (1 << 1)) == 0 && timeout > 0 {
                     timeout -= 1;
                 }
                 if timeout == 0 {
                     break;
                 }
-                spi3.dr.write(|w| w.bits(byte as u32));
+                spi3.dr().write(|w| w.bits((byte as u32) as u16));
 
                 timeout = 50_000;
-                while (spi3.sr.read().bits() & (1 << 0)) == 0 && timeout > 0 {
+                while (spi3.sr().read().bits() & (1 << 0)) == 0 && timeout > 0 {
                     timeout -= 1;
                 }
-                let _ = spi3.dr.read().bits();
+                let _ = spi3.dr().read().bits();
             }
 
             let mut timeout = 50_000u32;
-            while (spi3.sr.read().bits() & (1 << 7)) != 0 && timeout > 0 {
+            while (spi3.sr().read().bits() & (1 << 7)) != 0 && timeout > 0 {
                 timeout -= 1;
             }
 
@@ -124,48 +124,48 @@ impl<H: Qx7HalDescriptor> DisplayBus for St7567SpiBus<H> {
 
         unsafe {
             // 1. Enable Clocks: GPIOA, GPIOC, GPIOD (AHB1) + SPI3, TIM4 (APB1)
-            rcc.ahb1enr
+            rcc.ahb1enr()
                 .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 2) | (1 << 3)));
-            let _ = rcc.ahb1enr.read().bits();
-            rcc.apb1enr
+            let _ = rcc.ahb1enr().read().bits();
+            rcc.apb1enr()
                 .modify(|r, w| w.bits(r.bits() | (1 << 15) | (1 << 2)));
-            let _ = rcc.apb1enr.read().bits();
+            let _ = rcc.apb1enr().read().bits();
 
             // 2. LCD NCS: GPIO Output, High Speed, default HIGH (deselected)
             H::LCD_NCS_PIN.enable_clock_and_output(true);
             let ncs_gpio = &*H::LCD_NCS_PIN.gpio_ptr();
             ncs_gpio
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits(r.bits() | (0x03 << (H::LCD_NCS_PIN.pin * 2))));
 
             // 3. PC11 (A0/DC): GPIO Output, High Speed
             gpioc
-                .moder
+                .moder()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 22)) | (0x01 << 22)));
-            gpioc.ospeedr.modify(|r, w| w.bits(r.bits() | (0x03 << 22)));
+            gpioc.ospeedr().modify(|r, w| w.bits(r.bits() | (0x03 << 22)));
 
             // 4. LCD RST: GPIO Output, default HIGH
             H::LCD_RST_PIN.enable_clock_and_output(true);
 
             // 5. PC10 (SCK), PC12 (MOSI): AF6 (SPI3), Very High Speed
-            gpioc.moder.modify(|r, w| {
+            gpioc.moder().modify(|r, w| {
                 w.bits((r.bits() & !((0x03 << 20) | (0x03 << 24))) | (0x02 << 20) | (0x02 << 24))
             });
             gpioc
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits(r.bits() | (0x03 << 20) | (0x03 << 24)));
-            gpioc.afrh.modify(|r, w| {
+            gpioc.afrh().modify(|r, w| {
                 let mask = (0x0F << 8) | (0x0F << 16);
                 let af6 = (0x06 << 8) | (0x06 << 16);
                 w.bits((r.bits() & !mask) | af6)
             });
 
             // 6. Reset SPI3 to clear any bootloader DMA/IRQ state, then configure Master 8-bit
-            rcc.apb1rstr.modify(|r, w| w.bits(r.bits() | (1 << 15)));
-            rcc.apb1rstr.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
-            spi3.cr1.write(|w| w.bits(0));
-            spi3.cr2.write(|w| w.bits(0));
-            spi3.cr1.write(|w| {
+            rcc.apb1rstr().modify(|r, w| w.bits(r.bits() | (1 << 15)));
+            rcc.apb1rstr().modify(|r, w| w.bits(r.bits() & !(1 << 15)));
+            spi3.cr1().write(|w| w.bits(0));
+            spi3.cr2().write(|w| w.bits(0));
+            spi3.cr1().write(|w| {
                 w.bits(
                     (1 << 9)   // SSM
                     | (1 << 8) // SSI
@@ -179,45 +179,45 @@ impl<H: Qx7HalDescriptor> DisplayBus for St7567SpiBus<H> {
 
             // 7. Backlight PWM: TIM1_CH3 on PA10 (X9 Lite / X9 Lite S) or TIM4_CH2 on PD13 (+ CH4 PD15 on X9D+)
             if H::HAS_TIM1_CH3_PA10_BACKLIGHT {
-                rcc.apb2enr.modify(|r, w| w.bits(r.bits() | (1 << 0))); // TIM1EN
-                let _ = rcc.apb2enr.read().bits();
+                rcc.apb2enr().modify(|r, w| w.bits(r.bits() | (1 << 0))); // TIM1EN
+                let _ = rcc.apb2enr().read().bits();
                 gpioa
-                    .moder
+                    .moder()
                     .modify(|r, w| w.bits((r.bits() & !(0x03 << 20)) | (0x02 << 20)));
                 gpioa
-                    .afrh
+                    .afrh()
                     .modify(|r, w| w.bits((r.bits() & !(0x0F << 8)) | (0x01 << 8))); // AF1 TIM1
                 let tim1 = &*pac::TIM1::ptr();
                 let psc = (crate::chip::TIM_APB2_HZ / 1_000_000) - 1;
-                tim1.psc.write(|w| w.bits(psc));
-                tim1.arr.write(|w| w.bits(999));
+                tim1.psc().write(|w| w.bits(psc));
+                tim1.arr().write(|w| w.bits(999));
                 tim1.ccr3().write(|w| w.bits(999)); // Initial 100% duty
                 tim1.ccmr2_output()
                     .modify(|r, w| w.bits((r.bits() & !0x7F) | (0x06 << 4) | (1 << 3))); // OC3M=PWM1, OC3PE
-                tim1.ccer.modify(|r, w| w.bits(r.bits() | (1 << 8))); // CC3E
-                tim1.bdtr.modify(|r, w| w.bits(r.bits() | (1 << 15))); // MOE (required on TIM1)
-                tim1.egr.write(|w| w.bits(1));
-                tim1.cr1.modify(|r, w| w.bits(r.bits() | 0x01)); // CEN
+                tim1.ccer().modify(|r, w| w.bits(r.bits() | (1 << 8))); // CC3E
+                tim1.bdtr().modify(|r, w| w.bits(r.bits() | (1 << 15))); // MOE (required on TIM1)
+                tim1.egr().write(|w| w.bits(1));
+                tim1.cr1().modify(|r, w| w.bits(r.bits() | 0x01)); // CEN
             } else {
                 gpiod
-                    .moder
+                    .moder()
                     .modify(|r, w| w.bits((r.bits() & !(0x03 << 26)) | (0x02 << 26)));
                 gpiod
-                    .afrh
+                    .afrh()
                     .modify(|r, w| w.bits((r.bits() & !(0x0F << 20)) | (0x02 << 20)));
                 if H::HAS_DUAL_BACKLIGHT_PD13_PD15 {
                     gpiod
-                        .moder
+                        .moder()
                         .modify(|r, w| w.bits((r.bits() & !(0x03 << 30)) | (0x02 << 30)));
                     gpiod
-                        .afrh
+                        .afrh()
                         .modify(|r, w| w.bits((r.bits() & !(0x0F << 28)) | (0x02 << 28)));
                 }
 
                 // TIM4 PWM Setup: TIM_APB1_HZ / 1 MHz -> 1 kHz PWM (ARR = 999)
                 let psc = (crate::chip::TIM_APB1_HZ / 1_000_000) - 1;
-                tim4.psc.write(|w| w.bits(psc));
-                tim4.arr.write(|w| w.bits(999));
+                tim4.psc().write(|w| w.bits(psc));
+                tim4.arr().write(|w| w.bits(999));
                 tim4.ccr2().write(|w| w.bits(999)); // Initial 100% duty
                 tim4.ccmr1_output()
                     .modify(|r, w| w.bits((r.bits() & !(0x7F << 8)) | (0x06 << 12) | (1 << 11)));
@@ -228,9 +228,9 @@ impl<H: Qx7HalDescriptor> DisplayBus for St7567SpiBus<H> {
                         .modify(|r, w| w.bits((r.bits() & !(0x7F << 8)) | (0x06 << 12) | (1 << 11)));
                     ccer_bits |= 1 << 12; // CC4E
                 }
-                tim4.ccer.modify(|r, w| w.bits(r.bits() | ccer_bits));
-                tim4.egr.write(|w| w.bits(1));
-                tim4.cr1.modify(|r, w| w.bits(r.bits() | 0x01)); // CEN
+                tim4.ccer().modify(|r, w| w.bits(r.bits() | ccer_bits));
+                tim4.egr().write(|w| w.bits(1));
+                tim4.cr1().modify(|r, w| w.bits(r.bits() | 0x01)); // CEN
             }
 
             // 8. Hardware Reset Pulse

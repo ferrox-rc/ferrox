@@ -93,23 +93,23 @@ impl ToneOutput for DacToneBuzzer {
 
         unsafe {
             if self.is_playing {
-                tim5.arr.write(|w| w.bits(arr));
-                if tim5.cnt.read().bits() > arr {
-                    tim5.cnt.write(|w| w.bits(0));
+                tim5.arr().write(|w| w.bits(arr));
+                if tim5.cnt().read().bits() > arr {
+                    tim5.cnt().write(|w| w.bits(0));
                 }
                 return;
             }
 
-            tim5.cr1.write(|w| w.bits(0));
+            tim5.cr1().write(|w| w.bits(0));
             let lut_ptr = core::ptr::addr_of!(SCALED_SINE_LUT.0) as u32;
             crate::audio::start_dac1_circular_dma(lut_ptr, SINE_SAMPLES as u32, 0b011); // TSEL1 = 011 (TIM5_TRGO)
 
             // Configure TIM5: PSC = 0, ARR = arr, MMS = 0b010 (Update -> TRGO), CEN = 1
-            tim5.psc.write(|w| w.bits(0));
-            tim5.arr.write(|w| w.bits(arr));
-            tim5.cr2.write(|w| w.bits(0b010 << 4)); // MMS = Update
-            tim5.egr.write(|w| w.bits(1));
-            tim5.cr1.write(|w| w.bits(1)); // CEN
+            tim5.psc().write(|w| w.bits(0));
+            tim5.arr().write(|w| w.bits(arr));
+            tim5.cr2().write(|w| w.bits(0b010 << 4)); // MMS = Update
+            tim5.egr().write(|w| w.bits(1));
+            tim5.cr1().write(|w| w.bits(1)); // CEN
 
             crate::audio::unmute_amp();
         }
@@ -126,7 +126,7 @@ impl ToneOutput for DacToneBuzzer {
         let tim5 = unsafe { &*pac::TIM5::ptr() };
 
         unsafe {
-            tim5.cr1.write(|w| w.bits(0));
+            tim5.cr1().write(|w| w.bits(0));
             crate::audio::stop_dac1_dma_keep_amp_warm();
         }
 

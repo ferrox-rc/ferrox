@@ -31,17 +31,17 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
     fn wait_while_busy(&self) {
         let i2c1 = unsafe { &*pac::I2C1::ptr() };
         let mut timeout = 100_000u32;
-        while (i2c1.sr2.read().bits() & (1 << 1)) != 0 && timeout > 0 {
+        while (i2c1.sr2().read().bits() & (1 << 1)) != 0 && timeout > 0 {
             timeout -= 1;
         }
     }
 
     fn send_start(&self) -> Result<(), ()> {
         let i2c1 = unsafe { &*pac::I2C1::ptr() };
-        i2c1.cr1
+        i2c1.cr1()
             .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 8)) }); // START
         let mut timeout = 100_000u32;
-        while (i2c1.sr1.read().bits() & (1 << 0)) == 0 {
+        while (i2c1.sr1().read().bits() & (1 << 0)) == 0 {
             // SB bit
             timeout -= 1;
             if timeout == 0 {
@@ -54,15 +54,15 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
     fn send_addr(&self, addr_7bit: u8, is_read: bool) -> Result<(), ()> {
         let i2c1 = unsafe { &*pac::I2C1::ptr() };
         let val = (addr_7bit << 1) | (is_read as u8);
-        i2c1.dr.write(|w| unsafe { w.bits(val as u32) });
+        i2c1.dr().write(|w| unsafe { w.bits((val as u32) as u16) });
 
         let mut timeout = 100_000u32;
-        while (i2c1.sr1.read().bits() & (1 << 1)) == 0 {
+        while (i2c1.sr1().read().bits() & (1 << 1)) == 0 {
             // ADDR bit
             timeout -= 1;
-            if (i2c1.sr1.read().bits() & (1 << 10)) != 0 {
+            if (i2c1.sr1().read().bits() & (1 << 10)) != 0 {
                 // AF bit (NACK)
-                i2c1.sr1
+                i2c1.sr1()
                     .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 10)) });
                 return Err(());
             }
@@ -71,30 +71,30 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
             }
         }
         // Clear ADDR flag by reading SR1 and SR2
-        let _ = i2c1.sr1.read();
-        let _ = i2c1.sr2.read();
+        let _ = i2c1.sr1().read();
+        let _ = i2c1.sr2().read();
         Ok(())
     }
 
     fn write_byte(&self, byte: u8) -> Result<(), ()> {
         let i2c1 = unsafe { &*pac::I2C1::ptr() };
         let mut timeout = 100_000u32;
-        while (i2c1.sr1.read().bits() & (1 << 7)) == 0 {
+        while (i2c1.sr1().read().bits() & (1 << 7)) == 0 {
             // TXE bit
             timeout -= 1;
             if timeout == 0 {
                 return Err(());
             }
         }
-        i2c1.dr.write(|w| unsafe { w.bits(byte as u32) });
+        i2c1.dr().write(|w| unsafe { w.bits((byte as u32) as u16) });
 
         timeout = 100_000;
-        while (i2c1.sr1.read().bits() & (1 << 2)) == 0 {
+        while (i2c1.sr1().read().bits() & (1 << 2)) == 0 {
             // BTF bit
             timeout -= 1;
-            if (i2c1.sr1.read().bits() & (1 << 10)) != 0 {
+            if (i2c1.sr1().read().bits() & (1 << 10)) != 0 {
                 // AF bit (NACK)
-                i2c1.sr1
+                i2c1.sr1()
                     .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 10)) });
                 return Err(());
             }
@@ -107,7 +107,7 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
 
     fn send_stop(&self) {
         let i2c1 = unsafe { &*pac::I2C1::ptr() };
-        i2c1.cr1
+        i2c1.cr1()
             .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 9)) }); // STOP
     }
 
@@ -132,33 +132,33 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
 
         unsafe {
             // Enable I2C1 (bit 21) in APB1ENR
-            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 21)));
-            let _ = rcc.apb1enr.read().bits();
+            rcc.apb1enr().modify(|r, w| w.bits(r.bits() | (1 << 21)));
+            let _ = rcc.apb1enr().read().bits();
 
             // Configure Write Protect pin: Push-Pull Output, driven LOW (write enabled)
             H::EEPROM_WP.enable_clock_and_output(false);
 
             // Configure SCL and SDA pins: AF4 Open-Drain with pull-up
             let configure_i2c_pin = |pin_def: PinDef| {
-                rcc.ahb1enr
+                rcc.ahb1enr()
                     .modify(|r, w| w.bits(r.bits() | pin_def.rcc_ahb1_bit()));
-                let _ = rcc.ahb1enr.read().bits();
+                let _ = rcc.ahb1enr().read().bits();
                 let gpio = &*pin_def.gpio_ptr();
                 let pin = pin_def.pin;
                 let shift = pin * 2;
-                gpio.moder
+                gpio.moder()
                     .modify(|r, w| w.bits((r.bits() & !(0x03 << shift)) | (0x02 << shift)));
-                gpio.otyper.modify(|r, w| w.bits(r.bits() | (1 << pin)));
-                gpio.pupdr
+                gpio.otyper().modify(|r, w| w.bits(r.bits() | (1 << pin)));
+                gpio.pupdr()
                     .modify(|r, w| w.bits((r.bits() & !(0x03 << shift)) | (0x01 << shift)));
                 if pin < 8 {
                     let af_shift = pin * 4;
-                    gpio.afrl.modify(|r, w| {
+                    gpio.afrl().modify(|r, w| {
                         w.bits((r.bits() & !(0x0F << af_shift)) | (0x04 << af_shift))
                     });
                 } else {
                     let af_shift = (pin - 8) * 4;
-                    gpio.afrh.modify(|r, w| {
+                    gpio.afrh().modify(|r, w| {
                         w.bits((r.bits() & !(0x0F << af_shift)) | (0x04 << af_shift))
                     });
                 }
@@ -168,16 +168,16 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
             configure_i2c_pin(H::EEPROM_SDA);
 
             // Software reset I2C1
-            i2c1.cr1.modify(|r, w| w.bits(r.bits() | (1 << 15)));
+            i2c1.cr1().modify(|r, w| w.bits(r.bits() | (1 << 15)));
             cortex_m::asm::delay(crate::chip::CYCLES_PER_US * 10);
-            i2c1.cr1.modify(|r, w| w.bits(r.bits() & !(1 << 15)));
+            i2c1.cr1().modify(|r, w| w.bits(r.bits() & !(1 << 15)));
 
             // Configure I2C1: 400 kHz Fast Mode (30 MHz APB1 on F205, 42 MHz APB1 on F407)
-            i2c1.cr2.write(|w| w.bits(crate::chip::I2C_APB1_MHZ));
-            i2c1.ccr.write(|w| w.bits(0x8000 | crate::chip::I2C_CCR_400K));
-            i2c1.trise.write(|w| w.bits(crate::chip::I2C_TRISE_400K));
+            i2c1.cr2().write(|w| w.bits(crate::chip::I2C_APB1_MHZ as u16));
+            i2c1.ccr().write(|w| w.bits((0x8000 | crate::chip::I2C_CCR_400K) as u16));
+            i2c1.trise().write(|w| w.bits(crate::chip::I2C_TRISE_400K as u16));
             // Enable peripheral
-            i2c1.cr1.modify(|r, w| w.bits(r.bits() | 0x01));
+            i2c1.cr1().modify(|r, w| w.bits(r.bits() | 0x01));
         }
 
         // On classic X9D+ (pre-2019), initialize CAT5137 I2C digital volume pot (0x2E) so speaker audio is audible
@@ -219,85 +219,85 @@ impl<H: Qx7HalDescriptor> PocketEepromI2cBus<H> {
                 // RM0090 EV6_1: clear ACK and set STOP atomically with ADDR clear
                 cortex_m::interrupt::free(|_| -> Result<(), ()> {
                     self.send_addr(EEPROM_ADDR, true)?;
-                    i2c1.cr1
+                    i2c1.cr1()
                         .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 10)) });
                     self.send_stop();
                     Ok(())
                 })?;
 
                 let mut timeout = 100_000u32;
-                while (i2c1.sr1.read().bits() & (1 << 6)) == 0 {
+                while (i2c1.sr1().read().bits() & (1 << 6)) == 0 {
                     timeout -= 1;
                     if timeout == 0 {
                         return Err(());
                     }
                 }
-                buf[0] = i2c1.dr.read().bits() as u8;
-                i2c1.cr1
+                buf[0] = i2c1.dr().read().bits() as u8;
+                i2c1.cr1()
                     .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 10)) });
                 return Ok(());
             }
 
             if len == 2 {
                 // RM0090 §27.3.3 2-byte master receive: set POS + ACK, clear ADDR atomically with ACK=0, wait BTF
-                i2c1.cr1
+                i2c1.cr1()
                     .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 11) | (1 << 10)) }); // POS | ACK
                 cortex_m::interrupt::free(|_| -> Result<(), ()> {
                     self.send_addr(EEPROM_ADDR, true)?;
-                    i2c1.cr1
+                    i2c1.cr1()
                         .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 10)) }); // ACK = 0
                     Ok(())
                 })?;
 
                 let mut timeout = 100_000u32;
-                while (i2c1.sr1.read().bits() & (1 << 2)) == 0 {
+                while (i2c1.sr1().read().bits() & (1 << 2)) == 0 {
                     // BTF bit
                     timeout -= 1;
                     if timeout == 0 {
-                        i2c1.cr1
+                        i2c1.cr1()
                             .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 11)) });
                         return Err(());
                     }
                 }
                 cortex_m::interrupt::free(|_| {
                     self.send_stop();
-                    buf[0] = i2c1.dr.read().bits() as u8;
+                    buf[0] = i2c1.dr().read().bits() as u8;
                 });
-                buf[1] = i2c1.dr.read().bits() as u8;
-                i2c1.cr1
+                buf[1] = i2c1.dr().read().bits() as u8;
+                i2c1.cr1()
                     .modify(|r, w| unsafe { w.bits((r.bits() & !(1 << 11)) | (1 << 10)) });
                 return Ok(());
             }
 
             self.send_addr(EEPROM_ADDR, true)?;
             // Multiple bytes read (>2)
-            i2c1.cr1
+            i2c1.cr1()
                 .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 10)) }); // ACK enabled
             for (i, byte) in buf.iter_mut().enumerate() {
                 if i == len - 1 {
                     // Disable ACK and send STOP on last byte
-                    i2c1.cr1
+                    i2c1.cr1()
                         .modify(|r, w| unsafe { w.bits(r.bits() & !(1 << 10)) });
                     self.send_stop();
                 }
 
                 let mut timeout = 100_000u32;
-                while (i2c1.sr1.read().bits() & (1 << 6)) == 0 {
+                while (i2c1.sr1().read().bits() & (1 << 6)) == 0 {
                     // RXNE bit
                     timeout -= 1;
                     if timeout == 0 {
                         return Err(());
                     }
                 }
-                *byte = i2c1.dr.read().bits() as u8;
+                *byte = i2c1.dr().read().bits() as u8;
             }
 
-            i2c1.cr1
+            i2c1.cr1()
                 .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 10)) }); // Restore ACK
             Ok(())
         })() {
             self.send_stop();
-            i2c1.cr1
+            i2c1.cr1()
                 .modify(|r, w| unsafe { w.bits((r.bits() & !(1 << 11)) | (1 << 10)) });
             return Err(e);
         }
