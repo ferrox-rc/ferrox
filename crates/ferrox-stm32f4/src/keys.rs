@@ -34,7 +34,7 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
 
         // 1. Enable AHB1 GPIO clocks
         unsafe {
-            rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | 0x7F)); // GPIOA..GPIOG
+            rcc.ahb1enr().modify(|r, w| w.bits(r.bits() | 0x7F)); // GPIOA..GPIOG
         }
 
         // 2. Configure Trim Switches
@@ -76,13 +76,13 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
                 let pin_b = H::ROTENC_PIN_B;
                 let mask = (0x03 << (pin_a * 2)) | (0x03 << (pin_b * 2));
                 let pullup = (0x01 << (pin_a * 2)) | (0x01 << (pin_b * 2));
-                gpioe.moder.modify(|r, w| w.bits(r.bits() & !mask));
+                gpioe.moder().modify(|r, w| w.bits(r.bits() & !mask));
                 gpioe
-                    .pupdr
+                    .pupdr()
                     .modify(|r, w| w.bits((r.bits() & !mask) | pullup));
 
                 // Read initial encoder state
-                let e_idr = gpioe.idr.read().bits();
+                let e_idr = gpioe.idr().read().bits();
                 let a = (e_idr >> pin_a) & 1;
                 let b = (e_idr >> pin_b) & 1;
                 self.prev_enc_state = (a | (b << 1)) as u8;
@@ -150,7 +150,7 @@ impl<H: Qx7HalDescriptor> KeyDriver for Qx7KeyDriver<H> {
         if H::HAS_ROTARY_ENCODER {
             unsafe {
                 let gpioe = &*pac::GPIOE::ptr();
-                let e_idr = gpioe.idr.read().bits();
+                let e_idr = gpioe.idr().read().bits();
                 let a = (e_idr >> H::ROTENC_PIN_A) & 1;
                 let b = (e_idr >> H::ROTENC_PIN_B) & 1;
                 let enc_cur = (a | (b << 1)) as u8;

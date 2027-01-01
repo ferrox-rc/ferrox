@@ -70,7 +70,7 @@ impl Stm32f4AudioDriver {
 
     fn current_dma_pos() -> usize {
         let dma1 = unsafe { &*pac::DMA1::ptr() };
-        let ndtr = dma1.st[5].ndtr.read().bits() as usize;
+        let ndtr = dma1.st(5).ndtr().read().bits() as usize;
         if ndtr == 0 || ndtr > BUF_LEN {
             0
         } else {
@@ -112,31 +112,31 @@ pub(crate) unsafe fn init_dac1_hw() {
     let dac = &*pac::DAC::ptr();
 
     // Enable GPIOA, GPIOE, DMA1 clocks (AHB1) and TIM5, TIM6, DAC clocks (APB1)
-    rcc.ahb1enr
+    rcc.ahb1enr()
         .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 4) | (1 << 21)));
-    rcc.apb1enr
+    rcc.apb1enr()
         .modify(|r, w| w.bits(r.bits() | (1 << 3) | (1 << 4) | (1 << 29)));
-    let _ = rcc.ahb1enr.read().bits();
-    let _ = rcc.apb1enr.read().bits();
+    let _ = rcc.ahb1enr().read().bits();
+    let _ = rcc.apb1enr().read().bits();
 
     // Ensure PE12 (AUDIO_MUTE) is output HIGH (muted) only on boards that wire PE12 to amp mute
     if HAS_AUDIO_MUTE_PE12 {
         gpioe
-            .moder
+            .moder()
             .modify(|r, w| w.bits((r.bits() & !(0x03 << 24)) | (0x01 << 24)));
-        gpioe.bsrr.write(|w| w.bits(1 << 12));
+        gpioe.bsrr().write(|w| w.bits(1 << 12));
     } else {
         let _ = gpioe;
     }
 
     // PA4 (AUDIO_OUT): Analog mode (0b11) for DAC_OUT1
     gpioa
-        .moder
+        .moder()
         .modify(|r, w| w.bits((r.bits() & !(0x03 << 8)) | (0x03 << 8)));
 
     // Park DAC1 at midpoint
-    dac.dhr12r1.write(|w| w.bits(DAC_MIDPOINT as u32));
-    dac.cr.write(|w| w.bits(1 << 0));
+    dac.dhr12r1().write(|w| w.bits(DAC_MIDPOINT as u32));
+    dac.cr().write(|w| w.bits(1 << 0));
 
     AMP_UNMUTED.store(false, Ordering::Relaxed);
     AMP_MUTE_COUNTDOWN_MS.store(0, Ordering::Relaxed);
@@ -151,25 +151,25 @@ pub(crate) unsafe fn start_dac1_circular_dma(buf_ptr: u32, len: u32, tsel: u32) 
     let dma1 = &*pac::DMA1::ptr();
 
     gpioa
-        .moder
+        .moder()
         .modify(|r, w| w.bits((r.bits() & !(0x03 << 8)) | (0x03 << 8)));
 
     // Disable DMA1 Stream 5 with bounded timeout before reconfiguring (RM0090 §10.3.17)
-    dma1.st[5].cr.modify(|r, w| w.bits(r.bits() & !1));
+    dma1.st(5).cr().modify(|r, w| w.bits(r.bits() & !1));
     let mut timeout = 10_000u32;
-    while (dma1.st[5].cr.read().bits() & 1) != 0 && timeout > 0 {
+    while (dma1.st(5).cr().read().bits() & 1) != 0 && timeout > 0 {
         timeout -= 1;
     }
     // Clear Stream 5 interrupt flags (HIFCR bits 11:6)
-    dma1.hifcr.write(|w| w.bits(0x3D << 6));
+    dma1.hifcr().write(|w| w.bits(0x3D << 6));
 
-    let dhr_ptr = core::ptr::addr_of!(dac.dhr12r1) as u32;
-    dma1.st[5].par.write(|w| w.bits(dhr_ptr));
-    dma1.st[5].m0ar.write(|w| w.bits(buf_ptr));
-    dma1.st[5].ndtr.write(|w| w.bits(len));
+    let dhr_ptr = dac.dhr12r1().as_ptr() as u32;
+    dma1.st(5).par().write(|w| w.bits(dhr_ptr));
+    dma1.st(5).m0ar().write(|w| w.bits(buf_ptr));
+    dma1.st(5).ndtr().write(|w| w.bits(len));
     // CHSEL=7 (bits 27:25), PL=10 High (17:16), MSIZE=01 16b (14:13),
     // PSIZE=01 16b (12:11), MINC=1 (10), CIRC=1 (8), DIR=01 M2P (6), EN=1 (0)
-    dma1.st[5].cr.write(|w| {
+    dma1.st(5).cr().write(|w| {
         w.bits(
             (7 << 25)
                 | (2 << 16)
@@ -183,8 +183,8 @@ pub(crate) unsafe fn start_dac1_circular_dma(buf_ptr: u32, len: u32, tsel: u32) 
     });
 
     // Configure DAC Channel 1: EN1 (0), TEN1 (2), TSEL1 (5:3), DMAEN1 (12)
-    dac.dhr12r1.write(|w| w.bits(DAC_MIDPOINT as u32));
-    dac.cr
+    dac.dhr12r1().write(|w| w.bits(DAC_MIDPOINT as u32));
+    dac.cr()
         .write(|w| w.bits((1 << 0) | (1 << 2) | ((tsel & 0x07) << 3) | (1 << 12)));
 }
 
@@ -194,9 +194,9 @@ pub(crate) unsafe fn stop_dac1_dma_keep_amp_warm() {
     let dac = &*pac::DAC::ptr();
     let dma1 = &*pac::DMA1::ptr();
 
-    dma1.st[5].cr.modify(|r, w| w.bits(r.bits() & !1));
-    dac.dhr12r1.write(|w| w.bits(DAC_MIDPOINT as u32));
-    dac.cr.write(|w| w.bits(1 << 0)); // EN1 only (holding midpoint)
+    dma1.st(5).cr().modify(|r, w| w.bits(r.bits() & !1));
+    dac.dhr12r1().write(|w| w.bits(DAC_MIDPOINT as u32));
+    dac.cr().write(|w| w.bits(1 << 0)); // EN1 only (holding midpoint)
 
     if AMP_UNMUTED.load(Ordering::Relaxed) {
         AMP_MUTE_COUNTDOWN_MS.store(AMP_MUTE_HOLD_MS, Ordering::Relaxed);
@@ -209,7 +209,7 @@ pub(crate) unsafe fn unmute_amp() {
     AMP_MUTE_COUNTDOWN_MS.store(0, Ordering::Relaxed);
     if !AMP_UNMUTED.swap(true, Ordering::Relaxed) && HAS_AUDIO_MUTE_PE12 {
         let gpioe = &*pac::GPIOE::ptr();
-        gpioe.bsrr.write(|w| w.bits(1 << (12 + 16)));
+        gpioe.bsrr().write(|w| w.bits(1 << (12 + 16)));
         AMP_WARMUP_MS.store(AMP_WAKEUP_MS, Ordering::Relaxed);
     }
 }
@@ -238,7 +238,7 @@ pub(crate) unsafe fn tick_amp_power(elapsed_ms: u16, tone_playing: bool) {
         if rem <= elapsed_ms {
             if HAS_AUDIO_MUTE_PE12 {
                 let gpioe = &*pac::GPIOE::ptr();
-                gpioe.bsrr.write(|w| w.bits(1 << 12)); // PE12 HIGH = muted
+                gpioe.bsrr().write(|w| w.bits(1 << 12)); // PE12 HIGH = muted
             }
             AMP_UNMUTED.store(false, Ordering::Relaxed);
             AMP_MUTE_COUNTDOWN_MS.store(0, Ordering::Relaxed);
@@ -270,7 +270,7 @@ impl AudioOutput for Stm32f4AudioDriver {
 
         unsafe {
             // Stop TIM5 tone timer if running
-            tim5.cr1.modify(|r, w| w.bits(r.bits() & !0x01));
+            tim5.cr1().modify(|r, w| w.bits(r.bits() & !0x01));
 
             // Fill ring with midpoint silence before starting DMA
             DMA_RING.0.fill(DAC_MIDPOINT);
@@ -283,13 +283,13 @@ impl AudioOutput for Stm32f4AudioDriver {
             start_dac1_circular_dma(ring_ptr, BUF_LEN as u32, 0b000); // TSEL1 = 000 (TIM6_TRGO)
 
             // Configure TIM6 (`TIM_APB1_HZ`: 60 MHz F205 / 84 MHz F407): MMS=010 (Update -> TRGO)
-            tim6.cr1.write(|w| w.bits(0));
-            tim6.psc.write(|w| w.bits(0));
+            tim6.cr1().write(|w| w.bits(0));
+            tim6.psc().write(|w| w.bits(0));
             let arr = (crate::chip::TIM_APB1_HZ / sr).saturating_sub(1).max(1);
-            tim6.arr.write(|w| w.bits(arr));
-            tim6.cr2.write(|w| w.bits(0b010 << 4)); // MMS = Update
-            tim6.egr.write(|w| w.bits(1));
-            tim6.cr1.write(|w| w.bits(1)); // CEN
+            tim6.arr().write(|w| w.bits(arr));
+            tim6.cr2().write(|w| w.bits(0b010 << 4)); // MMS = Update
+            tim6.egr().write(|w| w.bits(1));
+            tim6.cr1().write(|w| w.bits(1)); // CEN
 
             unmute_amp();
         }
@@ -306,7 +306,7 @@ impl AudioOutput for Stm32f4AudioDriver {
         let tim6 = unsafe { &*pac::TIM6::ptr() };
 
         unsafe {
-            tim6.cr1.write(|w| w.bits(0));
+            tim6.cr1().write(|w| w.bits(0));
             stop_dac1_dma_keep_amp_warm();
         }
 

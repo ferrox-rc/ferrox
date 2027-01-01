@@ -111,7 +111,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             return;
         }
         let gpioc = &*pac::GPIOC::ptr();
-        gpioc.afrl.modify(|r, w| {
+        gpioc.afrl().modify(|r, w| {
             let mask = 0x0Fu32 << 24;
             w.bits((r.bits() & !mask) | ((af & 0x0F) << 24))
         });
@@ -125,19 +125,19 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         let tim8 = &*pac::TIM8::ptr();
         let dma2 = &*pac::DMA2::ptr();
 
-        tim8.cr1.write(|w| w.bits(0));
-        tim8.dier.write(|w| w.bits(0));
+        tim8.cr1().write(|w| w.bits(0));
+        tim8.dier().write(|w| w.bits(0));
         // OC1M = 0b100 (Forced Inactive -> OC1Ref = 0), OC1PE = 1
         tim8.ccmr1_output().write(|w| w.bits((0x04 << 4) | (1 << 3)));
-        tim8.sr.write(|w| w.bits(0));
+        tim8.sr().write(|w| w.bits(0));
 
-        let stream1 = &dma2.st[1];
-        stream1.cr.write(|w| w.bits(0));
+        let stream1 = &dma2.st(1);
+        stream1.cr().write(|w| w.bits(0));
         let mut timeout = 50_000u32;
-        while (stream1.cr.read().bits() & 0x01) != 0 && timeout > 0 {
+        while (stream1.cr().read().bits() & 0x01) != 0 && timeout > 0 {
             timeout -= 1;
         }
-        dma2.lifcr.write(|w| w.bits(0x3D << 6));
+        dma2.lifcr().write(|w| w.bits(0x3D << 6));
 
         cortex_m::peripheral::NVIC::unpend(pac::Interrupt::DMA2_STREAM1);
         cortex_m::peripheral::NVIC::unpend(pac::Interrupt::TIM8_UP_TIM13);
@@ -205,37 +205,37 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         // RM0090 §30.6.4: write OVER8 while UE = 0 before programming BRR and enabling UE.
         let over8_bit = if over8_apb1 { 1u32 << 15 } else { 0u32 };
         if over8_apb1 {
-            usart3.cr1.write(|w| w.bits(over8_bit));
+            usart3.cr1().write(|w| w.bits(over8_bit as u16));
         }
-        usart3.cr2.write(|w| w.bits(cr2_extra));
+        usart3.cr2().write(|w| w.bits(cr2_extra as u16));
         let hdsel_bit = if hdsel { 1 << 3 } else { 0 };
-        usart3.cr3.write(|w| w.bits((1 << 6) | hdsel_bit)); // DMAR (+ optional HDSEL)
-        usart3.brr.write(|w| w.bits(brr_apb1));
+        usart3.cr3().write(|w| w.bits((1 << 6) | hdsel_bit)); // DMAR (+ optional HDSEL)
+        usart3.brr().write(|w| w.bits(brr_apb1 as u16));
 
-        let stream1 = &dma1.st[1];
-        stream1.cr.write(|w| w.bits(0));
+        let stream1 = &dma1.st(1);
+        stream1.cr().write(|w| w.bits(0));
         let mut dma_timeout = 50_000u32;
-        while (stream1.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+        while (stream1.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
             dma_timeout -= 1;
         }
         // RM0090 §10.5.4: DMA1 Stream 1 flag clear bits in LIFCR = 0x3D << 6
-        dma1.lifcr.write(|w| w.bits(0x3D << 6));
+        dma1.lifcr().write(|w| w.bits(0x3D << 6));
         stream1
-            .par
-            .write(|w| w.bits(core::ptr::addr_of!(usart3.dr) as u32));
+            .par()
+            .write(|w| w.bits(usart3.dr().as_ptr() as u32));
         stream1
-            .m0ar
+            .m0ar()
             .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
-        stream1.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+        stream1.ndtr().write(|w| w.bits(RX_BUF_SIZE as u32));
         // RM0090 Table 42: DMA1 Stream 1 Channel 4 = USART3_RX; MINC=1, CIRC=1, PL=01, EN=1
-        stream1.cr.write(|w| {
+        stream1.cr().write(|w| {
             w.bits((4 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
         });
 
         RX_TAIL = 0;
         usart3
-            .cr1
-            .write(|w| w.bits(over8_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra));
+            .cr1()
+            .write(|w| w.bits((over8_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra) as u16));
     }
 
     fn apply_passthrough_config(
@@ -265,17 +265,17 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             cortex_m::peripheral::NVIC::unpend(pac::Interrupt::USART2);
             USART2_RX_HEAD.store(0, Ordering::Release);
             USART2_RX_TAIL.store(0, Ordering::Release);
-            usart1.cr1.write(|w| w.bits(0));
-            usart2.cr1.write(|w| w.bits(0));
+            usart1.cr1().write(|w| w.bits(0));
+            usart2.cr1().write(|w| w.bits(0));
             if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
-                usart3.cr1.write(|w| w.bits(0));
-                dma1.st[1].cr.write(|w| w.bits(0));
+                usart3.cr1().write(|w| w.bits(0));
+                dma1.st(1).cr().write(|w| w.bits(0));
             }
             if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
-                usart6.cr1.write(|w| w.bits(0));
+                usart6.cr1().write(|w| w.bits(0));
             }
-            dma2.st[2].cr.write(|w| w.bits(0));
-            dma2.st[1].cr.write(|w| w.bits(0));
+            dma2.st(2).cr().write(|w| w.bits(0));
+            dma2.st(1).cr().write(|w| w.bits(0));
         }
         Self::set_sport_dir_rx();
 
@@ -308,32 +308,32 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             match mode {
                 BusMode::InternalUsart1 => {
                     if over8_apb2 {
-                        usart1.cr1.write(|w| w.bits(over8_apb2_bit));
+                        usart1.cr1().write(|w| w.bits(over8_apb2_bit as u16));
                     }
-                    usart1.cr2.write(|w| w.bits(cr2_extra));
-                    usart1.cr3.write(|w| w.bits(1 << 6)); // DMAR, full-duplex
-                    usart1.brr.write(|w| w.bits(brr_apb2));
+                    usart1.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart1.cr3().write(|w| w.bits(1 << 6)); // DMAR, full-duplex
+                    usart1.brr().write(|w| w.bits(brr_apb2 as u16));
 
-                    let stream2 = &dma2.st[2];
+                    let stream2 = &dma2.st(2);
                     let mut dma_timeout = 50_000u32;
-                    while (stream2.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                    while (stream2.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
                         dma_timeout -= 1;
                     }
-                    dma2.lifcr.write(|w| w.bits(0x3D << 16));
+                    dma2.lifcr().write(|w| w.bits(0x3D << 16));
                     stream2
-                        .par
-                        .write(|w| w.bits(core::ptr::addr_of!(usart1.dr) as u32));
+                        .par()
+                        .write(|w| w.bits(usart1.dr().as_ptr() as u32));
                     stream2
-                        .m0ar
+                        .m0ar()
                         .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
-                    stream2.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
-                    stream2.cr.write(|w| {
+                    stream2.ndtr().write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream2.cr().write(|w| {
                         w.bits((4 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
                     });
 
                     RX_TAIL = 0;
-                    usart1.cr1.write(|w| {
-                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    usart1.cr1().write(|w| {
+                        w.bits((over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra) as u16)
                     });
                 }
                 BusMode::InternalUsart3 => {
@@ -341,16 +341,16 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 }
                 BusMode::ExternalSportUsart2 => {
                     if over8_apb1 {
-                        usart2.cr1.write(|w| w.bits(over8_apb1_bit));
+                        usart2.cr1().write(|w| w.bits(over8_apb1_bit as u16));
                     }
-                    usart2.cr2.write(|w| w.bits(cr2_extra));
-                    usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
-                    usart2.brr.write(|w| w.bits(brr_apb1));
-                    let _ = usart2.sr.read().bits();
-                    let _ = usart2.dr.read().bits();
-                    usart2.cr1.write(|w| {
+                    usart2.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart2.cr3().write(|w| w.bits(1 << 11)); // ONEBIT = 1
+                    usart2.brr().write(|w| w.bits(brr_apb1 as u16));
+                    let _ = usart2.sr().read().bits();
+                    let _ = usart2.dr().read().bits();
+                    usart2.cr1().write(|w| {
                         w.bits(
-                            over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra,
+                            (over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra) as u16,
                         )
                     });
                     let mut cp = cortex_m::peripheral::Peripherals::steal();
@@ -361,32 +361,32 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 BusMode::ExternalFullUsart6 => {
                     Self::set_pc6_af(8);
                     if over8_apb2 {
-                        usart6.cr1.write(|w| w.bits(over8_apb2_bit));
+                        usart6.cr1().write(|w| w.bits(over8_apb2_bit as u16));
                     }
-                    usart6.cr2.write(|w| w.bits(cr2_extra));
-                    usart6.cr3.write(|w| w.bits(1 << 6)); // DMAR
-                    usart6.brr.write(|w| w.bits(brr_apb2));
+                    usart6.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart6.cr3().write(|w| w.bits(1 << 6)); // DMAR
+                    usart6.brr().write(|w| w.bits(brr_apb2 as u16));
 
-                    let stream1 = &dma2.st[1];
+                    let stream1 = &dma2.st(1);
                     let mut dma_timeout = 50_000u32;
-                    while (stream1.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                    while (stream1.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
                         dma_timeout -= 1;
                     }
-                    dma2.lifcr.write(|w| w.bits(0x3D << 6));
+                    dma2.lifcr().write(|w| w.bits(0x3D << 6));
                     stream1
-                        .par
-                        .write(|w| w.bits(core::ptr::addr_of!(usart6.dr) as u32));
+                        .par()
+                        .write(|w| w.bits(usart6.dr().as_ptr() as u32));
                     stream1
-                        .m0ar
+                        .m0ar()
                         .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
-                    stream1.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
-                    stream1.cr.write(|w| {
+                    stream1.ndtr().write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream1.cr().write(|w| {
                         w.bits((5 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
                     });
 
                     RX_TAIL = 0;
-                    usart6.cr1.write(|w| {
-                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    usart6.cr1().write(|w| {
+                        w.bits((over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra) as u16)
                     });
                 }
                 BusMode::ExternalSplitMpm => {}
@@ -424,17 +424,17 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             cortex_m::peripheral::NVIC::unpend(pac::Interrupt::USART2);
             USART2_RX_HEAD.store(0, Ordering::Release);
             USART2_RX_TAIL.store(0, Ordering::Release);
-            usart1.cr1.write(|w| w.bits(0));
-            usart2.cr1.write(|w| w.bits(0));
+            usart1.cr1().write(|w| w.bits(0));
+            usart2.cr1().write(|w| w.bits(0));
             if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
-                usart3.cr1.write(|w| w.bits(0));
-                dma1.st[1].cr.write(|w| w.bits(0));
+                usart3.cr1().write(|w| w.bits(0));
+                dma1.st(1).cr().write(|w| w.bits(0));
             }
             if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
-                usart6.cr1.write(|w| w.bits(0));
+                usart6.cr1().write(|w| w.bits(0));
             }
-            dma2.st[2].cr.write(|w| w.bits(0));
-            dma2.st[1].cr.write(|w| w.bits(0));
+            dma2.st(2).cr().write(|w| w.bits(0));
+            dma2.st(1).cr().write(|w| w.bits(0));
         }
         Self::set_sport_dir_rx();
 
@@ -464,34 +464,34 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             match mode {
                 BusMode::InternalUsart1 => {
                     if over8_apb2 {
-                        usart1.cr1.write(|w| w.bits(over8_apb2_bit));
+                        usart1.cr1().write(|w| w.bits(over8_apb2_bit as u16));
                     }
-                    usart1.cr2.write(|w| w.bits(cr2_extra));
+                    usart1.cr2().write(|w| w.bits(cr2_extra as u16));
                     let hdsel = if self.last_half_duplex { 1 << 3 } else { 0 };
-                    usart1.cr3.write(|w| w.bits((1 << 6) | hdsel));
-                    usart1.brr.write(|w| w.bits(brr_apb2));
+                    usart1.cr3().write(|w| w.bits((1 << 6) | hdsel));
+                    usart1.brr().write(|w| w.bits(brr_apb2 as u16));
 
-                    let stream2 = &dma2.st[2];
+                    let stream2 = &dma2.st(2);
                     let mut dma_timeout = 50_000u32;
-                    while (stream2.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                    while (stream2.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
                         dma_timeout -= 1;
                     }
-                    dma2.lifcr.write(|w| w.bits(0x3D << 16)); // Clear Stream 2 flags
+                    dma2.lifcr().write(|w| w.bits(0x3D << 16)); // Clear Stream 2 flags
                     stream2
-                        .par
-                        .write(|w| w.bits(core::ptr::addr_of!(usart1.dr) as u32));
+                        .par()
+                        .write(|w| w.bits(usart1.dr().as_ptr() as u32));
                     stream2
-                        .m0ar
+                        .m0ar()
                         .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
-                    stream2.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream2.ndtr().write(|w| w.bits(RX_BUF_SIZE as u32));
                     // CHSEL = 4 (USART1_RX), MINC = 1, CIRC = 1, PL = 01, EN = 1
-                    stream2.cr.write(|w| {
+                    stream2.cr().write(|w| {
                         w.bits((4 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
                     });
 
                     RX_TAIL = 0;
-                    usart1.cr1.write(|w| {
-                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    usart1.cr1().write(|w| {
+                        w.bits((over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra) as u16)
                     });
                 }
                 BusMode::InternalUsart3 => {
@@ -509,16 +509,16 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     // ONEBIT=1 (RM0090 §30.6.6) tolerates slow S.Port transistor inverter edges;
                     // RXNEIE ISR feeds a 256-byte ring buffer (avoids DMA1 Stream 5 DAC1 conflict).
                     if over8_apb1 {
-                        usart2.cr1.write(|w| w.bits(over8_apb1_bit));
+                        usart2.cr1().write(|w| w.bits(over8_apb1_bit as u16));
                     }
-                    usart2.cr2.write(|w| w.bits(cr2_extra));
-                    usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
-                    usart2.brr.write(|w| w.bits(brr_apb1));
-                    let _ = usart2.sr.read().bits();
-                    let _ = usart2.dr.read().bits();
-                    usart2.cr1.write(|w| {
+                    usart2.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart2.cr3().write(|w| w.bits(1 << 11)); // ONEBIT = 1
+                    usart2.brr().write(|w| w.bits(brr_apb1 as u16));
+                    let _ = usart2.sr().read().bits();
+                    let _ = usart2.dr().read().bits();
+                    usart2.cr1().write(|w| {
                         w.bits(
-                            over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra,
+                            (over8_apb1_bit | (1 << 13) | (1 << 5) | (1 << 3) | (1 << 2) | cr1_extra) as u16,
                         )
                     });
                     let mut cp = cortex_m::peripheral::Peripherals::steal();
@@ -530,33 +530,33 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                     // External CRSF Full-Duplex on JR Pins 1/2: USART6 (PC6 TX / PC7 RX)
                     Self::set_pc6_af(8);
                     if over8_apb2 {
-                        usart6.cr1.write(|w| w.bits(over8_apb2_bit));
+                        usart6.cr1().write(|w| w.bits(over8_apb2_bit as u16));
                     }
-                    usart6.cr2.write(|w| w.bits(cr2_extra));
-                    usart6.cr3.write(|w| w.bits(1 << 6)); // DMAR
-                    usart6.brr.write(|w| w.bits(brr_apb2));
+                    usart6.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart6.cr3().write(|w| w.bits(1 << 6)); // DMAR
+                    usart6.brr().write(|w| w.bits(brr_apb2 as u16));
 
-                    let stream1 = &dma2.st[1];
+                    let stream1 = &dma2.st(1);
                     let mut dma_timeout = 50_000u32;
-                    while (stream1.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+                    while (stream1.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
                         dma_timeout -= 1;
                     }
-                    dma2.lifcr.write(|w| w.bits(0x3D << 6)); // Clear Stream 1 flags
+                    dma2.lifcr().write(|w| w.bits(0x3D << 6)); // Clear Stream 1 flags
                     stream1
-                        .par
-                        .write(|w| w.bits(core::ptr::addr_of!(usart6.dr) as u32));
+                        .par()
+                        .write(|w| w.bits(usart6.dr().as_ptr() as u32));
                     stream1
-                        .m0ar
+                        .m0ar()
                         .write(|w| w.bits(core::ptr::addr_of_mut!(RX_DMA_BUF) as u32));
-                    stream1.ndtr.write(|w| w.bits(RX_BUF_SIZE as u32));
+                    stream1.ndtr().write(|w| w.bits(RX_BUF_SIZE as u32));
                     // CHSEL = 5 (USART6_RX), MINC = 1, CIRC = 1, PL = 01, EN = 1
-                    stream1.cr.write(|w| {
+                    stream1.cr().write(|w| {
                         w.bits((5 << 25) | (0x01 << 16) | (1 << 10) | (1 << 8) | (1 << 0))
                     });
 
                     RX_TAIL = 0;
-                    usart6.cr1.write(|w| {
-                        w.bits(over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra)
+                    usart6.cr1().write(|w| {
+                        w.bits((over8_apb2_bit | (1 << 13) | (1 << 3) | (1 << 2) | cr1_extra) as u16)
                     });
                 }
                 BusMode::ExternalSplitMpm => {
@@ -575,9 +575,9 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                             7 => (crate::chip::TIM_APB2_HZ / 2_000_000) - 1, // 16x 125,000 baud (59 F205 / 83 F407, 0.00% err)
                             _ => (crate::chip::TIM_APB2_HZ / 1_600_000) - 1,
                         };
-                        tim8.cr1.write(|w| w.bits(0));
-                        tim8.psc.write(|w| w.bits(psc));
-                        tim8.arr.write(|w| w.bits(0xFFFF));
+                        tim8.cr1().write(|w| w.bits(0));
+                        tim8.psc().write(|w| w.bits(psc));
+                        tim8.arr().write(|w| w.bits(0xFFFF));
                         tim8.ccr1().write(|w| w.bits(0));
                         // OC1M = 0b100 (Forced Inactive -> OC1Ref = 0), OC1PE = 1
                         tim8.ccmr1_output()
@@ -596,12 +596,12 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                                 }
                             }
                         };
-                        tim8.ccer.write(|w| w.bits(ccer_bits));
+                        tim8.ccer().write(|w| w.bits(ccer_bits));
                         // MOE = 1 (Main Output Enable, required for advanced timer TIM8)
-                        tim8.bdtr.write(|w| w.bits(1 << 15));
+                        tim8.bdtr().write(|w| w.bits(1 << 15));
                         // Latch prescaler shadow register via UG, then clear UIF
-                        tim8.egr.write(|w| w.bits(1 << 0));
-                        tim8.sr.write(|w| w.bits(0));
+                        tim8.egr().write(|w| w.bits(1 << 0));
+                        tim8.sr().write(|w| w.bits(0));
 
                         // Unmask high-priority DMA2_Stream1 and TIM8_UP_TIM13 IRQs
                         let mut cp = cortex_m::peripheral::Peripherals::steal();
@@ -613,25 +613,25 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                         cortex_m::peripheral::NVIC::unmask(pac::Interrupt::TIM8_UP_TIM13);
                     } else {
                         Self::set_pc6_af(8); // AF8 = USART6_TX
-                        usart6.cr2.write(|w| w.bits(cr2_extra));
-                        usart6.cr3.write(|w| w.bits(0));
-                        usart6.brr.write(|w| w.bits(brr_apb2));
+                        usart6.cr2().write(|w| w.bits(cr2_extra as u16));
+                        usart6.cr3().write(|w| w.bits(0));
+                        usart6.brr().write(|w| w.bits(brr_apb2 as u16));
                         usart6
-                            .cr1
-                            .write(|w| w.bits((1 << 13) | (1 << 3) | cr1_extra)); // UE | TE
+                            .cr1()
+                            .write(|w| w.bits(((1 << 13) | (1 << 3) | cr1_extra) as u16)); // UE | TE
                     }
 
                     // Pin 5 RX telemetry via USART2: ONEBIT=1 (RM0090 §30.6.6) ignores slow
                     // discrete S.Port inverter edges; RXNEIE ISR captures every byte without
                     // overruns during LCD draws.
-                    usart2.cr2.write(|w| w.bits(cr2_extra));
-                    usart2.cr3.write(|w| w.bits(1 << 11)); // ONEBIT = 1
-                    usart2.brr.write(|w| w.bits(brr_apb1));
-                    let _ = usart2.sr.read().bits();
-                    let _ = usart2.dr.read().bits();
+                    usart2.cr2().write(|w| w.bits(cr2_extra as u16));
+                    usart2.cr3().write(|w| w.bits(1 << 11)); // ONEBIT = 1
+                    usart2.brr().write(|w| w.bits(brr_apb1 as u16));
+                    let _ = usart2.sr().read().bits();
+                    let _ = usart2.dr().read().bits();
                     usart2
-                        .cr1
-                        .write(|w| w.bits((1 << 13) | (1 << 5) | (1 << 2) | cr1_extra)); // UE | RXNEIE | RE
+                        .cr1()
+                        .write(|w| w.bits(((1 << 13) | (1 << 5) | (1 << 2) | cr1_extra) as u16)); // UE | RXNEIE | RE
                     let mut cp = cortex_m::peripheral::Peripherals::steal();
                     cp.NVIC.set_priority(pac::Interrupt::USART2, 0x30);
                     cortex_m::peripheral::NVIC::unpend(pac::Interrupt::USART2);
@@ -661,12 +661,12 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
         unsafe {
             let tim8 = &*pac::TIM8::ptr();
             let dma2 = &*pac::DMA2::ptr();
-            let stream1 = &dma2.st[1];
+            let stream1 = &dma2.st(1);
 
             // Ensure DMA2 Stream 1 is disabled and flags cleared (RM0090 §10.3.17)
-            stream1.cr.write(|w| w.bits(0));
+            stream1.cr().write(|w| w.bits(0));
             let mut timeout = 50_000u32;
-            while (stream1.cr.read().bits() & 0x01) != 0 && timeout > 0 {
+            while (stream1.cr().read().bits() & 0x01) != 0 && timeout > 0 {
                 timeout -= 1;
             }
             if timeout == 0 {
@@ -674,34 +674,34 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
                 self.tx_errors = self.tx_errors.saturating_add(1);
                 return false;
             }
-            dma2.lifcr.write(|w| w.bits(0x3D << 6));
+            dma2.lifcr().write(|w| w.bits(0x3D << 6));
 
             stream1
-                .par
-                .write(|w| w.bits(core::ptr::addr_of!(tim8.arr) as u32));
+                .par()
+                .write(|w| w.bits(tim8.arr().as_ptr() as u32));
             stream1
-                .m0ar
+                .m0ar()
                 .write(|w| w.bits(core::ptr::addr_of!(TIM8_PULSE_BUF) as u32));
-            stream1.ndtr.write(|w| w.bits(pulse_len as u32));
+            stream1.ndtr().write(|w| w.bits(pulse_len as u32));
 
             // Prepare TIM8: CNT = 0xFFFF, ARR = 0xFFFF, CCR1 = 0, OC1M = TOGGLE (0b011).
             // On the first tick, CNT wraps 0xFFFF -> 0: UEV triggers DMA to load pulses[0]
             // into ARR while CNT == CCR1 == 0 toggles TX output (Start bit).
-            tim8.cr1.write(|w| w.bits(0));
-            tim8.dier.write(|w| w.bits(0));
-            tim8.sr.write(|w| w.bits(0));
+            tim8.cr1().write(|w| w.bits(0));
+            tim8.dier().write(|w| w.bits(0));
+            tim8.sr().write(|w| w.bits(0));
             tim8.ccr1().write(|w| w.bits(0));
-            tim8.arr.write(|w| w.bits(0xFFFF));
-            tim8.cnt.write(|w| w.bits(0xFFFF));
+            tim8.arr().write(|w| w.bits(0xFFFF));
+            tim8.cnt().write(|w| w.bits(0xFFFF));
             tim8.ccmr1_output()
                 .write(|w| w.bits((0x03 << 4) | (1 << 3))); // OC1M = TOGGLE, OC1PE = 1
 
             // Enable TIM8 Update DMA request (UDE, bit 8)
-            tim8.dier.write(|w| w.bits(1 << 8));
+            tim8.dier().write(|w| w.bits(1 << 8));
 
             // CHSEL = 7 (TIM8_UP), PL = 11 (VeryHigh), MSIZE = 01 (16b), PSIZE = 01 (16b),
             // MINC = 1, DIR = 01 (M2P), TCIE = 1, EN = 1
-            stream1.cr.write(|w| {
+            stream1.cr().write(|w| {
                 w.bits(
                     (7 << 25)
                         | (0x03 << 16)
@@ -715,7 +715,7 @@ impl<H: Qx7HalDescriptor> Stm32f4SerialPort<H> {
             });
 
             // Start TIM8 counter
-            tim8.cr1.write(|w| w.bits(1 << 0));
+            tim8.cr1().write(|w| w.bits(1 << 0));
         }
 
         true
@@ -744,7 +744,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             } else {
                 0
             };
-            rcc.ahb1enr.modify(|r, w| {
+            rcc.ahb1enr().modify(|r, w| {
                 w.bits(
                     r.bits()
                         | (1 << 0) // GPIOA
@@ -756,7 +756,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                         | (1 << 22), // DMA2
                 )
             });
-            let _ = rcc.ahb1enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
 
             // Enable TIM8 + USART1/USART6 (APB2 = 84 MHz; TIM8 clk = 168 MHz)
             let mut apb2_bits = 1 << 1; // TIM8
@@ -766,16 +766,16 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             if H::EXT_RF_TX == ExternalRfTxPin::Usart6Pc6Pc7 {
                 apb2_bits |= 1 << 5; // USART6
             }
-            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | apb2_bits));
-            let _ = rcc.apb2enr.read().bits();
+            rcc.apb2enr().modify(|r, w| w.bits(r.bits() | apb2_bits));
+            let _ = rcc.apb2enr().read().bits();
 
             // Enable USART2 (+ USART3 when internal RF uses USART3) on APB1 (42 MHz)
             let mut apb1_bits = 1 << 17; // USART2
             if H::INT_RF_UART == InternalRfUart::Usart3Pb10Pb11 {
                 apb1_bits |= 1 << 18; // USART3
             }
-            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | apb1_bits));
-            let _ = rcc.apb1enr.read().bits();
+            rcc.apb1enr().modify(|r, w| w.bits(r.bits() | apb1_bits));
+            let _ = rcc.apb1enr().read().bits();
 
             // Internal RF Boot pin (if present): GPIO Output, driven LOW (normal operation)
             if let Some(boot) = H::INT_RF_BOOTCMD {
@@ -793,18 +793,18 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             match H::INT_RF_UART {
                 InternalRfUart::Usart1Pb6Pb7 => {
                     // USART1: PB6 (TX), PB7 (RX, pull-up) -> AF7, Very High Speed
-                    gpiob.moder.modify(|r, w| {
+                    gpiob.moder().modify(|r, w| {
                         w.bits(
                             (r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14),
                         )
                     });
                     gpiob
-                        .ospeedr
+                        .ospeedr()
                         .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
                     gpiob
-                        .pupdr
+                        .pupdr()
                         .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
-                    gpiob.afrl.modify(|r, w| {
+                    gpiob.afrl().modify(|r, w| {
                         let mask = (0x0F << 24) | (0x0F << 28);
                         let af7 = (0x07 << 24) | (0x07 << 28);
                         w.bits((r.bits() & !mask) | af7)
@@ -812,18 +812,18 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 }
                 InternalRfUart::Usart3Pb10Pb11 => {
                     // USART3: PB10 (TX), PB11 (RX, pull-up) -> AF7, Very High Speed
-                    gpiob.moder.modify(|r, w| {
+                    gpiob.moder().modify(|r, w| {
                         w.bits(
                             (r.bits() & !((0x03 << 20) | (0x03 << 22))) | (0x02 << 20) | (0x02 << 22),
                         )
                     });
                     gpiob
-                        .ospeedr
+                        .ospeedr()
                         .modify(|r, w| w.bits(r.bits() | (0x03 << 20) | (0x03 << 22)));
                     gpiob
-                        .pupdr
+                        .pupdr()
                         .modify(|r, w| w.bits((r.bits() & !(0x03 << 22)) | (0x01 << 22)));
-                    gpiob.afrh.modify(|r, w| {
+                    gpiob.afrh().modify(|r, w| {
                         let mask = (0x0F << 8) | (0x0F << 12);
                         let af7 = (0x07 << 8) | (0x07 << 12);
                         w.bits((r.bits() & !mask) | af7)
@@ -835,18 +835,18 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             match H::EXT_RF_TX {
                 ExternalRfTxPin::Usart6Pc6Pc7 => {
                     // USART6/TIM8_CH1: PC6 (TX, AF8 or AF3), PC7 (RX, pull-up) -> Very High Speed
-                    gpioc.moder.modify(|r, w| {
+                    gpioc.moder().modify(|r, w| {
                         w.bits(
                             (r.bits() & !((0x03 << 12) | (0x03 << 14))) | (0x02 << 12) | (0x02 << 14),
                         )
                     });
                     gpioc
-                        .ospeedr
+                        .ospeedr()
                         .modify(|r, w| w.bits(r.bits() | (0x03 << 12) | (0x03 << 14)));
                     gpioc
-                        .pupdr
+                        .pupdr()
                         .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x01 << 14)));
-                    gpioc.afrl.modify(|r, w| {
+                    gpioc.afrl().modify(|r, w| {
                         let mask = (0x0F << 24) | (0x0F << 28);
                         let af8 = (0x08 << 24) | (0x08 << 28);
                         w.bits((r.bits() & !mask) | af8)
@@ -855,26 +855,26 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 ExternalRfTxPin::Tim8Ch1nPa7 => {
                     // TIM8_CH1N: PA7 -> AF3, Very High Speed
                     gpioa
-                        .moder
+                        .moder()
                         .modify(|r, w| w.bits((r.bits() & !(0x03 << 14)) | (0x02 << 14)));
-                    gpioa.ospeedr.modify(|r, w| w.bits(r.bits() | (0x03 << 14)));
+                    gpioa.ospeedr().modify(|r, w| w.bits(r.bits() | (0x03 << 14)));
                     gpioa
-                        .afrl
+                        .afrl()
                         .modify(|r, w| w.bits((r.bits() & !(0x0F << 28)) | (0x03 << 28)));
                 }
             }
 
             // Configure USART2 GPIOs: PD5 (TX), PD6 (RX, pull-up) -> AF7, Very High Speed
-            gpiod.moder.modify(|r, w| {
+            gpiod.moder().modify(|r, w| {
                 w.bits((r.bits() & !((0x03 << 10) | (0x03 << 12))) | (0x02 << 10) | (0x02 << 12))
             });
             gpiod
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits(r.bits() | (0x03 << 10) | (0x03 << 12)));
             gpiod
-                .pupdr
+                .pupdr()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 12)) | (0x01 << 12)));
-            gpiod.afrl.modify(|r, w| {
+            gpiod.afrl().modify(|r, w| {
                 let mask = (0x0F << 20) | (0x0F << 24);
                 let af7 = (0x07 << 20) | (0x07 << 24);
                 w.bits((r.bits() & !mask) | af7)
@@ -1014,7 +1014,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 let usart1 = unsafe { &*pac::USART1::ptr() };
                 for &b in bytes {
                     let mut timeout = 300_000;
-                    while (usart1.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
+                    while (usart1.sr().read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
                     if timeout == 0 {
@@ -1022,7 +1022,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                         return false;
                     }
                     unsafe {
-                        let dr = core::ptr::addr_of!(usart1.dr) as *mut u8;
+                        let dr = usart1.dr().as_ptr() as *mut u8;
                         core::ptr::write_volatile(dr, b);
                     }
                 }
@@ -1032,7 +1032,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 let usart3 = unsafe { &*pac::USART3::ptr() };
                 for &b in bytes {
                     let mut timeout = 300_000;
-                    while (usart3.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
+                    while (usart3.sr().read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
                     if timeout == 0 {
@@ -1040,7 +1040,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                         return false;
                     }
                     unsafe {
-                        let dr = core::ptr::addr_of!(usart3.dr) as *mut u8;
+                        let dr = usart3.dr().as_ptr() as *mut u8;
                         core::ptr::write_volatile(dr, b);
                     }
                 }
@@ -1051,43 +1051,43 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 // Pause RX/RXNEIE while PD4 drives TX so local echo never enters USART2_RX_BUF
                 unsafe {
                     usart2
-                        .cr1
+                        .cr1()
                         .modify(|r, w| w.bits(r.bits() & !((1 << 5) | (1 << 2))));
                 }
                 Self::set_sport_dir_tx();
                 for &b in bytes {
                     let mut timeout = 300_000;
-                    while (usart2.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
+                    while (usart2.sr().read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
                     if timeout == 0 {
                         Self::set_sport_dir_rx();
                         unsafe {
                             usart2
-                                .cr1
+                                .cr1()
                                 .modify(|r, w| w.bits(r.bits() | (1 << 5) | (1 << 2)));
                         }
                         self.tx_errors = self.tx_errors.saturating_add(1);
                         return false;
                     }
                     unsafe {
-                        let dr = core::ptr::addr_of!(usart2.dr) as *mut u8;
+                        let dr = usart2.dr().as_ptr() as *mut u8;
                         core::ptr::write_volatile(dr, b);
                     }
                 }
                 // Wait for Transmit Complete (TC, bit 6) before releasing Pin 5 back to RX
                 let mut tc_timeout = 600_000;
-                while (usart2.sr.read().bits() & (1 << 6)) == 0 && tc_timeout > 0 {
+                while (usart2.sr().read().bits() & (1 << 6)) == 0 && tc_timeout > 0 {
                     tc_timeout -= 1;
                 }
                 Self::set_sport_dir_rx();
                 // Drain any residual RX byte and re-enable RE | RXNEIE
-                while (usart2.sr.read().bits() & (1 << 5)) != 0 {
-                    let _ = usart2.dr.read().bits();
+                while (usart2.sr().read().bits() & (1 << 5)) != 0 {
+                    let _ = usart2.dr().read().bits();
                 }
                 unsafe {
                     usart2
-                        .cr1
+                        .cr1()
                         .modify(|r, w| w.bits(r.bits() | (1 << 5) | (1 << 2)));
                 }
                 if tc_timeout == 0 {
@@ -1106,7 +1106,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                 let usart6 = unsafe { &*pac::USART6::ptr() };
                 for &b in bytes {
                     let mut timeout = 300_000;
-                    while (usart6.sr.read().bits() & (1 << 7)) == 0 && timeout > 0 {
+                    while (usart6.sr().read().bits() & (1 << 7)) == 0 && timeout > 0 {
                         timeout -= 1;
                     }
                     if timeout == 0 {
@@ -1114,7 +1114,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
                         return false;
                     }
                     unsafe {
-                        let dr = core::ptr::addr_of!(usart6.dr) as *mut u8;
+                        let dr = usart6.dr().as_ptr() as *mut u8;
                         core::ptr::write_volatile(dr, b);
                     }
                 }
@@ -1139,7 +1139,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
         let byte = match self.bus_mode {
             BusMode::InternalUsart1 => {
                 let dma2 = unsafe { &*pac::DMA2::ptr() };
-                let ndtr = dma2.st[2].ndtr.read().bits() as usize;
+                let ndtr = dma2.st(2).ndtr().read().bits() as usize;
                 let head = RX_BUF_SIZE.saturating_sub(ndtr) % RX_BUF_SIZE;
                 unsafe {
                     if RX_TAIL != head {
@@ -1153,7 +1153,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             }
             BusMode::InternalUsart3 => {
                 let dma1 = unsafe { &*pac::DMA1::ptr() };
-                let ndtr = dma1.st[1].ndtr.read().bits() as usize;
+                let ndtr = dma1.st(1).ndtr().read().bits() as usize;
                 let head = RX_BUF_SIZE.saturating_sub(ndtr) % RX_BUF_SIZE;
                 unsafe {
                     if RX_TAIL != head {
@@ -1167,7 +1167,7 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
             }
             BusMode::ExternalFullUsart6 => {
                 let dma2 = unsafe { &*pac::DMA2::ptr() };
-                let ndtr = dma2.st[1].ndtr.read().bits() as usize;
+                let ndtr = dma2.st(1).ndtr().read().bits() as usize;
                 let head = RX_BUF_SIZE.saturating_sub(ndtr) % RX_BUF_SIZE;
                 unsafe {
                     if RX_TAIL != head {
@@ -1205,10 +1205,10 @@ impl<H: Qx7HalDescriptor> SerialPort for Stm32f4SerialPort<H> {
 fn USART2() {
     unsafe {
         let usart2 = &*pac::USART2::ptr();
-        let sr = usart2.sr.read().bits();
+        let sr = usart2.sr().read().bits();
         // Reading DR clears RXNE (bit 5) and any ORE/NE/FE error flags (RM0090 §30.6.1)
         if (sr & ((1 << 5) | (1 << 3) | (1 << 2) | (1 << 1))) != 0 {
-            let b = (usart2.dr.read().bits() & 0xFF) as u8;
+            let b = (usart2.dr().read().bits() & 0xFF) as u8;
             if (sr & (1 << 5)) != 0 {
                 let head = USART2_RX_HEAD.load(Ordering::Relaxed);
                 let next = (head + 1) & (RX_BUF_SIZE - 1);
@@ -1228,16 +1228,16 @@ fn USART2() {
 fn DMA2_STREAM1() {
     unsafe {
         let dma2 = &*pac::DMA2::ptr();
-        if (dma2.lisr.read().bits() & (1 << 11)) != 0 {
-            dma2.lifcr.write(|w| w.bits(0x3D << 6));
+        if (dma2.lisr().read().bits() & (1 << 11)) != 0 {
+            dma2.lifcr().write(|w| w.bits(0x3D << 6));
             let tim8 = &*pac::TIM8::ptr();
-            tim8.sr.write(|w| w.bits(0));
+            tim8.sr().write(|w| w.bits(0));
             // Switch OC1M from TOGGLE to PWM1 (0b110) with CCR1=0 -> holds OC1Ref=0 (PC6 LOW)
             tim8.ccr1().write(|w| w.bits(0));
             tim8.ccmr1_output()
                 .write(|w| w.bits((0x06 << 4) | (1 << 3)));
             // Enable UIE (bit 0) and disable UDE (bit 8)
-            tim8.dier.write(|w| w.bits(1 << 0));
+            tim8.dier().write(|w| w.bits(1 << 0));
         }
     }
 }
@@ -1248,12 +1248,12 @@ fn DMA2_STREAM1() {
 fn TIM8_UP_TIM13() {
     unsafe {
         let tim8 = &*pac::TIM8::ptr();
-        if (tim8.sr.read().bits() & (1 << 0)) != 0 {
-            tim8.sr.write(|w| w.bits(0));
-            tim8.dier.write(|w| w.bits(0));
+        if (tim8.sr().read().bits() & (1 << 0)) != 0 {
+            tim8.sr().write(|w| w.bits(0));
+            tim8.dier().write(|w| w.bits(0));
             tim8.ccmr1_output()
                 .write(|w| w.bits((0x04 << 4) | (1 << 3))); // FORCED_INACTIVE -> PC6 LOW
-            tim8.cr1.write(|w| w.bits(0));
+            tim8.cr1().write(|w| w.bits(0));
             SOFT_TX_BUSY.store(false, Ordering::Release);
         }
     }

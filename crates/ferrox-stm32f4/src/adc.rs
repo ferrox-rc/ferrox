@@ -30,40 +30,40 @@ fn init_flysky_hall_uart4() {
         let dma1 = &*pac::DMA1::ptr();
 
         // 1. Enable GPIOA (AHB1 bit 0), DMA1 (AHB1 bit 21), UART4 (APB1 bit 19) with ES0182 read-backs
-        rcc.ahb1enr
+        rcc.ahb1enr()
             .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 21)));
-        let _ = rcc.ahb1enr.read().bits();
-        rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 19)));
-        let _ = rcc.apb1enr.read().bits();
+        let _ = rcc.ahb1enr().read().bits();
+        rcc.apb1enr().modify(|r, w| w.bits(r.bits() | (1 << 19)));
+        let _ = rcc.apb1enr().read().bits();
 
         // 2. Configure PA0 (UART4_TX) and PA1 (UART4_RX) as AF8, pull-up, very high speed
-        gpioa.ospeedr.modify(|r, w| w.bits(r.bits() | 0x0F));
+        gpioa.ospeedr().modify(|r, w| w.bits(r.bits() | 0x0F));
         gpioa
-            .pupdr
+            .pupdr()
             .modify(|r, w| w.bits((r.bits() & !0x0F) | (0x01 << 0) | (0x01 << 2)));
         gpioa
-            .afrl
+            .afrl()
             .modify(|r, w| w.bits((r.bits() & !0xFF) | (0x08 << 0) | (0x08 << 4)));
         gpioa
-            .moder
+            .moder()
             .modify(|r, w| w.bits((r.bits() & !0x0F) | (0x02 << 0) | (0x02 << 2)));
 
         // 3. Configure DMA1_Stream2 Channel 4 (RM0090 Table 42: UART4_RX) circular RX
-        let stream2 = &dma1.st[2];
-        stream2.cr.write(|w| w.bits(0));
+        let stream2 = &dma1.st(2);
+        stream2.cr().write(|w| w.bits(0));
         let mut timeout = 50_000u32;
-        while (stream2.cr.read().bits() & 0x01) != 0 && timeout > 0 {
+        while (stream2.cr().read().bits() & 0x01) != 0 && timeout > 0 {
             timeout -= 1;
         }
-        dma1.lifcr.write(|w| w.bits(0x3D << 16)); // Clear Stream 2 flags
+        dma1.lifcr().write(|w| w.bits(0x3D << 16)); // Clear Stream 2 flags
         stream2
-            .par
-            .write(|w| w.bits(core::ptr::addr_of!(uart4.dr) as u32));
+            .par()
+            .write(|w| w.bits(uart4.dr().as_ptr() as u32));
         stream2
-            .m0ar
+            .m0ar()
             .write(|w| w.bits(core::ptr::addr_of_mut!(HALL_DMA_RING) as u32));
-        stream2.ndtr.write(|w| w.bits(HALL_RING_LEN as u32));
-        stream2.cr.write(|w| {
+        stream2.ndtr().write(|w| w.bits(HALL_RING_LEN as u32));
+        stream2.cr().write(|w| {
             w.bits(
                 (4 << 25)      // Channel 4 (UART4_RX)
                 | (0x02 << 16) // Priority High
@@ -77,11 +77,11 @@ fn init_flysky_hall_uart4() {
         HALL_FRAME_EXPECTED = 0;
 
         // 4. Configure UART4: 921,600 baud 8N1 on APB1 (42 MHz -> USARTDIV = 2.8483 -> BRR = 0x2E), DMAR = 1
-        uart4.cr1.write(|w| w.bits(0));
-        uart4.cr2.write(|w| w.bits(0));
-        uart4.cr3.write(|w| w.bits(1 << 6)); // DMAR = 1
-        uart4.brr.write(|w| w.bits(0x2E));
-        uart4.cr1.write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2))); // UE | TE | RE
+        uart4.cr1().write(|w| w.bits(0));
+        uart4.cr2().write(|w| w.bits(0));
+        uart4.cr3().write(|w| w.bits(1 << 6)); // DMAR = 1
+        uart4.brr().write(|w| w.bits(0x2E));
+        uart4.cr1().write(|w| w.bits((1 << 13) | (1 << 3) | (1 << 2))); // UE | TE | RE
 
         // 5. Pulse HALL_SYNC (PE7) HIGH then LOW to wake V1/V2 FlySky Hall gimbals (EdgeTX flysky_gimbal_driver.cpp:271)
         let sync_pin = PinDef::new(Port::E, 7);
@@ -98,7 +98,7 @@ fn init_flysky_hall_uart4() {
 fn poll_flysky_hall_uart4() {
     unsafe {
         let dma1 = &*pac::DMA1::ptr();
-        let ndtr = (dma1.st[2].ndtr.read().bits() as usize).min(HALL_RING_LEN);
+        let ndtr = (dma1.st(2).ndtr().read().bits() as usize).min(HALL_RING_LEN);
         let write_pos = (HALL_RING_LEN - ndtr) % HALL_RING_LEN;
 
         while HALL_READ_POS != write_pos {
@@ -192,50 +192,50 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
 
         unsafe {
             // 1. Enable Clocks: GPIOA..GPIOE, DMA2 (AHB1) + ADC1 (APB2) with ES0182 read-backs
-            rcc.ahb1enr.modify(|r, w| {
+            rcc.ahb1enr().modify(|r, w| {
                 w.bits(r.bits() | (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 22))
             });
-            let _ = rcc.ahb1enr.read().bits();
-            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | (1 << 8)));
-            let _ = rcc.apb2enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
+            rcc.apb2enr().modify(|r, w| w.bits(r.bits() | (1 << 8)));
+            let _ = rcc.apb2enr().read().bits();
 
             // 2. Configure Analog Pins (and UART4 for GX12 FlySky Hall serial gimbals)
             let scan_count: u32 = if H::HAS_FLYSKY_HALL_GIMBALS {
                 // GX12: PA0/PA1 are UART4 Hall gimbals; PA2 (P1), PA3 (P2), PA5 (SL2), PB0 (SL1), PC0 (VBAT)
                 init_flysky_hall_uart4();
                 gpioa
-                    .moder
+                    .moder()
                     .modify(|r, w| w.bits(r.bits() | (0x03 << 4) | (0x03 << 6) | (0x03 << 10)));
-                gpiob.moder.modify(|r, w| w.bits(r.bits() | 0x03));
-                gpioc.moder.modify(|r, w| w.bits(r.bits() | 0x03));
+                gpiob.moder().modify(|r, w| w.bits(r.bits() | 0x03));
+                gpioc.moder().modify(|r, w| w.bits(r.bits() | 0x03));
                 5
             } else if H::IS_X9LITE_ADC_LAYOUT {
                 // X9 Lite / X9 Lite S: PA0..PA3 (sticks), PC1 (S1, IN11), PC0 (VBAT, IN10).
                 // CRITICAL: Do NOT touch PA6 (PWR_ON latch!) or PB0 (Trim T2!).
-                gpioa.moder.modify(|r, w| w.bits(r.bits() | 0xFF));
-                gpioc.moder.modify(|r, w| w.bits(r.bits() | 0x0F));
+                gpioa.moder().modify(|r, w| w.bits(r.bits() | 0xFF));
+                gpioc.moder().modify(|r, w| w.bits(r.bits() | 0x0F));
                 6
             } else if H::HAS_PA5_EXTRA_ADC {
                 // Boxer: PA0..PA3 (sticks), PA5 (6P), PA6 (S2), PB0 (S1), PC0 (VBAT)
                 gpioa
-                    .moder
+                    .moder()
                     .modify(|r, w| w.bits(r.bits() | 0xFF | (0x03 << 10) | (0x03 << 12)));
-                gpiob.moder.modify(|r, w| w.bits(r.bits() | 0x03));
-                gpioc.moder.modify(|r, w| w.bits(r.bits() | 0x03));
+                gpiob.moder().modify(|r, w| w.bits(r.bits() | 0x03));
+                gpioc.moder().modify(|r, w| w.bits(r.bits() | 0x03));
                 8
             } else if !H::HAS_S1 && !H::HAS_S2 {
                 // Pot-less boards (Jumper T-Lite V1/V2): PA0..PA3 (sticks), PC0 (VBAT) only.
                 // Do NOT configure floating PB0/PA6 as analog inputs (prevents S&H charge coupling from PA3).
-                gpioa.moder.modify(|r, w| w.bits(r.bits() | 0xFF));
-                gpioc.moder.modify(|r, w| w.bits(r.bits() | 0x03));
+                gpioa.moder().modify(|r, w| w.bits(r.bits() | 0xFF));
+                gpioc.moder().modify(|r, w| w.bits(r.bits() | 0x03));
                 5
             } else {
                 // Standard Q X7 family: PA0..PA3 (sticks), PA6 (S2), PB0 (S1), PC0 (VBAT)
                 gpioa
-                    .moder
+                    .moder()
                     .modify(|r, w| w.bits(r.bits() | 0xFF | (0x03 << 12)));
-                gpiob.moder.modify(|r, w| w.bits(r.bits() | 0x03));
-                gpioc.moder.modify(|r, w| w.bits(r.bits() | 0x03));
+                gpiob.moder().modify(|r, w| w.bits(r.bits() | 0x03));
+                gpioc.moder().modify(|r, w| w.bits(r.bits() | 0x03));
                 7
             };
 
@@ -250,28 +250,28 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
             }
 
             // 4. Configure DMA2 Stream 4 (Channel 0): Circular, 16-bit, Memory increment
-            let stream4 = &dma2.st[4];
-            stream4.cr.write(|w| w.bits(0)); // Disable stream
+            let stream4 = &dma2.st(4);
+            stream4.cr().write(|w| w.bits(0)); // Disable stream
             let mut dma_timeout = 50_000u32;
-            while (stream4.cr.read().bits() & 0x01) != 0 && dma_timeout > 0 {
+            while (stream4.cr().read().bits() & 0x01) != 0 && dma_timeout > 0 {
                 dma_timeout -= 1;
             }
 
-            dma2.hifcr.write(|w| w.bits(0x3D << 0)); // Clear Stream 4 flags
+            dma2.hifcr().write(|w| w.bits(0x3D << 0)); // Clear Stream 4 flags
 
             ACTIVE_SCAN_COUNT = scan_count as usize;
             stream4
-                .par
-                .write(|w| w.bits(core::ptr::addr_of!(adc1.dr) as u32));
+                .par()
+                .write(|w| w.bits(adc1.dr().as_ptr() as u32));
             stream4
-                .m0ar
+                .m0ar()
                 .write(|w| w.bits(core::ptr::addr_of_mut!(ADC_DMA_BUFFER) as u32));
             stream4
-                .ndtr
+                .ndtr()
                 .write(|w| w.bits(scan_count * OVERSAMPLE_COUNT as u32));
 
             // CHSEL = 0, MSIZE = 01 (16-bit), PSIZE = 01 (16-bit), MINC = 1, CIRC = 1, PL = 10 (High)
-            stream4.cr.write(|w| {
+            stream4.cr().write(|w| {
                 w.bits(
                     (0 << 25)      // Channel 0
                     | (0x02 << 16) // Priority High
@@ -285,55 +285,55 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
 
             // 5. Configure ADC1 Common: Prescaler /4 (84 MHz / 4 = 21 MHz)
             let ccr = &*pac::ADC_COMMON::ptr();
-            ccr.ccr.write(|w| w.bits(0x01 << 16)); // ADCPRE /4
+            ccr.ccr().write(|w| w.bits(0x01 << 16)); // ADCPRE /4
 
             // 6. Configure ADC1 regular sequence
-            adc1.sqr1.write(|w| w.bits((scan_count - 1) << 20));
+            adc1.sqr1().write(|w| w.bits((scan_count - 1) << 20));
             if H::HAS_FLYSKY_HALL_GIMBALS {
                 // GX12 5-ch scan: SQ1=IN2 (PA2 P1), SQ2=IN3 (PA3 P2), SQ3=IN8 (PB0 SL1), SQ4=IN5 (PA5 SL2), SQ5=IN10 (PC0 VBAT)
-                adc1.sqr3
+                adc1.sqr3()
                     .write(|w| w.bits(2 | (3 << 5) | (8 << 10) | (5 << 15) | (10 << 20)));
-                adc1.sqr2.write(|w| w.bits(0));
+                adc1.sqr2().write(|w| w.bits(0));
             } else if H::IS_X9LITE_ADC_LAYOUT {
                 // X9 Lite 6-ch scan: SQ1=IN0 (PA0 LH), SQ2=IN1 (PA1 LV), SQ3=IN2 (PA2 RV),
                 // SQ4=IN3 (PA3 RH), SQ5=IN11 (PC1 S1), SQ6=IN10 (PC0 VBAT)
-                adc1.sqr3.write(|w| {
+                adc1.sqr3().write(|w| {
                     w.bits(0 | (1 << 5) | (2 << 10) | (3 << 15) | (11 << 20) | (10 << 25))
                 });
-                adc1.sqr2.write(|w| w.bits(0));
+                adc1.sqr2().write(|w| w.bits(0));
             } else if H::HAS_PA5_EXTRA_ADC {
                 // Boxer 8-ch scan: SQ1..6 = IN0,1,2,3,8,6; SQ7=IN10 (VBAT), SQ8=IN5 (PA5 6P)
-                adc1.sqr3
+                adc1.sqr3()
                     .write(|w| w.bits(0 | (1 << 5) | (2 << 10) | (3 << 15) | (8 << 20) | (6 << 25)));
-                adc1.sqr2.write(|w| w.bits(10 | (5 << 5)));
+                adc1.sqr2().write(|w| w.bits(10 | (5 << 5)));
             } else if !H::HAS_S1 && !H::HAS_S2 {
                 // Pot-less 5-ch scan: SQ1..4 = IN0,1,2,3 (sticks), SQ5 = IN10 (PC0 VBAT)
-                adc1.sqr3
+                adc1.sqr3()
                     .write(|w| w.bits(0 | (1 << 5) | (2 << 10) | (3 << 15) | (10 << 20)));
-                adc1.sqr2.write(|w| w.bits(0));
+                adc1.sqr2().write(|w| w.bits(0));
             } else {
                 // Standard 7-ch scan: SQ1..6 = IN0,1,2,3,8,6; SQ7=IN10 (PC0 VBAT)
-                adc1.sqr3
+                adc1.sqr3()
                     .write(|w| w.bits(0 | (1 << 5) | (2 << 10) | (3 << 15) | (8 << 20) | (6 << 25)));
-                adc1.sqr2.write(|w| w.bits(10 << 0));
+                adc1.sqr2().write(|w| w.bits(10 << 0));
             }
 
             // Sample time: 480 cycles (0b111) across all channels (~23 us @ 21 MHz / ~33 us @ 15 MHz)
             // eliminates mux charge-injection crosstalk and high-Z gimbal pot noise.
-            adc1.smpr2.write(|w| w.bits(0o77_7777_7777));
-            adc1.smpr1.write(|w| w.bits(0o77777777));
+            adc1.smpr2().write(|w| w.bits(0o77_7777_7777));
+            adc1.smpr1().write(|w| w.bits(0o77777777));
 
             // CR1: SCAN mode
-            adc1.cr1.write(|w| w.bits(1 << 8));
+            adc1.cr1().write(|w| w.bits(1 << 8));
             // CR2: ADON, CONT, DMA, DDS
-            adc1.cr2
+            adc1.cr2()
                 .write(|w| w.bits((1 << 0) | (1 << 1) | (1 << 8) | (1 << 9)));
 
             // RM0090 §13.3.1: wait t_STAB (~5 us) after ADON before starting conversions
             cortex_m::asm::delay(crate::chip::CYCLES_PER_MS / 100);
 
             // Start conversion (SWSTART = bit 30 in CR2)
-            adc1.cr2.modify(|r, w| w.bits(r.bits() | (1 << 30)));
+            adc1.cr2().modify(|r, w| w.bits(r.bits() | (1 << 30)));
         }
     }
 
@@ -343,22 +343,22 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
         let scan = unsafe { ACTIVE_SCAN_COUNT }.clamp(1, MAX_SCAN_CHANNELS);
         unsafe {
             let adc1 = &*pac::ADC1::ptr();
-            if (adc1.sr.read().bits() & (1 << 5)) != 0 {
+            if (adc1.sr().read().bits() & (1 << 5)) != 0 {
                 let dma2 = &*pac::DMA2::ptr();
-                let stream4 = &dma2.st[4];
-                adc1.cr2.modify(|r, w| w.bits(r.bits() & !(1 << 8))); // DMA = 0
-                stream4.cr.modify(|r, w| w.bits(r.bits() & !1)); // EN = 0
+                let stream4 = &dma2.st(4);
+                adc1.cr2().modify(|r, w| w.bits(r.bits() & !(1 << 8))); // DMA = 0
+                stream4.cr().modify(|r, w| w.bits(r.bits() & !1)); // EN = 0
                 let mut t = 10_000u32;
-                while (stream4.cr.read().bits() & 1) != 0 && t > 0 {
+                while (stream4.cr().read().bits() & 1) != 0 && t > 0 {
                     t -= 1;
                 }
-                dma2.hifcr.write(|w| w.bits(0x3D << 0));
+                dma2.hifcr().write(|w| w.bits(0x3D << 0));
                 stream4
-                    .ndtr
+                    .ndtr()
                     .write(|w| w.bits((scan * OVERSAMPLE_COUNT) as u32));
-                stream4.cr.modify(|r, w| w.bits(r.bits() | 1)); // EN = 1
-                adc1.sr.write(|w| w.bits(!(1 << 5))); // Clear OVR (rc_w0)
-                adc1.cr2
+                stream4.cr().modify(|r, w| w.bits(r.bits() | 1)); // EN = 1
+                adc1.sr().write(|w| w.bits(!(1 << 5))); // Clear OVR (rc_w0)
+                adc1.cr2()
                     .modify(|r, w| w.bits(r.bits() | (1 << 8) | (1 << 30))); // DMA = 1 | SWSTART
             }
         }

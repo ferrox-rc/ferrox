@@ -54,14 +54,14 @@ impl PinDef {
     pub fn enable_clock_and_input_pullup(&self) {
         unsafe {
             let rcc = &*pac::RCC::ptr();
-            rcc.ahb1enr
+            rcc.ahb1enr()
                 .modify(|r, w| w.bits(r.bits() | self.rcc_ahb1_bit()));
-            let _ = rcc.ahb1enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
             let gpio = &*self.gpio_ptr();
             let shift = self.pin * 2;
-            gpio.moder
+            gpio.moder()
                 .modify(|r, w| w.bits(r.bits() & !(0x03 << shift)));
-            gpio.pupdr
+            gpio.pupdr()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << shift)) | (0x01 << shift)));
         }
     }
@@ -69,17 +69,17 @@ impl PinDef {
     pub fn enable_clock_and_output(&self, default_high: bool) {
         unsafe {
             let rcc = &*pac::RCC::ptr();
-            rcc.ahb1enr
+            rcc.ahb1enr()
                 .modify(|r, w| w.bits(r.bits() | self.rcc_ahb1_bit()));
-            let _ = rcc.ahb1enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
             let gpio = &*self.gpio_ptr();
             if default_high {
-                gpio.bsrr.write(|w| w.bits(1 << self.pin));
+                gpio.bsrr().write(|w| w.bits(1 << self.pin));
             } else {
-                gpio.bsrr.write(|w| w.bits(1 << (self.pin + 16)));
+                gpio.bsrr().write(|w| w.bits(1 << (self.pin + 16)));
             }
             let shift = self.pin * 2;
-            gpio.moder
+            gpio.moder()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << shift)) | (0x01 << shift)));
         }
     }
@@ -88,7 +88,7 @@ impl PinDef {
     pub fn is_low(&self) -> bool {
         unsafe {
             let gpio = &*self.gpio_ptr();
-            (gpio.idr.read().bits() & (1 << self.pin)) == 0
+            (gpio.idr().read().bits() & (1 << self.pin)) == 0
         }
     }
 
@@ -96,7 +96,7 @@ impl PinDef {
     pub fn set_high(&self) {
         unsafe {
             let gpio = &*self.gpio_ptr();
-            gpio.bsrr.write(|w| w.bits(1 << self.pin));
+            gpio.bsrr().write(|w| w.bits(1 << self.pin));
         }
     }
 
@@ -104,7 +104,7 @@ impl PinDef {
     pub fn set_low(&self) {
         unsafe {
             let gpio = &*self.gpio_ptr();
-            gpio.bsrr.write(|w| w.bits(1 << (self.pin + 16)));
+            gpio.bsrr().write(|w| w.bits(1 << (self.pin + 16)));
         }
     }
 }
@@ -1067,37 +1067,37 @@ pub mod pca9555 {
             cortex_m::asm::delay(crate::chip::CYCLES_PER_US * 50); // ~50 us settle after reset release
 
             // 1. Enable GPIOB (bit 1) and I2C2 (APB1 bit 22) clocks with read-back (ES0182 2.1.13)
-            rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 1)));
-            let _ = rcc.ahb1enr.read().bits();
-            rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 22)));
-            let _ = rcc.apb1enr.read().bits();
+            rcc.ahb1enr().modify(|r, w| w.bits(r.bits() | (1 << 1)));
+            let _ = rcc.ahb1enr().read().bits();
+            rcc.apb1enr().modify(|r, w| w.bits(r.bits() | (1 << 22)));
+            let _ = rcc.apb1enr().read().bits();
 
             // 2. Configure PB10 (SCL) and PB11 (SDA): AF4, Open-Drain, Pull-Up, Very High Speed
             gpiob
-                .otyper
+                .otyper()
                 .modify(|r, w| w.bits(r.bits() | (1 << 10) | (1 << 11)));
             gpiob
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits(r.bits() | (0x03 << 20) | (0x03 << 22)));
-            gpiob.pupdr.modify(|r, w| {
+            gpiob.pupdr().modify(|r, w| {
                 w.bits((r.bits() & !((0x03 << 20) | (0x03 << 22))) | (0x01 << 20) | (0x01 << 22))
             });
-            gpiob.afrh.modify(|r, w| {
+            gpiob.afrh().modify(|r, w| {
                 let mask = (0x0F << 8) | (0x0F << 12);
                 let af4 = (0x04 << 8) | (0x04 << 12);
                 w.bits((r.bits() & !mask) | af4)
             });
-            gpiob.moder.modify(|r, w| {
+            gpiob.moder().modify(|r, w| {
                 w.bits((r.bits() & !((0x03 << 20) | (0x03 << 22))) | (0x02 << 20) | (0x02 << 22))
             });
 
             // 3. Reset and configure I2C2 for 400 kHz Fast Mode
-            i2c2.cr1.write(|w| w.bits(1 << 15)); // SWRST = 1
-            i2c2.cr1.write(|w| w.bits(0));
-            i2c2.cr2.write(|w| w.bits(crate::chip::I2C_APB1_MHZ));
-            i2c2.ccr.write(|w| w.bits((1 << 15) | crate::chip::I2C_CCR_400K));
-            i2c2.trise.write(|w| w.bits(crate::chip::I2C_TRISE_400K));
-            i2c2.cr1.write(|w| w.bits(1 << 0)); // PE = 1
+            i2c2.cr1().write(|w| w.bits(1 << 15)); // SWRST = 1
+            i2c2.cr1().write(|w| w.bits(0));
+            i2c2.cr2().write(|w| w.bits(crate::chip::I2C_APB1_MHZ as u16));
+            i2c2.ccr().write(|w| w.bits(((1 << 15) | crate::chip::I2C_CCR_400K) as u16));
+            i2c2.trise().write(|w| w.bits(crate::chip::I2C_TRISE_400K as u16));
+            i2c2.cr1().write(|w| w.bits(1 << 0)); // PE = 1
 
             // 4. Initial read of both switch expander (0x74) and function-switch expander (0x75)
             if let Some(val) = read_ports_raw(PCA9555_ADDR_SW) {
@@ -1111,8 +1111,8 @@ pub mod pca9555 {
 
     #[inline]
     unsafe fn abort_i2c2(i2c2: &pac::i2c1::RegisterBlock) {
-        i2c2.sr1.write(|w| w.bits(0));
-        i2c2.cr1
+        i2c2.sr1().write(|w| w.bits(0));
+        i2c2.cr1()
             .modify(|r, w| w.bits((r.bits() & !(1 << 11)) | (1 << 9))); // POS = 0, STOP = 1
     }
 
@@ -1121,12 +1121,12 @@ pub mod pca9555 {
         let i2c2 = unsafe { &*pac::I2C2::ptr() };
         unsafe {
             // Clear any sticky error flags (BERR, ARLO, AF, OVR)
-            i2c2.sr1.write(|w| w.bits(0));
+            i2c2.sr1().write(|w| w.bits(0));
 
             // 1. Generate START
-            i2c2.cr1.modify(|r, w| w.bits(r.bits() | (1 << 8)));
+            i2c2.cr1().modify(|r, w| w.bits(r.bits() | (1 << 8)));
             let mut t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 0)) == 0 {
+            while (i2c2.sr1().read().bits() & (1 << 0)) == 0 {
                 t -= 1;
                 if t == 0 {
                     abort_i2c2(i2c2);
@@ -1135,10 +1135,10 @@ pub mod pca9555 {
             }
 
             // 2. Send slave address + Write
-            i2c2.dr.write(|w| w.bits((addr7 as u32) << 1));
+            i2c2.dr().write(|w| w.bits(((addr7 as u32) << 1) as u16));
             t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 1)) == 0 {
-                if (i2c2.sr1.read().bits() & (1 << 10)) != 0 {
+            while (i2c2.sr1().read().bits() & (1 << 1)) == 0 {
+                if (i2c2.sr1().read().bits() & (1 << 10)) != 0 {
                     abort_i2c2(i2c2);
                     return None;
                 }
@@ -1148,14 +1148,14 @@ pub mod pca9555 {
                     return None;
                 }
             }
-            let _ = i2c2.sr1.read().bits();
-            let _ = i2c2.sr2.read().bits();
+            let _ = i2c2.sr1().read().bits();
+            let _ = i2c2.sr2().read().bits();
 
             // 3. Write command byte 0x00 (Input Port 0)
-            i2c2.dr.write(|w| w.bits(0x00));
+            i2c2.dr().write(|w| w.bits(0x00));
             t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 2)) == 0 {
-                if (i2c2.sr1.read().bits() & (1 << 10)) != 0 {
+            while (i2c2.sr1().read().bits() & (1 << 2)) == 0 {
+                if (i2c2.sr1().read().bits() & (1 << 10)) != 0 {
                     abort_i2c2(i2c2);
                     return None;
                 }
@@ -1167,9 +1167,9 @@ pub mod pca9555 {
             }
 
             // 4. Generate Repeated START
-            i2c2.cr1.modify(|r, w| w.bits(r.bits() | (1 << 8)));
+            i2c2.cr1().modify(|r, w| w.bits(r.bits() | (1 << 8)));
             t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 0)) == 0 {
+            while (i2c2.sr1().read().bits() & (1 << 0)) == 0 {
                 t -= 1;
                 if t == 0 {
                     abort_i2c2(i2c2);
@@ -1178,10 +1178,10 @@ pub mod pca9555 {
             }
 
             // 5. Send slave address + Read
-            i2c2.dr.write(|w| w.bits(((addr7 as u32) << 1) | 1));
+            i2c2.dr().write(|w| w.bits((((addr7 as u32) << 1) | 1) as u16));
             t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 1)) == 0 {
-                if (i2c2.sr1.read().bits() & (1 << 10)) != 0 {
+            while (i2c2.sr1().read().bits() & (1 << 1)) == 0 {
+                if (i2c2.sr1().read().bits() & (1 << 10)) != 0 {
                     abort_i2c2(i2c2);
                     return None;
                 }
@@ -1193,16 +1193,16 @@ pub mod pca9555 {
             }
 
             // 6. RM0090 27.3.3 2-byte reception: POS=1, clear ADDR, clear ACK, wait BTF, STOP, read 2 bytes
-            i2c2.cr1
+            i2c2.cr1()
                 .modify(|r, w| w.bits(r.bits() | (1 << 11) | (1 << 10)));
             cortex_m::interrupt::free(|_| {
-                let _ = i2c2.sr1.read().bits();
-                let _ = i2c2.sr2.read().bits();
-                i2c2.cr1.modify(|r, w| w.bits(r.bits() & !(1 << 10))); // ACK = 0
+                let _ = i2c2.sr1().read().bits();
+                let _ = i2c2.sr2().read().bits();
+                i2c2.cr1().modify(|r, w| w.bits(r.bits() & !(1 << 10))); // ACK = 0
             });
 
             t = I2C_TIMEOUT;
-            while (i2c2.sr1.read().bits() & (1 << 2)) == 0 {
+            while (i2c2.sr1().read().bits() & (1 << 2)) == 0 {
                 t -= 1;
                 if t == 0 {
                     abort_i2c2(i2c2);
@@ -1210,10 +1210,10 @@ pub mod pca9555 {
                 }
             }
 
-            i2c2.cr1.modify(|r, w| w.bits(r.bits() | (1 << 9))); // STOP = 1
-            let port0 = (i2c2.dr.read().bits() & 0xFF) as u16;
-            let port1 = (i2c2.dr.read().bits() & 0xFF) as u16;
-            i2c2.cr1.modify(|r, w| w.bits(r.bits() & !(1 << 11))); // POS = 0
+            i2c2.cr1().modify(|r, w| w.bits(r.bits() | (1 << 9))); // STOP = 1
+            let port0 = (i2c2.dr().read().bits() & 0xFF) as u16;
+            let port1 = (i2c2.dr().read().bits() & 0xFF) as u16;
+            i2c2.cr1().modify(|r, w| w.bits(r.bits() & !(1 << 11))); // POS = 0
 
             Some(port0 | (port1 << 8))
         }
@@ -1345,40 +1345,40 @@ pub mod ws2812 {
             let tim1 = &*pac::TIM1::ptr();
 
             // 1. Enable GPIOA (bit 0) + DMA2 (bit 22) and TIM1 (APB2 bit 0) clocks (ES0182 §2.1.13)
-            rcc.ahb1enr
+            rcc.ahb1enr()
                 .modify(|r, w| w.bits(r.bits() | (1 << 0) | (1 << 22)));
-            let _ = rcc.ahb1enr.read().bits();
-            rcc.apb2enr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
-            let _ = rcc.apb2enr.read().bits();
+            let _ = rcc.ahb1enr().read().bits();
+            rcc.apb2enr().modify(|r, w| w.bits(r.bits() | (1 << 0)));
+            let _ = rcc.apb2enr().read().bits();
 
             // 2. Configure PA8: AF1 (TIM1_CH1), push-pull, very high speed, pull-down
             gpioa
-                .moder
+                .moder()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
-            gpioa.otyper.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+            gpioa.otyper().modify(|r, w| w.bits(r.bits() & !(1 << 8)));
             gpioa
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x03 << 16)));
             gpioa
-                .pupdr
+                .pupdr()
                 .modify(|r, w| w.bits((r.bits() & !(0x03 << 16)) | (0x02 << 16)));
             gpioa
-                .afrh
+                .afrh()
                 .modify(|r, w| w.bits((r.bits() & !0x0F) | 0x01));
 
             // 3. Configure TIM1_CH1 in PWM Mode 1 with preload and CCR1 = 0 (constant LOW)
-            tim1.cr1.write(|w| w.bits(0));
-            tim1.dier.write(|w| w.bits(0));
-            tim1.psc.write(|w| w.bits(0));
-            tim1.arr.write(|w| w.bits(TIM1_ARR));
+            tim1.cr1().write(|w| w.bits(0));
+            tim1.dier().write(|w| w.bits(0));
+            tim1.psc().write(|w| w.bits(0));
+            tim1.arr().write(|w| w.bits(TIM1_ARR));
             tim1.ccr1().write(|w| w.bits(0));
             tim1.ccmr1_output()
                 .write(|w| w.bits((0b110 << 4) | (1 << 3))); // OC1M=PWM1, OC1PE=1
-            tim1.ccer.write(|w| w.bits(1 << 0)); // CC1E=1, active high
-            tim1.bdtr.write(|w| w.bits((1 << 15) | (1 << 11))); // MOE=1, OSSR=1
-            tim1.egr.write(|w| w.bits(1 << 0)); // UG=1 to load shadow regs
-            tim1.sr.write(|w| w.bits(0));
-            tim1.cr1.write(|w| w.bits((1 << 7) | (1 << 0))); // ARPE=1, CEN=1
+            tim1.ccer().write(|w| w.bits(1 << 0)); // CC1E=1, active high
+            tim1.bdtr().write(|w| w.bits((1 << 15) | (1 << 11))); // MOE=1, OSSR=1
+            tim1.egr().write(|w| w.bits(1 << 0)); // UG=1 to load shadow regs
+            tim1.sr().write(|w| w.bits(0));
+            tim1.cr1().write(|w| w.bits((1 << 7) | (1 << 0))); // ARPE=1, CEN=1
 
             INITIALIZED = true;
             LAST_MASK = 0xFFFF;
@@ -1409,15 +1409,15 @@ pub mod ws2812 {
             }
             let dma2 = &*pac::DMA2::ptr();
             let tim1 = &*pac::TIM1::ptr();
-            let stream5 = &dma2.st[5];
+            let stream5 = &dma2.st(5);
 
             // If previous DMA frame is still active, retry on the next tick.
-            if (stream5.cr.read().bits() & 1) != 0 {
+            if (stream5.cr().read().bits() & 1) != 0 {
                 return;
             }
 
             // DMA completed: disable UDE request source so TIM1 stays quiet with CCR1 = 0.
-            tim1.dier.modify(|r, w| w.bits(r.bits() & !(1 << 8)));
+            tim1.dier().modify(|r, w| w.bits(r.bits() & !(1 << 8)));
 
             if LAST_MASK == mask as u16 {
                 return;
@@ -1456,11 +1456,11 @@ pub mod ws2812 {
             cortex_m::asm::dsb();
 
             // Clear DMA2 Stream 5 flags (HIFCR bits 11:6 = 0x3D << 6, RM0090 §10.5.4)
-            dma2.hifcr.write(|w| w.bits(0x3D << 6));
-            stream5.par.write(|w| w.bits(tim1.ccr1().as_ptr() as u32));
-            stream5.m0ar.write(|w| w.bits(buf_ptr as u32));
-            stream5.ndtr.write(|w| w.bits(FRAME_SLOTS as u32));
-            stream5.cr.write(|w| {
+            dma2.hifcr().write(|w| w.bits(0x3D << 6));
+            stream5.par().write(|w| w.bits(tim1.ccr1().as_ptr() as u32));
+            stream5.m0ar().write(|w| w.bits(buf_ptr as u32));
+            stream5.ndtr().write(|w| w.bits(FRAME_SLOTS as u32));
+            stream5.cr().write(|w| {
                 w.bits(
                     (6 << 25) // CHSEL = 6 (TIM1_UP, RM0090 Table 43)
                         | (2 << 16) // PL = High
@@ -1473,9 +1473,9 @@ pub mod ws2812 {
             });
 
             // Start frame on next TIM1 update event
-            tim1.cnt.write(|w| w.bits(0));
-            tim1.sr.write(|w| w.bits(0));
-            tim1.dier.modify(|r, w| w.bits(r.bits() | (1 << 8))); // UDE = 1
+            tim1.cnt().write(|w| w.bits(0));
+            tim1.sr().write(|w| w.bits(0));
+            tim1.dier().modify(|r, w| w.bits(r.bits() | (1 << 8))); // UDE = 1
 
             LAST_MASK = mask as u16;
         }

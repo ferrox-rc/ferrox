@@ -358,66 +358,66 @@ impl UsbDriver for Stm32f4UsbDriver {
 
             // Always enable GPIOA and configure PA9 (USB_VBUS, 5V-tolerant FT pin per RM0090)
             // as floating input so cable plug-in is detected even when usb_mode == Off.
-            rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
-            let _ = rcc.ahb1enr.read().bits();
+            rcc.ahb1enr().modify(|r, w| w.bits(r.bits() | (1 << 0)));
+            let _ = rcc.ahb1enr().read().bits();
             let gpioa = &*pac::GPIOA::ptr();
-            gpioa.moder.modify(|r, w| w.bits(r.bits() & !(0x03 << 18)));
-            gpioa.pupdr.modify(|r, w| w.bits(r.bits() & !(0x03 << 18)));
+            gpioa.moder().modify(|r, w| w.bits(r.bits() & !(0x03 << 18)));
+            gpioa.pupdr().modify(|r, w| w.bits(r.bits() & !(0x03 << 18)));
 
             if usb_mode == UsbMode::Off {
-                if (rcc.ahb2enr.read().bits() & (1 << 7)) != 0 {
+                if (rcc.ahb2enr().read().bits() & (1 << 7)) != 0 {
                     // Soft-disconnect D+ pull-up long enough for host detach (>= 20 ms SE0)
                     let dctl = reg_read(OTG_DCTL);
                     reg_write(OTG_DCTL, dctl | (1 << 1));
                     reg_write(OTG_GAHBCFG, 0);
-                    (&*pac::IWDG::ptr()).kr.write(|w| w.bits(0xAAAA));
+                    (&*pac::IWDG::ptr()).kr().write(|w| w.bits(0xAAAA));
                     cortex_m::asm::delay(crate::chip::CYCLES_PER_MS * 20);
                 }
-                rcc.ahb2enr.modify(|r, w| w.bits(r.bits() & !(1 << 7)));
-                let _ = rcc.ahb2enr.read().bits();
+                rcc.ahb2enr().modify(|r, w| w.bits(r.bits() & !(1 << 7)));
+                let _ = rcc.ahb2enr().read().bits();
                 return;
             }
 
             // If OTG_FS was already active (mode switch or bootloader state), hold soft-disconnect
             // for >= 25 ms so the USB host registers a clean detach before re-enumeration.
-            if (rcc.ahb2enr.read().bits() & (1 << 7)) != 0 {
+            if (rcc.ahb2enr().read().bits() & (1 << 7)) != 0 {
                 let dctl = reg_read(OTG_DCTL);
                 reg_write(OTG_DCTL, dctl | (1 << 1));
                 reg_write(OTG_GAHBCFG, 0);
-                (&*pac::IWDG::ptr()).kr.write(|w| w.bits(0xAAAA));
+                (&*pac::IWDG::ptr()).kr().write(|w| w.bits(0xAAAA));
                 cortex_m::asm::delay(crate::chip::CYCLES_PER_MS * 25);
             }
 
             // 1. Enable GPIOA (AHB1 bit 0) and OTG_FS (AHB2 bit 7) with read-back delay (ES0182 §2.1.13)
-            rcc.ahb1enr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
-            let _ = rcc.ahb1enr.read().bits();
-            rcc.ahb2enr.modify(|r, w| w.bits(r.bits() | (1 << 7)));
-            let _ = rcc.ahb2enr.read().bits();
+            rcc.ahb1enr().modify(|r, w| w.bits(r.bits() | (1 << 0)));
+            let _ = rcc.ahb1enr().read().bits();
+            rcc.ahb2enr().modify(|r, w| w.bits(r.bits() | (1 << 7)));
+            let _ = rcc.ahb2enr().read().bits();
 
             // 2. Configure PA11 (DM) and PA12 (DP) as AF10, Push-Pull, Very High Speed, No Pull
             let gpioa = &*pac::GPIOA::ptr();
-            gpioa.moder.modify(|r, w| {
+            gpioa.moder().modify(|r, w| {
                 let mask = (0x03 << 22) | (0x03 << 24);
                 w.bits((r.bits() & !mask) | (0x02 << 22) | (0x02 << 24))
             });
-            gpioa.otyper.modify(|r, w| w.bits(r.bits() & !((1 << 11) | (1 << 12))));
+            gpioa.otyper().modify(|r, w| w.bits(r.bits() & !((1 << 11) | (1 << 12))));
             gpioa
-                .ospeedr
+                .ospeedr()
                 .modify(|r, w| w.bits(r.bits() | (0x03 << 22) | (0x03 << 24)));
             gpioa
-                .pupdr
+                .pupdr()
                 .modify(|r, w| w.bits(r.bits() & !((0x03 << 22) | (0x03 << 24))));
-            gpioa.afrh.modify(|r, w| {
+            gpioa.afrh().modify(|r, w| {
                 let mask = (0x0F << 12) | (0x0F << 16);
                 let af10 = (0x0A << 12) | (0x0A << 16);
                 w.bits((r.bits() & !mask) | af10)
             });
 
             // 3. Reset OTG_FS peripheral via RCC_AHB2RSTR for a clean re-enumeration
-            rcc.ahb2rstr.modify(|r, w| w.bits(r.bits() | (1 << 7)));
+            rcc.ahb2rstr().modify(|r, w| w.bits(r.bits() | (1 << 7)));
             cortex_m::asm::delay(crate::chip::CYCLES_PER_US * 10);
-            rcc.ahb2rstr.modify(|r, w| w.bits(r.bits() & !(1 << 7)));
-            let _ = rcc.ahb2rstr.read().bits();
+            rcc.ahb2rstr().modify(|r, w| w.bits(r.bits() & !(1 << 7)));
+            let _ = rcc.ahb2rstr().read().bits();
 
             // 4. Ungate PHY clock and select internal FS PHY (PHYSEL=1) before CSRST (RM0090 §34.17.1)
             reg_write(OTG_PCGCCTL, 0);
@@ -447,7 +447,7 @@ impl UsbDriver for Stm32f4UsbDriver {
             // 7. Force Device Mode (FDMOD=1), PHYSEL=1, TRDT=6 (valid for HCLK >= 32 MHz, RM0033/RM0090)
             reg_write(OTG_GUSBCFG, (1 << 30) | (6 << 10) | (1 << 6));
             // RM0033/RM0090 §34.17.3: wait >= 25 ms after forcing device mode (D+ remains detached via SDIS=1)
-            (&*pac::IWDG::ptr()).kr.write(|w| w.bits(0xAAAA));
+            (&*pac::IWDG::ptr()).kr().write(|w| w.bits(0xAAAA));
             cortex_m::asm::delay(crate::chip::CYCLES_PER_MS * 30);
 
             // 8. Device configuration: Full-Speed (DSPD = 0b11), keep SDIS=1 during FIFO/IRQ setup
@@ -577,11 +577,11 @@ impl UsbDriver for Stm32f4UsbDriver {
     fn is_vbus_present(&self) -> bool {
         unsafe {
             let rcc = &*pac::RCC::ptr();
-            if (rcc.ahb1enr.read().bits() & (1 << 0)) == 0 {
+            if (rcc.ahb1enr().read().bits() & (1 << 0)) == 0 {
                 return false;
             }
             let gpioa = &*pac::GPIOA::ptr();
-            (gpioa.idr.read().bits() & (1 << 9)) != 0
+            (gpioa.idr().read().bits() & (1 << 9)) != 0
         }
     }
 

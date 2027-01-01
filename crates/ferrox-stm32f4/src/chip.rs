@@ -209,82 +209,82 @@ pub fn init_system_clock() {
     unsafe {
         // 0. If a bootloader left PLL active as SYSCLK, switch back to HSI and disable PLL
         //    so RCC_PLLCFGR can be written cleanly.
-        rcc.cr.modify(|r, w| w.bits(r.bits() | (1 << 0))); // HSION
+        rcc.cr().modify(|r, w| w.bits(r.bits() | (1 << 0))); // HSION
         let mut hsi_timeout = 100_000u32;
-        while (rcc.cr.read().bits() & (1 << 1)) == 0 && hsi_timeout > 0 {
+        while (rcc.cr().read().bits() & (1 << 1)) == 0 && hsi_timeout > 0 {
             hsi_timeout -= 1;
         }
-        rcc.cfgr.modify(|r, w| w.bits(r.bits() & !0x03)); // SW = 0b00 (HSI)
+        rcc.cfgr().modify(|r, w| w.bits(r.bits() & !0x03)); // SW = 0b00 (HSI)
         let mut sw_timeout = 100_000u32;
-        while (rcc.cfgr.read().bits() & 0x0C) != 0 && sw_timeout > 0 {
+        while (rcc.cfgr().read().bits() & 0x0C) != 0 && sw_timeout > 0 {
             sw_timeout -= 1;
         }
-        rcc.cr.modify(|r, w| w.bits(r.bits() & !(1 << 24))); // PLLON = 0
+        rcc.cr().modify(|r, w| w.bits(r.bits() & !(1 << 24))); // PLLON = 0
         let mut pll_off_timeout = 100_000u32;
-        while (rcc.cr.read().bits() & (1 << 25)) != 0 && pll_off_timeout > 0 {
+        while (rcc.cr().read().bits() & (1 << 25)) != 0 && pll_off_timeout > 0 {
             pll_off_timeout -= 1;
         }
 
         // 1. Enable PWR clock in RCC_APB1ENR (bit 28)
-        rcc.apb1enr.modify(|r, w| w.bits(r.bits() | (1 << 28)));
-        let _ = rcc.apb1enr.read().bits();
+        rcc.apb1enr().modify(|r, w| w.bits(r.bits() | (1 << 28)));
+        let _ = rcc.apb1enr().read().bits();
 
         // 2. STM32F407 only: Set Voltage Scale 1 (VOS = 1, bit 14 in PWR_CR) for 168 MHz.
         //    On STM32F205 (RM0033 §5.4.1), bit 14 is RESERVED and must remain 0.
         #[cfg(not(feature = "mcu-f205"))]
-        pwr.cr.modify(|r, w| w.bits(r.bits() | (1 << 14)));
+        pwr.cr().modify(|r, w| w.bits(r.bits() | (1 << 14)));
         #[cfg(feature = "mcu-f205")]
         let _ = pwr;
 
         // 3. Enable HSE (12 MHz external crystal on Taranis/Q X7/Pocket family)
-        rcc.cr.modify(|r, w| w.bits(r.bits() | (1 << 16))); // HSEON
+        rcc.cr().modify(|r, w| w.bits(r.bits() | (1 << 16))); // HSEON
 
         let mut timeout = 100_000u32;
-        while (rcc.cr.read().bits() & (1 << 17)) == 0 && timeout > 0 {
+        while (rcc.cr().read().bits() & (1 << 17)) == 0 && timeout > 0 {
             timeout -= 1;
         }
 
         if timeout > 0 {
             // 4. Configure Flash latency (3 WS F205 / 5 WS F407), enable PRFTEN, ICEN, DCEN
             flash
-                .acr
+                .acr()
                 .write(|w| w.bits(FLASH_LATENCY | (1 << 8) | (1 << 9) | (1 << 10)));
 
             // 5. Configure PLL: HSE (12 MHz) / 12 * PLL_N / 2 = SYSCLK (120 MHz F205 / 168 MHz F407);
             //    / PLL_Q = exact 48.000 MHz USB OTG FS.
-            rcc.pllcfgr
+            rcc.pllcfgr()
                 .write(|w| w.bits(12 | (PLL_N << 6) | (0 << 16) | (1 << 22) | (PLL_Q << 24)));
 
             // 6. Enable PLL (PLLON = bit 24)
-            rcc.cr.modify(|r, w| w.bits(r.bits() | (1 << 24)));
+            rcc.cr().modify(|r, w| w.bits(r.bits() | (1 << 24)));
 
             timeout = 100_000;
-            while (rcc.cr.read().bits() & (1 << 25)) == 0 && timeout > 0 {
+            while (rcc.cr().read().bits() & (1 << 25)) == 0 && timeout > 0 {
                 timeout -= 1;
             }
 
             if timeout > 0 {
                 // 7. Configure Prescalers: HPRE = /1 (168MHz), PPRE1 = /4 (42MHz), PPRE2 = /2 (84MHz)
                 // RCC_CFGR: bits 10..12 = 0b101 (/4), bits 13..15 = 0b100 (/2)
-                let cfgr = rcc.cfgr.read().bits();
+                let cfgr = rcc.cfgr().read().bits();
                 let clean_cfgr = cfgr & !(0xF0 | (0x07 << 10) | (0x07 << 13));
-                rcc.cfgr
+                rcc.cfgr()
                     .write(|w| w.bits(clean_cfgr | (0x05 << 10) | (0x04 << 13)));
 
                 // 8. Select PLL as system clock source (SW = 0b10)
-                rcc.cfgr.modify(|r, w| w.bits((r.bits() & !0x03) | 0x02));
+                rcc.cfgr().modify(|r, w| w.bits((r.bits() & !0x03) | 0x02));
 
                 timeout = 100_000;
-                while (rcc.cfgr.read().bits() & 0x0C) != 0x08 && timeout > 0 {
+                while (rcc.cfgr().read().bits() & 0x0C) != 0x08 && timeout > 0 {
                     timeout -= 1;
                 }
             }
         }
 
         // 9. Enable LSI (32 kHz internal oscillator) for hardware watchdog
-        rcc.csr.modify(|r, w| w.bits(r.bits() | (1 << 0))); // LSION
+        rcc.csr().modify(|r, w| w.bits(r.bits() | (1 << 0))); // LSION
         let mut lsi_timeout = 100_000u32;
-        while (rcc.csr.read().bits() & (1 << 1)) == 0 && lsi_timeout > 0 {
+        while (rcc.csr().read().bits() & (1 << 1)) == 0 && lsi_timeout > 0 {
             lsi_timeout -= 1;
         }
     }
@@ -292,12 +292,12 @@ pub fn init_system_clock() {
 
 pub fn check_and_clear_reset_flags() -> bool {
     let rcc = unsafe { &*pac::RCC::ptr() };
-    let csr = rcc.csr.read().bits();
+    let csr = rcc.csr().read().bits();
     // IWDGRSTF = bit 29, WWDGRSTF = bit 30, SFTRSTF = bit 28
     let was_warm_reset = (csr & ((1 << 28) | (1 << 29) | (1 << 30))) != 0;
 
     // Clear reset flags by setting RMVF (bit 24)
-    rcc.csr
+    rcc.csr()
         .modify(|r, w| unsafe { w.bits(r.bits() | (1 << 24)) });
 
     was_warm_reset
@@ -307,56 +307,56 @@ unsafe fn rcc_deinit() {
     let rcc = &*pac::RCC::ptr();
 
     // Turn on HSI (16 MHz)
-    rcc.cr.modify(|r, w| w.bits(r.bits() | (1 << 0)));
+    rcc.cr().modify(|r, w| w.bits(r.bits() | (1 << 0)));
     let mut timeout = 100_000u32;
-    while (rcc.cr.read().bits() & (1 << 1)) == 0 && timeout > 0 {
+    while (rcc.cr().read().bits() & (1 << 1)) == 0 && timeout > 0 {
         timeout -= 1;
     }
 
     // Reset CFGR
-    rcc.cfgr.write(|w| w.bits(0x0000_0000));
+    rcc.cfgr().write(|w| w.bits(0x0000_0000));
 
     // Disable HSE, CSS, PLL
-    rcc.cr
+    rcc.cr()
         .modify(|r, w| w.bits(r.bits() & !((1 << 16) | (1 << 19) | (1 << 24))));
 
     // Reset CIR
-    rcc.cir.write(|w| w.bits(0x0000_0000));
+    rcc.cir().write(|w| w.bits(0x0000_0000));
 
     // Reset PLLCFGR to default reset value (0x2400_3010)
-    rcc.pllcfgr.write(|w| w.bits(0x2400_3010));
+    rcc.pllcfgr().write(|w| w.bits(0x2400_3010));
 
     // Reset AHB2 peripherals (USB OTG FS on PA11/PA12/PA9) so USB hardware is cleanly unmounted
-    rcc.ahb2rstr.write(|w| w.bits(0xFFFF_FFFF));
-    rcc.ahb2rstr.write(|w| w.bits(0x0000_0000));
+    rcc.ahb2rstr().write(|w| w.bits(0xFFFF_FFFF));
+    rcc.ahb2rstr().write(|w| w.bits(0x0000_0000));
 
     // Reset APB1/APB2 peripherals
-    rcc.apb2rstr.write(|w| w.bits(0xFFFF_FFFF));
-    rcc.apb2rstr.write(|w| w.bits(0x0000_0000));
-    rcc.apb1rstr.write(|w| w.bits(0xFFFF_FFFF));
-    rcc.apb1rstr.write(|w| w.bits(0x0000_0000));
+    rcc.apb2rstr().write(|w| w.bits(0xFFFF_FFFF));
+    rcc.apb2rstr().write(|w| w.bits(0x0000_0000));
+    rcc.apb1rstr().write(|w| w.bits(0xFFFF_FFFF));
+    rcc.apb1rstr().write(|w| w.bits(0x0000_0000));
 
     // Reset unused GPIO ports via AHB1RSTR while preserving the board's soft-power latch port
     // (GPIOD on PD0 for most targets, GPIOA on PA6 for X9 Lite / X9 Lite S) so power never drops
     // during ROM DFU bootloader handover!
     #[cfg(any(feature = "board-x9lite-f2", feature = "board-x9lites-f2"))]
     {
-        rcc.ahb1rstr.write(|w| w.bits((1 << 1) | (1 << 2))); // GPIOB | GPIOC only
-        rcc.ahb1rstr.write(|w| w.bits(0x0000_0000));
-        rcc.ahb1enr
+        rcc.ahb1rstr().write(|w| w.bits((1 << 1) | (1 << 2))); // GPIOB | GPIOC only
+        rcc.ahb1rstr().write(|w| w.bits(0x0000_0000));
+        rcc.ahb1enr()
             .write(|w| w.bits((1 << 0) | (1 << 3) | (1 << 4))); // GPIOAEN | GPIODEN | GPIOEEN
     }
     #[cfg(not(any(feature = "board-x9lite-f2", feature = "board-x9lites-f2")))]
     {
-        rcc.ahb1rstr
+        rcc.ahb1rstr()
             .write(|w| w.bits((1 << 0) | (1 << 1) | (1 << 2)));
-        rcc.ahb1rstr.write(|w| w.bits(0x0000_0000));
-        rcc.ahb1enr.write(|w| w.bits((1 << 3) | (1 << 4))); // GPIODEN | GPIOEEN
+        rcc.ahb1rstr().write(|w| w.bits(0x0000_0000));
+        rcc.ahb1enr().write(|w| w.bits((1 << 3) | (1 << 4))); // GPIODEN | GPIOEEN
     }
-    rcc.apb2enr.write(|w| w.bits(1 << 14)); // SYSCFGEN
-    rcc.apb1enr.write(|w| w.bits(0x0000_0000));
-    let _ = rcc.ahb1enr.read().bits();
-    let _ = rcc.apb2enr.read().bits();
+    rcc.apb2enr().write(|w| w.bits(1 << 14)); // SYSCFGEN
+    rcc.apb1enr().write(|w| w.bits(0x0000_0000));
+    let _ = rcc.ahb1enr().read().bits();
+    let _ = rcc.apb2enr().read().bits();
 }
 
 pub fn enter_dfu_bootloader() -> ! {
@@ -370,7 +370,7 @@ pub fn enter_dfu_bootloader() -> ! {
             // Remap System Memory to 0x0000_0000 via SYSCFG_MEMRMP (MEM_MODE = 0b01)
             let syscfg = &*pac::SYSCFG::ptr();
             syscfg
-                .memrm
+                .memrmp()
                 .modify(|r, w| w.bits((r.bits() & !0x03) | 0x01));
         })
     }
