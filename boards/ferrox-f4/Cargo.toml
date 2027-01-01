@@ -16,7 +16,7 @@ ferrox-core = { path = "../../crates/ferrox-core", default-features = false }
 ferrox-stm32f4 = { path = "../../crates/ferrox-stm32f4", default-features = false }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
-stm32f4 = { version = "0.15", features = ["stm32f407", "rt"] }
+stm32f4 = { version = "0.16", features = ["stm32f407", "rt"] }
 
 [features]
 default = ["pocket", "full"]
