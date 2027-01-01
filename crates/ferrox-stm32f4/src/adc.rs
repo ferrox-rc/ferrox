@@ -5,7 +5,10 @@ use stm32f4::stm32f407 as pac;
 use crate::descriptor::{PinDef, PocketHal, Port, Qx7HalDescriptor};
 
 const MAX_SCAN_CHANNELS: usize = 8;
-static mut ADC_DMA_BUFFER: [u16; MAX_SCAN_CHANNELS] = [2048; MAX_SCAN_CHANNELS];
+const OVERSAMPLE_COUNT: usize = 4;
+static mut ADC_DMA_BUFFER: [u16; MAX_SCAN_CHANNELS * OVERSAMPLE_COUNT] =
+    [2048; MAX_SCAN_CHANNELS * OVERSAMPLE_COUNT];
+static mut ACTIVE_SCAN_COUNT: usize = 7;
 
 // ============================================================================
 // FlySky Serial Hall Gimbal Receiver (GX12: UART4 PA0/PA1, DMA1_Stream2 Ch 4)
@@ -244,13 +247,16 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
 
             dma2.hifcr.write(|w| w.bits(0x3D << 0)); // Clear Stream 4 flags
 
+            ACTIVE_SCAN_COUNT = scan_count as usize;
             stream4
                 .par
                 .write(|w| w.bits(core::ptr::addr_of!(adc1.dr) as u32));
             stream4
                 .m0ar
                 .write(|w| w.bits(core::ptr::addr_of_mut!(ADC_DMA_BUFFER) as u32));
-            stream4.ndtr.write(|w| w.bits(scan_count));
+            stream4
+                .ndtr
+                .write(|w| w.bits(scan_count * OVERSAMPLE_COUNT as u32));
 
             // CHSEL = 0, MSIZE = 01 (16-bit), PSIZE = 01 (16-bit), MINC = 1, CIRC = 1, PL = 10 (High)
             stream4.cr.write(|w| {
@@ -288,9 +294,10 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
                 adc1.sqr2.write(|w| w.bits(10 << 0));
             }
 
-            // Sample time: 56 cycles (0b011) for low-Z sticks/pots (IN0..IN9), 480 cycles (0b111) for IN10 VBAT
-            adc1.smpr2.write(|w| w.bits(0o33_3333_3333));
-            adc1.smpr1.write(|w| w.bits(0o33333337));
+            // Sample time: 480 cycles (0b111) across all channels (~23 us @ 21 MHz, >6 kHz scan)
+            // eliminates mux charge-injection crosstalk and high-Z gimbal pot noise.
+            adc1.smpr2.write(|w| w.bits(0o77_7777_7777));
+            adc1.smpr1.write(|w| w.bits(0o77777777));
 
             // CR1: SCAN mode
             adc1.cr1.write(|w| w.bits(1 << 8));
@@ -298,13 +305,49 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
             adc1.cr2
                 .write(|w| w.bits((1 << 0) | (1 << 1) | (1 << 8) | (1 << 9)));
 
+            // RM0090 §13.3.1: wait t_STAB (~5 us) after ADON before starting conversions
+            cortex_m::asm::delay(1_000);
+
             // Start conversion (SWSTART = bit 30 in CR2)
             adc1.cr2.modify(|r, w| w.bits(r.bits() | (1 << 30)));
         }
     }
 
     fn read_channels(&mut self, dest: &mut [u16]) {
+        // Recover cleanly if a transient AHB stall ever sets ADC_SR.OVR (bit 5):
+        // re-sync DMA2_Stream4 NDTR so the circular scan slots can never shift out of order.
+        let scan = unsafe { ACTIVE_SCAN_COUNT }.clamp(1, MAX_SCAN_CHANNELS);
+        unsafe {
+            let adc1 = &*pac::ADC1::ptr();
+            if (adc1.sr.read().bits() & (1 << 5)) != 0 {
+                let dma2 = &*pac::DMA2::ptr();
+                let stream4 = &dma2.st[4];
+                adc1.cr2.modify(|r, w| w.bits(r.bits() & !(1 << 8))); // DMA = 0
+                stream4.cr.modify(|r, w| w.bits(r.bits() & !1)); // EN = 0
+                let mut t = 10_000u32;
+                while (stream4.cr.read().bits() & 1) != 0 && t > 0 {
+                    t -= 1;
+                }
+                dma2.hifcr.write(|w| w.bits(0x3D << 0));
+                stream4
+                    .ndtr
+                    .write(|w| w.bits((scan * OVERSAMPLE_COUNT) as u32));
+                stream4.cr.modify(|r, w| w.bits(r.bits() | 1)); // EN = 1
+                adc1.sr.write(|w| w.bits(!(1 << 5))); // Clear OVR (rc_w0)
+                adc1.cr2
+                    .modify(|r, w| w.bits(r.bits() | (1 << 8) | (1 << 30))); // DMA = 1 | SWSTART
+            }
+        }
+
         let raw_dma = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(ADC_DMA_BUFFER)) };
+        let sample = |ch: usize| -> u16 {
+            ferrox_core::adc::trimmed_mean_4([
+                raw_dma[ch],
+                raw_dma[scan + ch],
+                raw_dma[2 * scan + ch],
+                raw_dma[3 * scan + ch],
+            ])
+        };
 
         if dest.len() >= 11 {
             let (raw_rv, raw_rh, raw_lv, raw_lh, raw_s1, raw_s2, raw_vbat) =
@@ -313,29 +356,29 @@ impl<H: Qx7HalDescriptor> AdcDriver for Stm32f4AdcDriver<H> {
                     let hs = unsafe { HALL_STICKS };
                     // GX12: hs = [LH, LV, RV, RH]; ADC = [P1(PA2), P2(PA3), SL1(PB0), SL2(PA5), VBAT(PC0)]
                     if dest.len() >= 13 {
-                        dest[11] = raw_dma[2].min(4095); // SL1 (PB0, normal per gx12.json)
-                        dest[12] = 4095 - raw_dma[3].min(4095); // SL2 (PA5, inverted per gx12.json)
+                        dest[11] = sample(2); // SL1 (PB0, normal per gx12.json)
+                        dest[12] = 4095 - sample(3); // SL2 (PA5, inverted per gx12.json)
                     }
                     (
                         hs[2],
                         hs[3],
                         hs[1],
                         hs[0],
-                        raw_dma[0].min(4095),
-                        raw_dma[1].min(4095),
-                        raw_dma[4].min(4095),
+                        sample(0),
+                        sample(1),
+                        sample(4),
                     )
                 } else {
-                    let raw_rv = raw_dma[0].min(4095);
-                    let raw_rh = raw_dma[1].min(4095);
-                    let raw_lv = raw_dma[2].min(4095);
-                    let raw_lh = raw_dma[3].min(4095);
-                    let raw_pb0 = raw_dma[4].min(4095);
-                    let raw_pa6 = raw_dma[5].min(4095);
-                    let raw_vbat = raw_dma[6].min(4095);
+                    let raw_rv = sample(0);
+                    let raw_rh = sample(1);
+                    let raw_lv = sample(2);
+                    let raw_lh = sample(3);
+                    let raw_pb0 = sample(4);
+                    let raw_pa6 = sample(5);
+                    let raw_vbat = sample(6);
 
                     if H::HAS_PA5_EXTRA_ADC && dest.len() >= 12 {
-                        dest[11] = raw_dma[7].min(4095); // Boxer P3 6-pos resistor ladder (PA5)
+                        dest[11] = sample(7); // Boxer P3 6-pos resistor ladder (PA5)
                     }
 
                     let (s1, s2) = if H::SWAP_S1_S2_ADC {
