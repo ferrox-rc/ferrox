@@ -5,6 +5,14 @@ All notable changes to the `ferrox` project (unifying `flysky-i6s-rs` and `flysk
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2027-01-01
+
+Bugfix patch release addressing STM32F4 ADC channel glitching and RadioMaster TX12 stick/trim polarity.
+
+### Fixed
+- **STM32F4 ADC Channel Glitching & Servo Twitching (#91)**: Increased STM32F4 ADC sample time to 480 cycles across all channels, added 4× circular DMA oversampling with a trimmed-mean spike filter (`trimmed_mean_4`, discarding min/max outliers), added RM0090 `t_STAB` delay before `SWSTART`, and added `ADC_SR.OVR` DMA re-sync recovery.
+- **RadioMaster TX12 Aileron/Elevator Inversion (#90)**: Aligned `Tx12Hal::STICK_INVERT` (`[false, true, false, true]`) with `PocketHal`/`ZorroHal` so Aileron and Elevator stick movement matches trims and the P1/P2 channel monitor.
+
 ## [1.0.0] - 2026-12-25
 
 First stable production release of Ferrox across STM32F072 / APM32F072 (FlySky FS-i6X, FS-i6S, Turnigy i6S, Turnigy Evolution) and STM32F407 / STM32F405 (RadioMaster, Jumper, FrSky, RadioLink) transmitters. Consolidates all work from `v1.0.0-rc1` through `v1.0.0-rc16` plus final pre-release fixes below.
