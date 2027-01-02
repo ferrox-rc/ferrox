@@ -65,6 +65,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             release-artifacts/*.bin
             release-artifacts/*.hex

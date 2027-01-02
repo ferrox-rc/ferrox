@@ -5,6 +5,34 @@ All notable changes to the `ferrox` project (unifying `flysky-i6s-rs` and `flysk
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-rc.1] - 2027-01-01
+
+First release candidate for Ferrox `v1.1.0`. Adds STM32F205 hardware support and 8 new targets, FrSky ISRM PXX2 & unified receiver configuration, USB Mass Storage mode & portable FXM3/FXR3 backups, high-speed CRSF bauds, expanded telemetry/F5J HUD, and core STM32F4 HAL stability fixes. No EEPROM schema migration (`SCHEMA_VERSION = 3` unchanged).
+
+### Added
+- **STM32F205 120 MHz HAL & 8 New Targets**: Added STM32F205 HAL and legacy targets (FrSky Taranis X9D+, Q X7, X9 Lite, X9 Lite S; RadioMaster TX12; Jumper T12, T-Lite) plus Jumper T-Lite V2 (STM32F407).
+- **FrSky ISRM PXX2 & Unified RX Configuration (#65, #68)**: Added FrSky internal ISRM PXX2 protocol, ACCESS RX pin channel mapping editor, and unified receiver configuration framework for FrSky ACCESS, Gyro Suite, and HoTT.
+- **USB Mass Storage Mode & Portable Backups (#79, #86)**: Added STM32F4 USB Mass Storage (MSC) mode with PA9 VBUS detection and `USB CONNECTED` mode selector popup, plus portable FXM3/FXR3 model and radio backup/restore via USB CLI and microSD.
+- **Unified Per-Channel Failsafe Menu (#70)**: Added a unified per-channel failsafe editor across all RF protocols.
+- **High-Speed CRSF Bauds (#84)**: Added 2.25M, 3.75M, and 5.25M CRSF UART baud rates with `OVER8` support (capped at exact 3.75M on STM32F205).
+- **Telemetry Dashboard, Flight View & Timers 1–4 (#76, #88)**: Added Timers 1–4, session min/max tracking, 6- and 8-tile telemetry layouts, Flight View, and configurable startup page.
+- **F5J Competition HUD (#77, #87)**: Added dedicated F5J competition HUD with native 11×19 font and touchdown bonus prompt.
+- **Voice & Audio Controls (#85)**: Added EdgeTX named unit prompts, independent `Vario Vol`, and pot master volume control.
+- **UI Walkthrough & Hardware Docs (#89, #94)**: Added ASCII UI walkthrough (`docs/UI_WALKTHROUGH.md`) with per-Stick-Mode calibration step-2 labels and updated `docs/USER_GUIDE.md`.
+
+### Fixed
+- **DSM Forward Programming over MULTI-Module (#93)**: Framed FP commands as a single 27+7 byte MULTI frame with real `0x70 | len` payload length, queued commands while module firmware < 1.3 or buffer-full (`0x80`), kept MPM FP timers ticking while busy, added an unsupported-firmware notice, and hid `[Forward Prog]` on Native 125k serial. *(Host-tested; real Spektrum RX hardware verification pending.)*
+- **STM32F4 Soft-Power Shutdown & Calibration (#80)**: Debounced power-button release, masked IRQs and stopped SysTick before dropping `PWR_ON`, turned off backlight/RF and fed IWDG during shutdown, flushed 100% shutdown progress bar, and matched calibration step-2 stick labels to the configured Stick Mode (Modes 1–4).
+- **Per-Board Hardware Parity (#79, #80)**: Fixed STM32F4 OTG_FS attach/init order, EP0 stall recovery, and SD CMD9 capacity read; aligned battery dividers and X9D+ 2019 HAL pins with EdgeTX; set 1S battery warning range and skipped floating S1/S2 ADC scan on T-Lite; set `HAS_ROTARY_ENCODER = false` on button-only F205 targets.
+
+## [1.0.1] - 2027-01-01
+
+Bugfix patch release addressing STM32F4 ADC channel glitching and RadioMaster TX12 stick/trim polarity.
+
+### Fixed
+- **STM32F4 ADC Channel Glitching & Servo Twitching (#91)**: Increased STM32F4 ADC sample time to 480 cycles across all channels, added 4× circular DMA oversampling with a trimmed-mean spike filter (`trimmed_mean_4`, discarding min/max outliers), added RM0090 `t_STAB` delay before `SWSTART`, and added `ADC_SR.OVR` DMA re-sync recovery.
+- **RadioMaster TX12 Aileron/Elevator Inversion (#90)**: Aligned `Tx12Hal::STICK_INVERT` (`[false, true, false, true]`) with `PocketHal`/`ZorroHal` so Aileron and Elevator stick movement matches trims and the P1/P2 channel monitor.
+
 ## [1.0.0] - 2026-12-25
 
 First stable production release of Ferrox across STM32F072 / APM32F072 (FlySky FS-i6X, FS-i6S, Turnigy i6S, Turnigy Evolution) and STM32F407 / STM32F405 (RadioMaster, Jumper, FrSky, RadioLink) transmitters. Consolidates all work from `v1.0.0-rc1` through `v1.0.0-rc16` plus final pre-release fixes below.
