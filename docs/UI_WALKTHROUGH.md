@@ -243,7 +243,9 @@ enough travel. Configured pots appear on the right.
 +--------------------------------+
 ```
 
-* GENERAL models label the sticks `1 2 3 4` instead of `A E T R`.
+* Rows are in physical stick order (RH, RV, LV, LH), and their labels follow the configured
+  Stick Mode: Mode 1 `A T E R`, Mode 2 `A E T R` (shown above), Mode 3 `R T E A`, Mode 4
+  `R E T A`. GENERAL models label the sticks `1 2 3 4` in every mode.
 * When every stick and pot is ready, the footer changes to `[OK] Save   ...   [ESC] Exit`.
 
 ### 1.6 Calibration Wizard: Complete
