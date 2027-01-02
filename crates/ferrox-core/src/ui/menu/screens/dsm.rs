@@ -55,6 +55,16 @@ pub fn update(ctrl: &mut MenuController, lcd: &mut St7567, keys: &NavKeys, buzze
             }
             widgets::draw_footer(lcd, "[OK] Retry   [ESC] Back");
         }
+        DsmConfigMode::Unsupported => {
+            if keys.ok {
+                engine.start();
+                buzzer.click();
+            }
+            widgets::draw_header(lcd, "DSM FORWARD PROG");
+            lcd.draw_str_6x10(4, 19, "Not supported", false);
+            lcd.draw_str_4x6(4, 33, "Needs MULTI firmware v1.3+", false);
+            widgets::draw_footer(lcd, "[OK] Retry   [ESC] Back");
+        }
         DsmConfigMode::ForwardProgMenu => {
             let count = engine.line_count.max(1);
             if !ctrl.editing {

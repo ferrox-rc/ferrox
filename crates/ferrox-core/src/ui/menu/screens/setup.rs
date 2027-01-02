@@ -1287,6 +1287,13 @@ pub fn update_telem_setup(
 }
 
 #[inline(never)]
+/// Forward Programming rides on the MULTI 27 + 7 byte frame trailer. The native 125k
+/// serial DSM frame has no room for one, so on that bus there is nothing to open.
+#[cfg(feature = "dsm-fwd-prog")]
+fn dsm_fwd_prog_available(storage: &RadioStorage) -> bool {
+    !crate::dsm::is_native_serial(storage.active_model.dsm_sub_proto)
+}
+
 pub fn update_rx_setup(
     ctrl: &mut MenuController,
     lcd: &mut St7567,
@@ -1488,9 +1495,14 @@ pub fn update_rx_setup(
         RfProtocol::Cc2500 | RfProtocol::Mpm => mpm_row_count,
         #[cfg(feature = "rf-dsm")]
         RfProtocol::Dsm => {
+            // `[Forward Prog]` is the last row, so dropping it moves no other row.
             #[cfg(feature = "dsm-fwd-prog")]
             {
-                8 + DSM_MOD_OFF
+                if dsm_fwd_prog_available(storage) {
+                    8 + DSM_MOD_OFF
+                } else {
+                    7 + DSM_MOD_OFF
+                }
             }
             #[cfg(not(feature = "dsm-fwd-prog"))]
             {
@@ -3410,7 +3422,9 @@ pub fn update_failsafe_setup(
         }
         FailsafeKind::Dsm => {
             #[cfg(feature = "dsm-fwd-prog")]
-            let item_count = 2usize;
+            let fwd_prog = dsm_fwd_prog_available(storage);
+            #[cfg(feature = "dsm-fwd-prog")]
+            let item_count = if fwd_prog { 2usize } else { 1 };
             #[cfg(not(feature = "dsm-fwd-prog"))]
             let item_count = 1usize;
 
@@ -3433,7 +3447,7 @@ pub fn update_failsafe_setup(
                     return;
                 }
                 #[cfg(feature = "dsm-fwd-prog")]
-                if ctrl.selected_item == 1 {
+                if fwd_prog && ctrl.selected_item == 1 {
                     ctrl.state = MenuState::DsmSetup;
                     ctrl.return_state = MenuState::RxSetup;
                     ctrl.selected_item = 0;
@@ -3449,13 +3463,15 @@ pub fn update_failsafe_setup(
             lcd.draw_str_4x6(4, 25, "Bind (SmartSafe/Preset).", false);
             widgets::draw_list_row_right(lcd, 2, ctrl.selected_item == 0, "[Start Bind]", None);
             #[cfg(feature = "dsm-fwd-prog")]
-            widgets::draw_list_row_right(
-                lcd,
-                3,
-                ctrl.selected_item == 1,
-                "[Forward Prog]",
-                Some(">"),
-            );
+            if fwd_prog {
+                widgets::draw_list_row_right(
+                    lcd,
+                    3,
+                    ctrl.selected_item == 1,
+                    "[Forward Prog]",
+                    Some(">"),
+                );
+            }
             widgets::draw_footer(lcd, "[OK] Select       [ESC] Back");
         }
         FailsafeKind::MultiRxOnly => {
@@ -4273,6 +4289,47 @@ mod tests {
             assert!(ctrl.request_bind);
             assert_eq!(ctrl.state, MenuState::Closed);
         }
+    }
+
+    #[cfg(feature = "dsm-fwd-prog")]
+    #[test]
+    fn test_dsm_fwd_prog_hidden_on_native_serial() {
+        if ActiveBoard::resolve_protocol(RfProtocol::Dsm as u8) != RfProtocol::Dsm {
+            return;
+        }
+        let mut ctrl = MenuController::new();
+        let mut lcd = St7567::new();
+        let mut storage = RadioStorage::default_factory();
+        let mut buzzer = Buzzer::new();
+        let rf_chs = [1500u16; crate::mixer::NUM_CHANNELS];
+        let mut ok_key = idle_keys();
+        ok_key.ok = true;
+        storage.active_model.rf_protocol = RfProtocol::Dsm as u8;
+
+        // MPM bus: [Forward Prog] is Protocol Setup row 8 and opens the DSM screen.
+        storage.active_model.dsm_sub_proto = 0;
+        ctrl.state = MenuState::RxSetup;
+        ctrl.selected_item = 8;
+        update_rx_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &mut buzzer);
+        assert_eq!(ctrl.state, MenuState::DsmSetup);
+        crate::dsm::get_config_engine().exit();
+
+        // Native 125k bus: there is no row 8; the cursor clamps to Failsafe (row 7).
+        storage.active_model.dsm_sub_proto = crate::dsm::DSM_NATIVE_SERIAL_BIT;
+        ctrl.state = MenuState::RxSetup;
+        ctrl.selected_item = 8;
+        update_rx_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &mut buzzer);
+        assert_ne!(ctrl.state, MenuState::DsmSetup);
+
+        // DSM Failsafe screen: only [Start Bind], so item 1 can't open Forward Prog.
+        ctrl.state = MenuState::FailsafeSetup;
+        ctrl.selected_item = 1;
+        ctrl.request_bind = false;
+        update_failsafe_setup(&mut ctrl, &mut lcd, &ok_key, &mut storage, &rf_chs, &mut buzzer);
+        assert_ne!(ctrl.state, MenuState::DsmSetup);
+        assert_eq!(ctrl.selected_item, 0);
+
+        *crate::dsm::get_config_engine() = crate::dsm::fwd_prog::DsmConfigEngine::new();
     }
 }
 

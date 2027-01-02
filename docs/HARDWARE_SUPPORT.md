@@ -53,7 +53,7 @@ Configure every switch, potentiometer, slider, and 6-button array on your radio 
 
 - **ExpressLRS / Crossfire (`CRSF`):** Built-in on-radio parameter configurator (no Lua scripts). Exposes `LQ %`, `1RSS -dBm`, `2RSS -dBm`, `SNR`, `TX PWR`, `PKT RATE`, `TRSS`, `TQLY`, `TSNR`, and auto-zeroed GPS `GAlt`.
 - **4-in-1 Multi-Protocol Module (`MPM`):** 85 protocols aligned with upstream DIY-Multiprotocol-TX-Module v1.3.4+, including `FrSkyX`, `FrSkyX2`, `FrSkyA`, `AFHDS2A`, `DSMX/DSM2`, `SFHSS`, `HoTT`, `M-Link`, `Corona`, `Hitec`, and `FlySky`.
-- **Spektrum DSM Forward Programming (`dsm-fwd-prog`):** Works on dedicated `SPEKTRUM DSM` modules and directly over a 4-in-1 MPM in `DSMX` or `DSM2` mode (`Protocol Setup -> DSM Tools: [Fwd Prog]`).
+- **Spektrum DSM Forward Programming (`dsm-fwd-prog`):** Needs a MULTI-Module with firmware v1.3 or later, because the commands ride on its frame trailer. Available on the `SPEKTRUM DSM` protocol with `Bus: MPM 100k` (`Protocol Setup -> [Forward Prog]`) and on a 4-in-1 MPM in `DSMX` or `DSM2` mode (`Protocol Setup -> DSM Tools: [Fwd Prog]`). Not available on native 125k serial DSM modules (`Bus: Native 125k`): their frame has no room for the commands, so the menu entry is hidden. Not yet tested against a real receiver.
 
 ---
 

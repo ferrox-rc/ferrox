@@ -32,6 +32,8 @@ pub const TELEM_ID_FLIGHT_LOG: u8 = 0x7F;
 pub struct DsmTelemetry {
     pub connected: bool,
     pub has_module_status: bool,
+    /// Flags byte of the last MULTI `0x01` status packet (`0x80` = buffer full).
+    pub status_flags: u8,
     pub fw_ver: [u8; 4],
     pub fades_a: u16,
     pub fades_b: u16,
@@ -267,6 +269,7 @@ static mut MULTI_PARSER: MultiRxParser = MultiRxParser::new();
 static mut DSM_TELEMETRY: DsmTelemetry = DsmTelemetry {
     connected: false,
     has_module_status: false,
+    status_flags: 0,
     fw_ver: [0; 4],
     fades_a: 0,
     fades_b: 0,
@@ -562,18 +565,30 @@ pub fn update_link(
                 &mut frame,
             );
 
+            // Forward Programming: the 7-byte trailer rides on this frame, in the same
+            // burst. The module only takes it as one 27 + 7 byte frame.
             #[cfg(feature = "dsm-fwd-prog")]
-            {
+            if !binding {
                 let engine = get_config_engine();
+                if !crate::rf::mpm::module_fw_has_ext_trailer(
+                    DSM_TELEMETRY.has_module_status,
+                    DSM_TELEMETRY.fw_ver,
+                ) {
+                    engine.mark_unsupported();
+                }
                 engine.poll_tick(now_ms);
-                if let Some(cmd) = engine.tx_pending_cmd.take() {
-                    // MULTI-Module DSM Telemetry Pass-Through extension frame (option = 0x70)
-                    let mut ext_frame = [0u8; 10];
-                    ext_frame[0] = 0x54; // Extended stream sync
-                    ext_frame[1] = 0x70; // FwdProg / Spektrum Telemetry pass-through command
-                    ext_frame[2..10].copy_from_slice(&cmd);
-                    crate::uart::write_bytes(&frame);
-                    crate::uart::write_bytes(&ext_frame);
+                // Old firmware, or the module's buffer is full: keep the command queued
+                // for a later frame. Taking it now would lose it.
+                let accepts = crate::rf::mpm::module_accepts_ext_trailer(
+                    DSM_TELEMETRY.has_module_status,
+                    DSM_TELEMETRY.fw_ver,
+                    DSM_TELEMETRY.status_flags,
+                );
+                if let Some(cmd) = engine.tx_pending_cmd.take_if(|_| accepts) {
+                    let mut ext = [0u8; 27 + 7];
+                    ext[..27].copy_from_slice(&frame);
+                    ext[27..].copy_from_slice(&fwd_prog_trailer(&cmd));
+                    crate::uart::write_bytes(&ext);
                     return;
                 }
             }
@@ -600,6 +615,7 @@ pub fn poll_telemetry(now_ms: u32) {
                     // 0x01: MPM status packet (flags, fw_major, fw_minor, fw_rev, fw_patch)
                     0x01 if !payload.is_empty() => {
                         DSM_TELEMETRY.has_module_status = true;
+                        DSM_TELEMETRY.status_flags = payload[0];
                         if len >= 5 {
                             DSM_TELEMETRY.fw_ver =
                                 [payload[1], payload[2], payload[3], payload[4]];
@@ -658,6 +674,9 @@ pub mod fwd_prog {
         Connecting,
         ForwardProgMenu,
         TextGenScreen,
+        /// The MULTI-Module's firmware is older than 1.3 and can't carry Forward
+        /// Programming commands (they ride on the v1.3+ frame trailer).
+        Unsupported,
     }
 
     #[derive(Copy, Clone, Debug)]
@@ -689,6 +708,34 @@ pub mod fwd_prog {
         }
     }
 
+    /// One Forward Programming command: the request byte and its arguments, with the
+    /// real length kept so the MULTI trailer can say how many bytes are data. At most
+    /// 6 bytes: the module's `DSM_FWD_PGM` has 6 data slots.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub struct FpCommand {
+        bytes: [u8; 6],
+        len: u8,
+    }
+
+    impl FpCommand {
+        /// Panics (at compile time when `const`) if `msg` is empty or over 6 bytes.
+        pub const fn new(msg: &[u8]) -> Self {
+            assert!(!msg.is_empty() && msg.len() <= 6);
+            let mut bytes = [0u8; 6];
+            let mut i = 0;
+            while i < msg.len() {
+                bytes[i] = msg[i];
+                i += 1;
+            }
+            Self { bytes, len: msg.len() as u8 }
+        }
+
+        /// The bytes to send, without padding.
+        pub fn msg(&self) -> &[u8] {
+            &self.bytes[..self.len as usize]
+        }
+    }
+
     pub struct DsmConfigEngine {
         pub mode: DsmConfigMode,
         pub menu_id: u16,
@@ -698,7 +745,7 @@ pub mod fwd_prog {
         pub lines: [FpMenuLine; MAX_FP_LINES],
         pub line_count: usize,
         pub textgen_rows: [[u8; MAX_LINE_LEN]; 8],
-        pub tx_pending_cmd: Option<[u8; 8]>,
+        pub tx_pending_cmd: Option<FpCommand>,
         pub rx_version: u8,
         pub last_activity_ms: u32,
         pub last_req_ms: u32,
@@ -734,26 +781,36 @@ pub mod fwd_prog {
             self.line_count = 0;
             self.retry_count = 0;
             self.next_line_req = 0;
-            self.tx_pending_cmd = Some([0x09, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            self.tx_pending_cmd = Some(FpCommand::new(&[0x10]));
         }
 
         /// Request menu line by slot index.
         pub fn request_line(&mut self, slot: u8) {
-            self.tx_pending_cmd = Some([0x09, 0x13, slot, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            self.tx_pending_cmd = Some(FpCommand::new(&[0x13, slot]));
         }
 
         /// Request navigation back to parent menu.
         pub fn navigate_back(&mut self) {
             let [mh, ml] = self.parent_menu_id.to_be_bytes();
-            self.tx_pending_cmd = Some([0x09, 0x11, mh, ml, 0x00, 0x00, 0x00, 0x00]);
+            self.tx_pending_cmd = Some(FpCommand::new(&[0x11, mh, ml]));
             self.line_count = 0;
             self.next_line_req = 0;
+        }
+
+        /// Give up on a handshake the module can't carry (firmware older than 1.3).
+        /// Only a handshake still `Connecting` is stopped; firmware doesn't change
+        /// mid-session, so a session that got further is left alone.
+        pub fn mark_unsupported(&mut self) {
+            if self.mode == DsmConfigMode::Connecting {
+                self.mode = DsmConfigMode::Unsupported;
+                self.tx_pending_cmd = None;
+            }
         }
 
         /// Exit Forward Programming mode.
         pub fn exit(&mut self) {
             self.mode = DsmConfigMode::Disconnected;
-            self.tx_pending_cmd = Some([0x09, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            self.tx_pending_cmd = Some(FpCommand::new(&[0x1F]));
         }
 
         /// Periodic tick for retry timeouts and keep-alives.
@@ -765,8 +822,7 @@ pub mod fwd_prog {
                         self.last_req_ms = now_ms;
                         if self.retry_count < 10 {
                             self.retry_count += 1;
-                            self.tx_pending_cmd =
-                                Some([0x09, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+                            self.tx_pending_cmd = Some(FpCommand::new(&[0x10]));
                         }
                     }
                 }
@@ -783,7 +839,7 @@ pub mod fwd_prog {
                         // Periodic keep-alive frame every 1000ms so receiver doesn't exit programming
                         self.last_activity_ms = now_ms;
                         let [mh, ml] = self.menu_id.to_be_bytes();
-                        self.tx_pending_cmd = Some([0x09, 0x00, mh, ml, 0x00, 0x00, 0x00, 0x00]);
+                        self.tx_pending_cmd = Some(FpCommand::new(&[0x00, mh, ml]));
                     }
                 }
                 _ => {}
@@ -806,7 +862,7 @@ pub mod fwd_prog {
                         self.next_line_req = 0;
                         // Request root menu header
                         let [mh, ml] = self.menu_id.to_be_bytes();
-                        self.tx_pending_cmd = Some([0x09, 0x11, mh, ml, 0x00, 0x00, 0x00, 0x00]);
+                        self.tx_pending_cmd = Some(FpCommand::new(&[0x11, mh, ml]));
                     }
                     // 0x02: Menu Title String
                     0x02 => {
@@ -875,7 +931,7 @@ pub mod fwd_prog {
         /// Queue a Forward Programming navigation or value update command.
         pub fn send_action(&mut self, line_id: u8, value: i16) {
             let [vh, vl] = value.to_be_bytes();
-            self.tx_pending_cmd = Some([0x09, 0x20, line_id, vh, vl, 0, 0, 0]);
+            self.tx_pending_cmd = Some(FpCommand::new(&[0x20, line_id, vh, vl]));
         }
     }
 
@@ -892,6 +948,20 @@ static mut DSM_ENGINE: fwd_prog::DsmConfigEngine = fwd_prog::DsmConfigEngine::ne
 #[cfg(feature = "dsm-fwd-prog")]
 pub fn get_config_engine() -> &'static mut fwd_prog::DsmConfigEngine {
     unsafe { &mut *core::ptr::addr_of_mut!(DSM_ENGINE) }
+}
+
+/// Turn a Forward Programming command into the 7-byte MULTI serial trailer
+/// `0x70 | len, msg[0..len]`, zero-filled to 7 (DIY-Multiprotocol-TX-Module
+/// `DSM_FWD_PGM`: the module only takes a 27 + 7 byte frame, reads the data count from
+/// the low nibble, and puts data byte `i` in frame slot word `0x70 + i`). Same as the
+/// `dsm-tools` Lua: `multiBuffer(10, 0x70 + #arg)`.
+#[cfg(feature = "dsm-fwd-prog")]
+pub fn fwd_prog_trailer(cmd: &fwd_prog::FpCommand) -> [u8; 7] {
+    let msg = cmd.msg();
+    let mut out = [0u8; 7];
+    out[0] = 0x70 | msg.len() as u8;
+    out[1..1 + msg.len()].copy_from_slice(msg);
+    out
 }
 
 #[cfg(feature = "dsm-fwd-prog")]
@@ -979,7 +1049,7 @@ mod tests {
 
         // Send an action
         engine.send_action(1, 42);
-        assert_eq!(engine.tx_pending_cmd, Some([0x09, 0x20, 1, 0, 42, 0, 0, 0]));
+        assert_eq!(engine.tx_pending_cmd, Some(fwd_prog::FpCommand::new(&[0x20, 1, 0, 42])));
     }
 
     #[test]
@@ -1050,7 +1120,7 @@ mod tests {
         assert_eq!(engine.menu_id, 10);
         assert_eq!(engine.parent_menu_id, 5);
         assert_eq!(engine.line_count, 3);
-        assert_eq!(engine.tx_pending_cmd, Some([0x09, 0x11, 0, 10, 0, 0, 0, 0]));
+        assert_eq!(engine.tx_pending_cmd, Some(fwd_prog::FpCommand::new(&[0x11, 0, 10])));
 
         // 2. Menu Line (0x03): slot 0, line_id 1, editable=true, cur_val=50, text="AS3X Gain"
         let mut line_frame = [0u8; 16];
@@ -1092,7 +1162,7 @@ mod tests {
 
         // 4. Back navigation test
         engine.navigate_back();
-        assert_eq!(engine.tx_pending_cmd, Some([0x09, 0x11, 0, 5, 0, 0, 0, 0]));
+        assert_eq!(engine.tx_pending_cmd, Some(fwd_prog::FpCommand::new(&[0x11, 0, 5])));
         assert_eq!(engine.line_count, 0);
     }
 
@@ -1208,6 +1278,94 @@ mod tests {
         assert!(t2.connected);
         assert_eq!(t2.alt_dm, 950);
         assert_eq!(t2.alt_m, 95);
+        set_enabled(false);
+    }
+
+    #[cfg(feature = "dsm-fwd-prog")]
+    #[test]
+    fn test_fwd_prog_trailer_rides_on_one_frame() {
+        // 0x70 | the real data count, zero-filled to 7 bytes
+        assert_eq!(
+            fwd_prog_trailer(&fwd_prog::FpCommand::new(&[0x20, 1, 0, 42])),
+            [0x74, 0x20, 1, 0, 42, 0, 0]
+        );
+        assert_eq!(
+            fwd_prog_trailer(&fwd_prog::FpCommand::new(&[0x11, 0x12, 0x34])),
+            [0x73, 0x11, 0x12, 0x34, 0, 0, 0]
+        );
+        assert_eq!(
+            fwd_prog_trailer(&fwd_prog::FpCommand::new(&[1, 2, 3, 4, 5, 6])),
+            [0x76, 1, 2, 3, 4, 5, 6]
+        );
+
+        set_enabled(false);
+        set_enabled(true);
+        set_bind_mode(false);
+        crate::uart::mock::clear();
+        let engine = get_config_engine();
+        *engine = fwd_prog::DsmConfigEngine::new();
+        engine.start();
+
+        let chs = [1500u16; NUM_CHANNELS];
+        update_link(60_000, &chs, DsmSubProtocol::Dsmx22, 0, false, false);
+
+        // One write: the 27-byte frame and the 7-byte trailer together. The module
+        // only takes the trailer as one 27 + 7 byte frame (RXBUFFER_SIZE = 36).
+        let tx = crate::uart::mock::take_tx();
+        assert_eq!(tx.len(), 1);
+        assert_eq!(tx[0].len(), 27 + 7);
+        assert_eq!(tx[0][0], 0x55);
+        assert_eq!(&tx[0][27..], &[0x71, 0x10, 0, 0, 0, 0, 0]);
+        assert!(get_config_engine().tx_pending_cmd.is_none());
+
+        *get_config_engine() = fwd_prog::DsmConfigEngine::new();
+        set_enabled(false);
+    }
+
+    #[cfg(feature = "dsm-fwd-prog")]
+    #[test]
+    fn test_fwd_prog_waits_while_module_cannot_take_trailer() {
+        let chs = [1500u16; NUM_CHANNELS];
+        // (status flags, firmware, command still queued?) the module reports:
+        // firmware 1.2 gives up on the handshake, a full buffer holds the command.
+        let mut now = 100_000u32;
+        for (flags, fw, queued) in [(0x00u8, [1u8, 2, 9, 0], false), (0x80, [1, 3, 4, 0], true)] {
+            now += 100_000;
+            set_enabled(false);
+            set_enabled(true);
+            set_bind_mode(false);
+            crate::uart::mock::clear();
+            crate::uart::mock::push_rx_bytes(&[b'M', b'P', 0x01, 5, flags, fw[0], fw[1], fw[2], fw[3]]);
+            poll_telemetry(now - 10);
+            let engine = get_config_engine();
+            *engine = fwd_prog::DsmConfigEngine::new();
+            engine.start();
+
+            update_link(now, &chs, DsmSubProtocol::Dsmx22, 0, false, false);
+
+            // Only the plain 27-byte frame goes out.
+            let tx = crate::uart::mock::take_tx();
+            assert_eq!(tx.len(), 1);
+            assert_eq!(tx[0].len(), 27);
+            let engine = get_config_engine();
+            assert_eq!(engine.tx_pending_cmd.is_some(), queued);
+            let expected_mode = if queued {
+                fwd_prog::DsmConfigMode::Connecting
+            } else {
+                fwd_prog::DsmConfigMode::Unsupported
+            };
+            assert_eq!(engine.mode, expected_mode);
+        }
+
+        // Buffer clears on firmware 1.3: the queued command goes out on the next frame.
+        crate::uart::mock::push_rx_bytes(&[b'M', b'P', 0x01, 5, 0x00, 1, 3, 4, 0]);
+        poll_telemetry(now + 10);
+        update_link(now + 30, &chs, DsmSubProtocol::Dsmx22, 0, false, false);
+        let tx = crate::uart::mock::take_tx();
+        assert_eq!(tx[0].len(), 27 + 7);
+        assert!(get_config_engine().tx_pending_cmd.is_none());
+
+        *get_config_engine() = fwd_prog::DsmConfigEngine::new();
         set_enabled(false);
     }
 }
